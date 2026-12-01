@@ -268,6 +268,25 @@ pub struct ArchivedSession {
     pub label: String,
     /// Unix timestamp when the session was archived (seconds since epoch).
     pub archived_at: u64,
+    /// The session's orchestration mode at discard time, so restoring it
+    /// brings back the same choice (DEV-1450). `None` for entries written
+    /// before this field existed, and for entries rebuilt from a bare archive
+    /// ref — see [`ArchivedSession::orchestration`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orchestration: Option<crate::session::Orchestration>,
+}
+
+impl ArchivedSession {
+    /// The mode a restored session should run with.
+    ///
+    /// An entry that never recorded one falls back to `Full`, the same answer
+    /// [`PersistedSession::orchestration`] gives a pre-DEV-415 session: what
+    /// the session was created with is not recoverable, and `Full` is what
+    /// every restore produced before the field existed.
+    pub fn orchestration(&self) -> crate::session::Orchestration {
+        self.orchestration
+            .unwrap_or(crate::session::Orchestration::Full)
+    }
 }
 
 /// One saved Scratch Pad entry. Persisted so users can recall past
@@ -873,5 +892,43 @@ mod tests {
         let encoded = serde_json::to_string(&session).expect("serialises");
         let back: PersistedSession = serde_json::from_str(&encoded).expect("re-parses");
         assert!(back.skip_orchestration);
+    }
+
+    /// Quit and relaunch: a live session is written to state.json and read
+    /// back into a suspended one. Every mode must survive the trip, and the
+    /// relaunch constructor now has to be told the mode rather than
+    /// defaulting it (DEV-1450).
+    #[test]
+    fn every_orchestration_survives_save_and_relaunch() {
+        use crate::session::{Orchestration, Session};
+        use std::time::{Duration, SystemTime};
+        for mode in [
+            Orchestration::Nothing,
+            Orchestration::StartupOnly,
+            Orchestration::Full,
+        ] {
+            let now = SystemTime::now();
+            let live = Session::suspended_from_persisted(
+                "s-1".into(),
+                "s-1".into(),
+                now,
+                now,
+                Duration::ZERO,
+                None,
+                mode,
+            );
+            let json = serde_json::to_string(&PersistedSession::from_session(&live, "p1")).unwrap();
+            let loaded: PersistedSession = serde_json::from_str(&json).unwrap();
+            let relaunched = Session::suspended_from_persisted(
+                loaded.id.clone(),
+                loaded.label.clone(),
+                loaded.started_at,
+                loaded.last_active,
+                Duration::from_secs(loaded.active_runtime_secs),
+                loaded.clone_path.clone(),
+                loaded.orchestration(),
+            );
+            assert_eq!(relaunched.orchestration, mode);
+        }
     }
 }

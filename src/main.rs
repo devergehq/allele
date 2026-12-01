@@ -1974,6 +1974,8 @@ fn main() {
                                             &entry.session_id[..8.min(entry.session_id.len())]
                                         ),
                                         archived_at: entry.timestamp,
+                                        // A bare ref records no mode.
+                                        orchestration: None,
                                     });
                                 }
                             }
@@ -2004,6 +2006,7 @@ fn main() {
                             persisted.last_active,
                             std::time::Duration::from_secs(persisted.active_runtime_secs),
                             persisted.clone_path.clone(),
+                            persisted.orchestration(),
                         )
                         .with_drawer_tabs(persisted.drawer_tabs(), persisted.drawer_active_tab)
                         .with_browser(persisted.browser_tab_id, persisted.browser_last_url.clone())
@@ -2038,7 +2041,6 @@ fn main() {
                         }
                         session.branch_name = persisted.branch_name.clone();
                         session.branch_locked = persisted.branch_locked;
-                        session.orchestration = persisted.orchestration();
                         conversations::repair_session_pointer(&mut session);
                         session.origin = persisted.origin.clone();
                         project.sessions.push(session);

@@ -849,6 +849,7 @@ mod tests {
                 now,
                 Duration::ZERO,
                 None,
+                crate::session::Orchestration::Full,
             );
             s.group = group.map(String::from);
             p.sessions.push(s);

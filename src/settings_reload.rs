@@ -432,6 +432,7 @@ mod tests {
             now,
             Duration::ZERO,
             None,
+            crate::session::Orchestration::Full,
         ));
         p
     }

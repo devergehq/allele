@@ -1287,6 +1287,17 @@ impl EditSessionModal {
         &self.focus_handle
     }
 
+    /// Type a new name and press Save, as a person renaming the session would.
+    /// Test-only: drives the real submit path so a test can check what the
+    /// edit hands back for the fields the person did not touch.
+    #[cfg(test)]
+    pub(crate) fn rename_and_submit(&mut self, label: &str, cx: &mut Context<Self>) {
+        let label = label.to_string();
+        self.name_input
+            .update(cx, |input, cx| input.set_text_silent(label, cx));
+        self.submit(cx);
+    }
+
     fn submit(&mut self, cx: &mut Context<Self>) {
         let label = self.name_input.read(cx).text().trim().to_string();
         if label.is_empty() {

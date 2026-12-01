@@ -1285,6 +1285,7 @@ mod tests {
                     now,
                     Duration::ZERO,
                     None,
+                    crate::session::Orchestration::Full,
                 ));
         }
         crate::app_state::fixture::Fixture::with_projects(vec![project], cx)
