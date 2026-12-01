@@ -565,6 +565,7 @@ mod tests {
             now,
             Duration::ZERO,
             None,
+            crate::session::Orchestration::Full,
         );
         s.status = status;
         s.origin = SessionOrigin::Dispatched {

@@ -552,6 +552,7 @@ mod tests {
             last_active,
             Duration::ZERO,
             clone.map(PathBuf::from),
+            crate::session::Orchestration::Full,
         )
     }
 

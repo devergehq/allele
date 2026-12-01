@@ -537,6 +537,7 @@ mod tests {
             now,
             Duration::ZERO,
             None,
+            crate::session::Orchestration::Full,
         );
         lead.claude_session_id = Some("conv-lead".into());
         p.sessions.push(lead);

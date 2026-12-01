@@ -507,6 +507,7 @@ mod tests {
                 now,
                 Duration::ZERO,
                 None,
+                crate::session::Orchestration::Full,
             );
             s.viewed.at = ago.map(|d| now - d);
             project.sessions.push(s);
@@ -607,6 +608,7 @@ mod tests {
             now,
             Duration::ZERO,
             None,
+            crate::session::Orchestration::Full,
         );
         s.viewed = ViewedMark {
             at: Some(now),
@@ -629,6 +631,7 @@ mod tests {
             now,
             Duration::ZERO,
             None,
+            crate::session::Orchestration::Full,
         );
         let p = crate::state::PersistedSession::from_session(&s, "proj");
         let json = serde_json::to_string(&p).expect("ser");

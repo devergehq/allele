@@ -19,6 +19,13 @@ Changes on `master` awaiting the next tagged release.
   `.turbo` by default) is now also removed from a workspace when it moves to trash, so one
   setting governs both directions. Source, untracked files and git data are kept. Entries
   already in trash are left as they are.
+- **Restoring an archived session keeps its project setup (DEV-1450).** A session
+  created with project setup "None" or "Startup only" used to come back from the
+  archive as "Full", so its next resume ran the startup command, drawer terminals
+  and preview. Discard now records the mode on the archive entry and restore brings
+  it back. Entries archived before this change have no mode recorded and still
+  restore as "Full". Neither session constructor defaults the mode any more: every
+  caller has to say which one it means.
 
 ## [0.8.0] - 2026-11-26
 

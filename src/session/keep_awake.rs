@@ -163,6 +163,7 @@ mod tests {
             now,
             Duration::ZERO,
             None,
+            crate::session::Orchestration::Full,
         );
         session.status = status;
         let mut project = Project::new("alpha".into(), PathBuf::from("/tmp/alpha"));

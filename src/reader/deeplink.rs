@@ -653,6 +653,7 @@ mod confinement_tests {
                 now,
                 Duration::ZERO,
                 Some(clone.clone()),
+                crate::session::Orchestration::Full,
             ));
         }
         let fx = Fixture::build(

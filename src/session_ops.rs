@@ -407,10 +407,14 @@ impl AppState {
                 )
                 .detach();
 
+                // The quick "new session" path has no chooser, so it runs the
+                // project's setup in full — said here rather than left to a
+                // constructor default (DEV-1450).
                 let mut session = Session::new_with_id(
                     session_id_for_session,
                     display_label_for_task,
                     terminal_view,
+                    crate::session::Orchestration::Full,
                 )
                 .with_clone(clone_path)
                 .with_agent_id(agent_id_for_task.clone());
@@ -849,10 +853,13 @@ impl AppState {
                 )
                 .detach();
 
+                // Set at construction, before the session is pushed, so the
+                // `apply_project_config` call below already sees it.
                 let mut session = Session::new_with_id(
                     session_id_for_session,
                     display_label_for_task,
                     terminal_view.clone(),
+                    orchestration,
                 )
                 .with_clone(clone_path)
                 .with_agent_id(agent_id_for_task.clone());
@@ -862,9 +869,6 @@ impl AppState {
                     session.auto_naming_fired = true;
                 }
                 session.branch_locked = branch_locked;
-                // Set before the session is pushed, so the
-                // `apply_project_config` call below already sees it.
-                session.orchestration = orchestration;
                 // Claim any dispatch attribution parked for this id while the
                 // workspace was being provisioned (DEV-415).
                 if let Some(origin) = this.pending_dispatch_origins.remove(&session.id) {
@@ -1547,6 +1551,7 @@ impl AppState {
             project_id: project.id.clone(),
             label: removed_label.clone(),
             archived_at: now,
+            orchestration: Some(removed.orchestration),
         });
 
         // Register Chrome-tab cleanup as a hook on the PTY: when the
@@ -2205,6 +2210,7 @@ fn session_from_persisted(persisted: &crate::state::PersistedSession) -> Session
         persisted.last_active,
         std::time::Duration::from_secs(persisted.active_runtime_secs),
         persisted.clone_path.clone(),
+        persisted.orchestration(),
     )
     .with_drawer_tabs(persisted.drawer_tabs(), persisted.drawer_active_tab)
     .with_browser(persisted.browser_tab_id, persisted.browser_last_url.clone())
@@ -2214,7 +2220,6 @@ fn session_from_persisted(persisted: &crate::state::PersistedSession) -> Session
     session.comment = persisted.comment.clone();
     session.branch_name = persisted.branch_name.clone();
     session.branch_locked = persisted.branch_locked;
-    session.orchestration = persisted.orchestration();
     session.origin = persisted.origin.clone();
     // `session.group` is deliberately left `None`: a pulled session arrives
     // ungrouped (DEV-853), and `SessionBundleMeta::to_persisted` already drops
@@ -2454,6 +2459,7 @@ mod tests {
             now,
             Duration::ZERO,
             None,
+            crate::session::Orchestration::Full,
         );
         s.group = group.map(str::to_string);
         s
@@ -2489,6 +2495,27 @@ mod tests {
 
     /// And a session that was ungrouped here stays ungrouped — the pull cannot
     /// invent a group either.
+    /// A pulled session keeps the mode the bundle carries, for every mode —
+    /// both when it is new here and when it replaces a row this machine has.
+    #[test]
+    fn a_pulled_session_keeps_its_orchestration() {
+        use crate::session::Orchestration;
+        for mode in [
+            Orchestration::Nothing,
+            Orchestration::StartupOnly,
+            Orchestration::Full,
+        ] {
+            let mut persisted = pulled();
+            persisted.orchestration = Some(mode);
+            assert_eq!(
+                super::session_from_persisted(&persisted).orchestration,
+                mode
+            );
+            let replacement = replace_preserving_local(&local(None), &persisted);
+            assert_eq!(replacement.orchestration, mode);
+        }
+    }
+
     #[test]
     fn pulling_over_an_ungrouped_session_leaves_it_ungrouped() {
         let replacement = replace_preserving_local(&local(None), &pulled());
