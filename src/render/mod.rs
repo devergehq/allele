@@ -2046,15 +2046,11 @@ impl Render for AppState {
 
                 // --- Quit confirmation banner (absolute overlay at top) ---
                 if self.confirming.quit {
-                    // Running plus idle — the same count the tick offers to
-                    // reopen (DEV-1449).
+                    // Every session whose agent is up — the same count the
+                    // tick offers to reopen (DEV-1449).
                     let active_count = self.quit_banner_ids().len();
                     let reopen_tick = self.render_reopen_tick(active_count, cx);
-                    let label = if active_count == 1 {
-                        "1 session is still running — quit anyway?".to_string()
-                    } else {
-                        format!("{active_count} sessions are still running — quit anyway?")
-                    };
+                    let label = crate::reopen::ui::quit_banner_label(active_count);
                     main_area = main_area.child(
                         div()
                             .absolute()

@@ -630,6 +630,10 @@ pub struct Session {
     /// the first hook event after it is back — a prompt, a turn ending. In
     /// memory only; it describes this launch.
     pub interrupted_by_quit: Option<crate::reopen::InterruptedByQuit>,
+    /// Reopened after its turn had finished (★) and before anyone picked it
+    /// up (DEV-1449). While set, the SessionEnd/SessionStart pair that
+    /// `claude --resume` fires puts it back to ResponseReady, not Idle.
+    pub finished_before_quit: bool,
     /// Set when the drawer was parked to reclaim memory, as opposed to simply
     /// never having been opened. Drives the sidebar's parked marker, so
     /// "we killed your dev server" reads differently from "you never
@@ -820,6 +824,7 @@ impl Session {
             last_focused_at: SystemTime::now(),
             viewed: Default::default(),
             interrupted_by_quit: None,
+            finished_before_quit: false,
             drawer_visible: false,
             auto_naming_fired: false,
             allocated_port: None,
@@ -892,6 +897,7 @@ impl Session {
             last_focused_at: SystemTime::now(),
             viewed: Default::default(),
             interrupted_by_quit: None,
+            finished_before_quit: false,
             drawer_visible: false,
             auto_naming_fired: false,
             allocated_port: None,
@@ -1049,6 +1055,7 @@ impl Session {
         // A session that stops is no longer "back and waiting" (DEV-1449).
         if matches!(new, SessionStatus::Suspended | SessionStatus::Done) {
             self.interrupted_by_quit = None;
+            self.finished_before_quit = false;
         }
         let was_counting = self.status.counts_toward_runtime();
         let now_counting = new.counts_toward_runtime();

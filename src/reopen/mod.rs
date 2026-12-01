@@ -21,7 +21,8 @@
 //!   (empty when the tick was cleared).
 //! - **No quit record** means the last run did not quit in an orderly way
 //!   (force quit, `kill -9`, a crash). The sessions whose last saved status
-//!   was running or idle reopen — the same two states the quit banner counts.
+//!   had an agent up (running, idle, ★ or ⚠) reopen — the same states the
+//!   quit banner counts ([`counts_as_running`]).
 //! - **A guard** ([`ReopenRecord::guard`]) is written, synchronously, before
 //!   the first session starts reopening, and cleared a minute after the last
 //!   one is back (or at an orderly quit). Finding it on launch means Allele
@@ -52,12 +53,34 @@ pub const GUARD_WINDOW: Duration = Duration::from_secs(60);
 /// must not hold a slot forever.
 pub const START_TIMEOUT: Duration = Duration::from_secs(20);
 
-/// Whether the quit banner counts a session, and so whether it reopens.
+/// Whether the quit banner counts a session, and so whether it reopens:
+/// any session whose agent is up — working, idle, finished (★) or waiting on
+/// a permission prompt (⚠). Only paused and ended sessions are left out.
 ///
 /// The one definition shared by the banner's count, the quit record and the
 /// force-quit fallback, so the three can never disagree about "running".
 pub fn counts_as_running(status: SessionStatus) -> bool {
-    matches!(status, SessionStatus::Running | SessionStatus::Idle)
+    matches!(
+        status,
+        SessionStatus::Running
+            | SessionStatus::Idle
+            | SessionStatus::ResponseReady
+            | SessionStatus::AwaitingInput
+    )
+}
+
+/// Whether a session at quit was in the middle of a turn: working, or stopped
+/// on a permission prompt. The prompt does not survive `claude --resume`, so
+/// either way it comes back waiting for you, marked "Interrupted by quit".
+///
+/// From the status alone: the force-quit fallback has nothing else. A live
+/// session also knows whether its ⚠ is a real prompt or only Claude's idle
+/// nudge; the orderly quit asks [`crate::session::Session`] for that.
+pub fn was_mid_task(status: SessionStatus) -> bool {
+    matches!(
+        status,
+        SessionStatus::Running | SessionStatus::AwaitingInput
+    )
 }
 
 /// A session that was mid-turn at quit and has been reopened.
@@ -78,6 +101,10 @@ pub struct Batch {
     /// "Interrupted by quit", and do not carry on by themselves.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mid_task: Vec<String>,
+    /// The ids among them whose turn had finished (★) and not been picked up.
+    /// They come back finished rather than merely idle.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub finished: Vec<String>,
     /// When Allele quit, if it quit in an orderly way.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quit_at: Option<SystemTime>,
@@ -138,7 +165,12 @@ pub fn plan_launch(record: Option<&ReopenRecord>, sessions: &[PersistedSession])
                 .collect(),
             mid_task: sessions
                 .iter()
-                .filter(|s| s.last_known_status == SessionStatus::Running)
+                .filter(|s| was_mid_task(s.last_known_status))
+                .map(|s| s.id.clone())
+                .collect(),
+            finished: sessions
+                .iter()
+                .filter(|s| s.last_known_status == SessionStatus::ResponseReady)
                 .map(|s| s.id.clone())
                 .collect(),
             quit_at: None,
@@ -345,6 +377,24 @@ mod tests {
         ]
     }
 
+    #[test]
+    fn every_session_whose_agent_is_up_counts() {
+        let counted: Vec<String> = all_statuses()
+            .into_iter()
+            .filter(|s| counts_as_running(s.last_known_status))
+            .map(|s| s.id)
+            .collect();
+        assert_eq!(counted, ids(&["run", "idle", "ready", "blocked"]));
+    }
+
+    #[test]
+    fn working_and_blocked_sessions_were_mid_task_and_finished_ones_were_not() {
+        assert!(was_mid_task(SessionStatus::Running));
+        assert!(was_mid_task(SessionStatus::AwaitingInput));
+        assert!(!was_mid_task(SessionStatus::ResponseReady));
+        assert!(!was_mid_task(SessionStatus::Idle));
+    }
+
     // --- plan_launch ---
 
     #[test]
@@ -387,7 +437,7 @@ mod tests {
     }
 
     #[test]
-    fn a_force_quit_reopens_the_running_and_idle_sessions() {
+    fn a_force_quit_reopens_every_session_whose_agent_was_up() {
         let record = ReopenRecord {
             tick: Some(true),
             quit: None,
@@ -396,8 +446,11 @@ mod tests {
         assert_eq!(
             plan_launch(Some(&record), &all_statuses()),
             LaunchPlan::Reopen(Batch {
-                ids: ids(&["run", "idle"]),
-                mid_task: ids(&["run"]),
+                ids: ids(&["run", "idle", "ready", "blocked"]),
+                // ⚠: its permission prompt does not survive the resume.
+                mid_task: ids(&["run", "blocked"]),
+                // ★: comes back finished, not interrupted.
+                finished: ids(&["ready"]),
                 quit_at: None,
             })
         );
@@ -423,6 +476,7 @@ mod tests {
         let batch = Batch {
             ids: ids(&["run", "idle"]),
             mid_task: ids(&["run"]),
+            finished: Vec::new(),
             quit_at: None,
         };
         let record = ReopenRecord {
@@ -474,8 +528,9 @@ mod tests {
         let record = ReopenRecord {
             tick: Some(false),
             quit: Some(Batch {
-                ids: ids(&["a", "b"]),
+                ids: ids(&["a", "b", "c"]),
                 mid_task: ids(&["b"]),
+                finished: ids(&["c"]),
                 quit_at: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(5)),
             }),
             guard: Some(Guard {

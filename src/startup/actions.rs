@@ -32,8 +32,8 @@ pub(crate) fn register_all(cx: &mut Context<AppState>) {
     // menu items stay enabled regardless of focus state.
     let toggle_handle = cx.entity().downgrade();
 
-    // Quit interception — confirm before quitting when
-    // sessions are still running.
+    // Quit interception — confirm before quitting when any
+    // session's agent is up (working, idle, ★ or ⚠).
     App::on_action::<Quit>(cx, {
         let handle = toggle_handle.clone();
         move |_, cx| {

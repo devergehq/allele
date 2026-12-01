@@ -6,8 +6,8 @@ use std::time::{Instant, SystemTime};
 use gpui::*;
 
 use super::{
-    counts_as_running, ordinal, start_order, Batch, Guard, InterruptedByQuit, LaunchPlan, Queue,
-    ReopenRecord, RowState, GUARD_WINDOW,
+    counts_as_running, ordinal, start_order, was_mid_task, Batch, Guard, InterruptedByQuit,
+    LaunchPlan, Queue, ReopenRecord, RowState, GUARD_WINDOW,
 };
 use crate::actions::{ResumeMode, SessionCursor};
 use crate::app_state::AppState;
@@ -122,6 +122,31 @@ impl ReopenState {
     }
 }
 
+/// Mid-turn at an orderly quit: working, or stopped on a real prompt. A ⚠
+/// that is only Claude's idle nudge ("waiting for your input") was not in a
+/// turn, so it comes back plain idle. No context reads as blocking, as the
+/// attention bar does.
+fn mid_turn(s: &crate::session::Session) -> bool {
+    match s.status {
+        SessionStatus::AwaitingInput => s
+            .attention_context
+            .as_ref()
+            .map(|c| c.kind.is_blocking())
+            .unwrap_or(true),
+        status => was_mid_task(status),
+    }
+}
+
+/// The quit banner's question. "Open", not "running": a finished (★) or
+/// permission-blocked (⚠) session counts too, and neither is working.
+pub(crate) fn quit_banner_label(count: usize) -> String {
+    if count == 1 {
+        "1 session is open — quit anyway?".to_string()
+    } else {
+        format!("{count} sessions are open — quit anyway?")
+    }
+}
+
 impl AppState {
     fn cursor_for_session_id(&self, id: &str) -> Option<SessionCursor> {
         self.projects.iter().enumerate().find_map(|(p_idx, p)| {
@@ -135,7 +160,7 @@ impl AppState {
         })
     }
 
-    /// The sessions the quit banner counts: running and idle.
+    /// The sessions the quit banner counts: every one whose agent is up.
     pub(crate) fn quit_banner_ids(&self) -> Vec<String> {
         self.projects
             .iter()
@@ -159,6 +184,7 @@ impl AppState {
         let queue = self.reopen.queue.as_ref();
         let mut ids = Vec::new();
         let mut mid_task = Vec::new();
+        let mut finished = Vec::new();
         if reopen {
             for s in self.projects.iter().flat_map(|p| &p.sessions) {
                 // Still waiting its turn from this launch's reopen: it was
@@ -170,22 +196,35 @@ impl AppState {
                     continue;
                 }
                 ids.push(s.id.clone());
-                // Mid-task: working on its own, or still marked from the last
-                // quit. A session still starting reports Running before its
-                // agent is up, so it carries the last quit's answer instead.
-                let carried = self.reopen.batch.mid_task.contains(&s.id);
-                let mid = match row {
-                    Some(_) => carried,
-                    None => s.status == SessionStatus::Running || s.interrupted_by_quit.is_some(),
+                // Mid-task: working, stopped on a permission prompt, or still
+                // marked from the last quit. Finished: a ★ not yet picked up,
+                // or one reopened as finished that has not been touched since.
+                // A session still starting reports Running before its agent is
+                // up, so it carries the last quit's answer instead.
+                let (mid, done) = match row {
+                    Some(_) => (
+                        self.reopen.batch.mid_task.contains(&s.id),
+                        self.reopen.batch.finished.contains(&s.id),
+                    ),
+                    // Reopened ★ and still coming back: finished, whatever
+                    // its status says mid-resume.
+                    None if s.finished_before_quit => (false, true),
+                    None => (
+                        mid_turn(s) || s.interrupted_by_quit.is_some(),
+                        s.status == SessionStatus::ResponseReady,
+                    ),
                 };
                 if mid {
                     mid_task.push(s.id.clone());
+                } else if done {
+                    finished.push(s.id.clone());
                 }
             }
         }
         self.reopen.quit = Some(Batch {
             ids,
             mid_task,
+            finished,
             quit_at: Some(SystemTime::now()),
         });
         // An orderly quit is not a crash, however soon after a reopen.
@@ -289,6 +328,9 @@ impl AppState {
                     quit_at: self.reopen.batch.quit_at,
                 });
             }
+            if self.reopen.batch.finished.contains(&id) {
+                session.finished_before_quit = true;
+            }
             let mode = if self.reopen.first.as_deref() == Some(id.as_str())
                 && self.active == Some(cursor)
             {
@@ -308,6 +350,7 @@ impl AppState {
                     .and_then(|p| p.sessions.get_mut(cursor.session_idx))
                 {
                     s.interrupted_by_quit = None;
+                    s.finished_before_quit = false;
                 }
                 queue.mark_done(&id);
             }
@@ -649,7 +692,7 @@ pub(crate) fn row_line(row: RowState) -> (String, Hsla) {
 mod tests {
     // Named imports, not `super::*`: the glob would bring in `gpui::test`,
     // which shadows `#[test]` inside `#[gpui::test]`'s expansion.
-    use super::ReopenState;
+    use super::{quit_banner_label, ReopenState};
     use crate::actions::SessionCursor;
     use crate::app_state::fixture::{Fixture, FixtureSpec};
     use crate::reopen::{plan_launch, Batch, Guard, LaunchPlan, ReopenRecord, RowState};
@@ -705,19 +748,40 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_banner_counts_running_and_idle(cx: &mut TestAppContext) {
+    fn the_banner_counts_finished_and_blocked_sessions_too(cx: &mut TestAppContext) {
         let fx = fleet(cx);
         let ids_ = fx.update(cx, |state, _w, _cx| state.quit_banner_ids());
-        assert_eq!(ids_, ids(&["run", "idle"]));
+        assert_eq!(ids_, ids(&["run", "idle", "ready", "blocked"]));
+        assert_eq!(quit_banner_label(4), "4 sessions are open — quit anyway?");
+        assert_eq!(quit_banner_label(1), "1 session is open — quit anyway?");
     }
 
     #[gpui::test]
-    fn a_ticked_quit_records_exactly_the_running_and_idle_sessions(cx: &mut TestAppContext) {
+    fn a_ticked_quit_records_every_session_whose_agent_is_up(cx: &mut TestAppContext) {
         let fx = fleet(cx);
         let quit = quit_record(&fx, cx);
-        assert_eq!(quit.ids, ids(&["run", "idle"]));
-        assert_eq!(quit.mid_task, ids(&["run"]), "mid-turn at quit");
+        assert_eq!(quit.ids, ids(&["run", "idle", "ready", "blocked"]));
+        assert_eq!(
+            quit.mid_task,
+            ids(&["run", "blocked"]),
+            "mid-turn, or stopped on a permission prompt the resume loses"
+        );
+        assert_eq!(quit.finished, ids(&["ready"]), "★ comes back finished");
         assert!(quit.quit_at.is_some());
+    }
+
+    /// Only the banner's sessions: a ★ alone is enough to ask before quitting.
+    #[gpui::test]
+    fn a_finished_session_alone_still_asks_before_quitting(cx: &mut TestAppContext) {
+        let fx = fleet(cx);
+        fx.update(cx, |state, _w, _cx| {
+            for s in &mut state.projects[0].sessions {
+                if s.id != "ready" {
+                    s.set_status(SessionStatus::Suspended);
+                }
+            }
+            assert_eq!(state.quit_banner_ids(), ids(&["ready"]));
+        });
     }
 
     #[gpui::test]
@@ -765,7 +829,10 @@ mod tests {
         quit_record(&fx, cx);
         let on_disk = fx.state.snapshot();
         match plan_launch(on_disk.reopen.as_ref(), &on_disk.sessions) {
-            LaunchPlan::Reopen(b) => assert_eq!(b.ids, ids(&["run", "idle"])),
+            LaunchPlan::Reopen(b) => {
+                assert_eq!(b.ids, ids(&["run", "idle", "ready", "blocked"]));
+                assert_eq!(b.finished, ids(&["ready"]));
+            }
             other => panic!("expected a reopen, got {other:?}"),
         }
     }
@@ -819,6 +886,7 @@ mod tests {
             Batch {
                 ids: ids(&["run", "idle"]),
                 mid_task: ids(&["run"]),
+                finished: ids(&["idle"]),
                 quit_at: None,
             },
             None,
@@ -839,7 +907,7 @@ mod tests {
             assert!(state.projects[0]
                 .sessions
                 .iter()
-                .all(|s| s.interrupted_by_quit.is_none()));
+                .all(|s| s.interrupted_by_quit.is_none() && !s.finished_before_quit));
             assert!(state.projects[0]
                 .sessions
                 .iter()
@@ -1036,6 +1104,118 @@ mod tests {
         });
     }
 
+    /// A ★ reopened finished comes back finished: the SessionEnd and
+    /// SessionStart that `claude --resume` fires leave it ResponseReady, with
+    /// no "Interrupted by quit".
+    #[gpui::test]
+    fn a_finished_session_comes_back_finished(cx: &mut TestAppContext) {
+        use crate::catch_up::facts::WantsNow;
+        use crate::catch_up::gather::wants_from_session;
+
+        let fx = fleet(cx);
+        fx.update(cx, |state, _w, cx| {
+            // As the driver leaves it after resume_session: Running, flagged.
+            let s = &mut state.projects[0].sessions[2];
+            assert_eq!(s.id, "ready");
+            s.set_status(SessionStatus::Running);
+            s.finished_before_quit = true;
+
+            state.apply_hook_event(hook("ready", "session_end"), cx);
+            let s = &state.projects[0].sessions[2];
+            assert_eq!(s.status, SessionStatus::ResponseReady, "after End");
+            state.apply_hook_event(hook("ready", "session_start"), cx);
+            let s = &state.projects[0].sessions[2];
+            assert_eq!(s.status, SessionStatus::ResponseReady, "after Start");
+            assert!(s.interrupted_by_quit.is_none());
+            assert!(!matches!(
+                wants_from_session(s),
+                WantsNow::Interrupted { .. }
+            ));
+
+            assert!(!s.finished_before_quit, "the resume's Start ends it");
+
+            // A later /clear is an ordinary reset, not the reopen again.
+            state.apply_hook_event(hook("ready", "session_end"), cx);
+            let s = &state.projects[0].sessions[2];
+            assert_eq!(s.status, SessionStatus::Idle);
+        });
+    }
+
+    /// A ★ still coming back when Allele quits again stays finished, even
+    /// though its status mid-resume says Running.
+    #[gpui::test]
+    fn a_finished_session_still_coming_back_is_recorded_finished(cx: &mut TestAppContext) {
+        let fx = fleet(cx);
+        fx.update(cx, |state, _w, _cx| {
+            let s = &mut state.projects[0].sessions[2];
+            s.set_status(SessionStatus::Running);
+            s.finished_before_quit = true;
+        });
+        let quit = quit_record(&fx, cx);
+        assert!(quit.finished.contains(&"ready".to_string()));
+        assert!(!quit.mid_task.contains(&"ready".to_string()));
+    }
+
+    /// Claude's idle nudge also reads ⚠, but nothing was in progress: it
+    /// comes back plain idle, not "Interrupted by quit".
+    #[gpui::test]
+    fn an_idle_nudge_is_not_mid_task(cx: &mut TestAppContext) {
+        let fx = fleet(cx);
+        fx.update(cx, |state, _w, _cx| {
+            state.projects[0].sessions[3].attention_context =
+                Some(crate::session::AttentionContext {
+                    kind: crate::session::AttentionKind::Idle,
+                    tool_name: None,
+                    tool_input_summary: None,
+                    message: Some("Claude is waiting for your input".into()),
+                    request: None,
+                });
+        });
+        let quit = quit_record(&fx, cx);
+        assert!(quit.ids.contains(&"blocked".to_string()), "still reopens");
+        assert!(!quit.mid_task.contains(&"blocked".to_string()));
+    }
+
+    /// A ⚠ comes back "Interrupted by quit": its permission prompt is gone.
+    #[gpui::test]
+    fn a_blocked_session_comes_back_interrupted(cx: &mut TestAppContext) {
+        let fx = fleet(cx);
+        let quit = quit_record(&fx, cx);
+        assert!(quit.mid_task.contains(&"blocked".to_string()));
+        assert!(!quit.finished.contains(&"blocked".to_string()));
+    }
+
+    /// A ★ still waiting its turn at a second quit stays finished.
+    #[gpui::test]
+    fn quitting_mid_reopen_keeps_a_waiting_finished_session_finished(cx: &mut TestAppContext) {
+        let fx = fleet(cx);
+        fx.update(cx, |state, _w, _cx| {
+            state.reopen = ReopenState::from_launch(
+                Some(&ReopenRecord::default()),
+                LaunchPlan::Reopen(Batch {
+                    ids: ids(&["paused"]),
+                    finished: ids(&["paused"]),
+                    ..Batch::default()
+                }),
+                None,
+            );
+        });
+        let quit = quit_record(&fx, cx);
+        assert!(quit.finished.contains(&"paused".to_string()));
+        assert!(!quit.mid_task.contains(&"paused".to_string()));
+    }
+
+    /// The flag goes with the session's agent.
+    #[test]
+    fn the_finished_mark_clears_when_the_session_stops() {
+        for end in [SessionStatus::Suspended, SessionStatus::Done] {
+            let mut s = session("x", SessionStatus::Running);
+            s.finished_before_quit = true;
+            s.set_status(end);
+            assert!(!s.finished_before_quit);
+        }
+    }
+
     /// Quitting again while sessions are still waiting their turn keeps
     /// them on the list, with their mid-task mark.
     #[gpui::test]
@@ -1047,14 +1227,18 @@ mod tests {
                 LaunchPlan::Reopen(Batch {
                     ids: ids(&["paused"]),
                     mid_task: ids(&["paused"]),
+                    finished: Vec::new(),
                     quit_at: None,
                 }),
                 None,
             );
         });
         let quit = quit_record(&fx, cx);
-        assert_eq!(quit.ids, ids(&["run", "idle", "paused"]));
-        assert_eq!(quit.mid_task, ids(&["run", "paused"]));
+        assert_eq!(
+            quit.ids,
+            ids(&["run", "idle", "ready", "blocked", "paused"])
+        );
+        assert_eq!(quit.mid_task, ids(&["run", "blocked", "paused"]));
     }
 
     /// A session that stops is no longer back and waiting.
