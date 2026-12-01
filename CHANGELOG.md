@@ -13,6 +13,8 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+## [0.8.1] - 2026-12-01
+
 ### Fixed
 - Discarded sessions no longer keep their build output in `~/.allele/trash` (DEV-1190).
   Each path in `session_cleanup_paths` (which includes `target`, `.next`, `.nuxt` and
@@ -665,7 +667,8 @@ merge batch. Core proof-of-concept complete and runnable.
   browser with merge/delete actions.
 - Per-session drawer terminal panel and auto-naming of sessions from the first prompt.
 
-[Unreleased]: https://github.com/devergehq/allele/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/devergehq/allele/compare/v0.8.1...HEAD
+[0.8.1]: https://github.com/devergehq/allele/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/devergehq/allele/compare/v0.7.2...v0.8.0
 [0.7.2]: https://github.com/devergehq/allele/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/devergehq/allele/compare/v0.7.0...v0.7.1
