@@ -27,6 +27,11 @@ Changes on `master` awaiting the next tagged release.
   the reopen list stays on this Mac and is not synced.
 
 ### Fixed
+- Discarded sessions no longer keep their build output in `~/.allele/trash` (DEV-1190).
+  Each path in `session_cleanup_paths` (which includes `target`, `.next`, `.nuxt` and
+  `.turbo` by default) is now also removed from a workspace when it moves to trash, so one
+  setting governs both directions. Source, untracked files and git data are kept. Entries
+  already in trash are left as they are.
 - **Restoring an archived session keeps its project setup (DEV-1450).** A session
   created with project setup "None" or "Startup only" used to come back from the
   archive as "Full", so its next resume ran the startup command, drawer terminals
