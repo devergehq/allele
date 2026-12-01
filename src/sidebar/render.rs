@@ -1503,7 +1503,39 @@ pub(crate) fn build_sidebar_items(
                         .child({
                             // Running sessions breathe; everything else is still.
                             let status_dot = icon(status_icon, 11.0, status_color);
-                            if session.status == SessionStatus::Running {
+                            // An attention marker opens the pop-over on a click
+                            // (DEV-1359). A click, not hover: a passing mouse
+                            // would open it by accident.
+                            if crate::catch_up::glance::has_attention_marker(
+                                session.status,
+                                attention_kind,
+                            ) && reopen_row.is_none()
+                            {
+                                let id = session.id.clone();
+                                div()
+                                    .id(SharedString::from(format!("marker-{p_idx}-{s_idx}")))
+                                    .flex_shrink_0()
+                                    .cursor_pointer()
+                                    .p(px(2.0))
+                                    .m(px(-2.0))
+                                    .rounded(px(4.0))
+                                    .hover(|s| s.bg(theme().bg_hover))
+                                    .child(status_dot)
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(
+                                            move |this: &mut AppState,
+                                                  e: &MouseDownEvent,
+                                                  window,
+                                                  cx| {
+                                                cx.stop_propagation();
+                                                let at = this.wants_popover_position(e.position);
+                                                this.toggle_wants_popover(&id, at, window, cx);
+                                            },
+                                        ),
+                                    )
+                                    .into_any_element()
+                            } else if session.status == SessionStatus::Running {
                                 status_dot
                                     .with_animation(
                                         SharedString::from(format!("status-pulse-{p_idx}-{s_idx}")),
@@ -1745,6 +1777,11 @@ pub(crate) fn build_sidebar_items(
             );
 
             sidebar_items.push(row.into_any_element());
+
+            // What it wants from you, answerable right here (DEV-1359).
+            if let Some(wants_row) = state.render_sidebar_wants_row(session, cx) {
+                sidebar_items.push(wants_row);
+            }
 
             if is_confirming_discard {
                 sidebar_items.push(confirm_strip(

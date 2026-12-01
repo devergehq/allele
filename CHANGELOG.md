@@ -13,6 +13,9 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+### Added
+- **A session waiting on you can be answered from the sidebar (DEV-1359).** A row under a session blocked on a permission shows what it wants, with Allow once and Deny; one that only its terminal can answer gets a button that opens it. Clicking a session's attention marker opens a pop-over with your last prompt, what changed and what it wants now.
+
 ## [0.9.0] - 2026-12-02
 
 ### Added

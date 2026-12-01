@@ -317,17 +317,16 @@ impl AppState {
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this: &mut Self, _event, _window, cx| {
-                                if let Some(session) = this
-                                    .projects
-                                    .get_mut(p_idx)
-                                    .and_then(|p| p.sessions.get_mut(s_idx))
-                                {
-                                    if let Some(ref tv) = session.terminal_view {
-                                        tv.read(cx).send_input(b"\r");
-                                    }
-                                    session.resolve_permission_prompt();
-                                }
-                                cx.notify();
+                                // The same path as the card, the strip and
+                                // the sidebar row (DEV-1359).
+                                this.answer_permission(
+                                    crate::actions::SessionCursor {
+                                        project_idx: p_idx,
+                                        session_idx: s_idx,
+                                    },
+                                    true,
+                                    cx,
+                                );
                             }),
                         ),
                 );
