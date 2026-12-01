@@ -13,6 +13,8 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+## [0.9.0] - 2026-12-02
+
 ### Added
 - **Sessions that were running when you quit reopen on the next launch (DEV-1449).**
   The quit banner now has "Reopen these N sessions next time", ticked by default and
@@ -681,7 +683,8 @@ merge batch. Core proof-of-concept complete and runnable.
   browser with merge/delete actions.
 - Per-session drawer terminal panel and auto-naming of sessions from the first prompt.
 
-[Unreleased]: https://github.com/devergehq/allele/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/devergehq/allele/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/devergehq/allele/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/devergehq/allele/compare/v0.7.2...v0.8.0
 [0.7.2]: https://github.com/devergehq/allele/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/devergehq/allele/compare/v0.7.0...v0.7.1
