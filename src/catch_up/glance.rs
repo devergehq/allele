@@ -39,7 +39,7 @@ use crate::theme::{theme, with_alpha};
 const SIDE_BY_SIDE_MIN_WIDTH: f32 = 340.0;
 /// How far the pop-over sits from the sidebar's edge.
 const POPOVER_GAP: f32 = 8.0;
-const POPOVER_WIDTH: f32 = 520.0;
+const POPOVER_WIDTH: f32 = 600.0;
 
 /// Whether what a session wants earns it a row under it in the sidebar: a
 /// permission, or something only the terminal can answer. Finished, working,
