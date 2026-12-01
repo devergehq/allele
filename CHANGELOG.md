@@ -13,7 +13,38 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+### Fixed
+- Discarded sessions no longer keep their build output in `~/.allele/trash` (DEV-1190).
+  Each path in `session_cleanup_paths` (which includes `target`, `.next`, `.nuxt` and
+  `.turbo` by default) is now also removed from a workspace when it moves to trash, so one
+  setting governs both directions. Source, untracked files and git data are kept. Entries
+  already in trash are left as they are.
+
+## [0.8.0] - 2026-11-26
+
 ### Added
+- **`sessions_prompt`: hand a dispatched session its next prompt (DEV-1382).** On the
+  control socket and as the MCP tool `allele_sessions_prompt`, and on `allele.ext/1`
+  behind a new `prompt` capability that any client may ask for. It types the prompt
+  into a session that has finished its turn, then waits up to 30 s to see the session
+  start on it (`prompted`, or `prompt_delivery_unconfirmed`). It refuses, and types
+  nothing, when the session is working, still starting up, or was typed into moments
+  ago (`session_busy`, which clears by itself), when only a person can clear it —
+  `awaiting_input` of any kind, a startup dialog, or text left unsent
+  (`session_awaiting_person`), when it has no agent process or input editor
+  (`session_not_live`), or when a person started it (`not_dispatched`). Prompts are 1
+  to 4,000 characters, carry no control characters but newline and tab, and may not
+  start with `/`, `!` or `#`. Allele keeps no queue: retry on `session_busy`.
+- **A catch-up strip when you switch back into a session (DEV-1353).** Between the tabs
+  and the terminal, never over it: your last prompt with one line of Claude's reply,
+  the files changed since you last looked (with +/− counts), and what the session wants
+  now — nothing, still working, a permission (Allow once / Deny / Answer in terminal,
+  through the permission card's own path), or a menu only the terminal can answer
+  (plan approval), with Open the terminal. It opens by itself after an absence of
+  10 minutes or more and otherwise stays folded to one line. The first key typed goes
+  to the terminal and folds it; Esc folds it without typing; **Catch-up** in the session
+  header opens it again. Allele now records when you last viewed each session, and the
+  work tree at that moment, in `state.json` (`last_viewed_at`, `viewed_tree`).
 - **`allele.ext/1`, first rung: a live session feed on the control socket.** A client
   that sends `hello` gets the contract versions, an epoch, its granted capabilities
   (`observe`; `dispatch` too for Allele's own MCP server) and the dispatch limits.
@@ -104,20 +135,14 @@ Changes on `master` awaiting the next tagged release.
   Allele's own echo latency drops from ~21 ms mean (p99 35 ms) to under 0.3 ms. Each
   keystroke adds at most one frame; the 30 frames/s cap is otherwise unchanged.
 
-### Security
-- **Agent-written links are confined to the session's clone.** Links in rich-mode assistant
-  text are now clickable. A file or diff link the agent wrote opens only if it resolves
-  (symlinks included, checked at click time) inside that session's clone; anything else is
-  refused with the reason in the notice banner. Hovering a link shows its full destination,
-  so link text cannot disguise where it goes. `file://`, `vscode://` and other custom
-  schemes are inert. Links you open yourself are unchanged.
-
 ### Fixed
-- Discarded sessions no longer keep their build output in `~/.allele/trash` (DEV-1190).
-  Each path in `session_cleanup_paths` (which includes `target`, `.next`, `.nuxt` and
-  `.turbo` by default) is now also removed from a workspace when it moves to trash, so one
-  setting governs both directions. Source, untracked files and git data are kept. Entries
-  already in trash are left as they are.
+- **A finished session no longer holds its terminal open (DEV-1377).** A session whose
+  agent exited kept one `/dev/ptmx` descriptor for as long as it stayed in the sidebar,
+  so a long-running Allele slowly exhausted macOS's machine-wide terminal limit
+  (`kern.tty.ptmx_max`, 511 by default) and every new session then failed. The
+  descriptor is now released the moment the process exits. If the limit is ever hit,
+  the error now says "machine terminal limit reached" instead of "Device not
+  configured (os error 6)".
 - A dispatched session's `parent` in the session feed and `allele_sessions_status` is now
   its parent's Allele session id, even when the parent's Claude conversation id has
   rotated away from it. Before, `parent` could name an id that matched no `session_id`,
@@ -168,6 +193,14 @@ Changes on `master` awaiting the next tagged release.
 - Agent configuration changed in the Settings window was never marked for
   persistence, so it could be lost on quit unless some unrelated change happened to
   write `settings.json` first.
+
+### Security
+- **Agent-written links are confined to the session's clone.** Links in rich-mode assistant
+  text are now clickable. A file or diff link the agent wrote opens only if it resolves
+  (symlinks included, checked at click time) inside that session's clone; anything else is
+  refused with the reason in the notice banner. Hovering a link shows its full destination,
+  so link text cannot disguise where it goes. `file://`, `vscode://` and other custom
+  schemes are inert. Links you open yourself are unchanged.
 
 ## [0.7.2] - 2026-10-13
 
@@ -625,7 +658,8 @@ merge batch. Core proof-of-concept complete and runnable.
   browser with merge/delete actions.
 - Per-session drawer terminal panel and auto-naming of sessions from the first prompt.
 
-[Unreleased]: https://github.com/devergehq/allele/compare/v0.7.2...HEAD
+[Unreleased]: https://github.com/devergehq/allele/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/devergehq/allele/compare/v0.7.2...v0.8.0
 [0.7.2]: https://github.com/devergehq/allele/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/devergehq/allele/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/devergehq/allele/compare/v0.6.0...v0.7.0
