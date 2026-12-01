@@ -49,8 +49,9 @@ pub struct PersistedSession {
     /// when cold-resuming via `claude --resume <id>`.
     pub clone_path: Option<PathBuf>,
     /// Last known status when the session was persisted. Rehydrated sessions
-    /// are always shown as `Suspended` regardless of what's stored here —
-    /// this field is kept for diagnostics.
+    /// are always shown as `Suspended` regardless of what's stored here.
+    /// After a force quit or crash it is the record of what was running, and
+    /// those sessions reopen on the next launch (DEV-1449).
     pub last_known_status: SessionStatus,
     /// Wall-clock time the session was originally created.
     pub started_at: SystemTime,
@@ -384,6 +385,14 @@ pub struct PersistedState {
     /// degrade-forwards contract as `skip_orchestration` and `drawer_tab_names`.
     #[serde(default)]
     pub project_group_order: Vec<ProjectGroupOrder>,
+    /// Reopening sessions after a quit and relaunch (DEV-1449): the tick,
+    /// what an orderly quit asked to reopen, and the crash guard.
+    ///
+    /// Top level on purpose. Sync carries sessions one bundle at a time and
+    /// never this struct, so the reopen list stays on this Mac. `None` is a
+    /// file written before DEV-1449, which reopens nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reopen: Option<crate::reopen::ReopenRecord>,
 }
 
 impl PersistedState {

@@ -27,6 +27,19 @@ pub fn epoch_secs(t: SystemTime) -> u64 {
 
 /// What the session wants from you, read from its live status.
 pub fn wants_from_session(session: &Session) -> WantsNow {
+    let wants = wants_from_status(session);
+    // Reopened after a quit cut it off mid-task: whatever it was doing, it is
+    // now waiting for you and will not carry on by itself (DEV-1449). A real
+    // question or permission prompt still wins.
+    match (&session.interrupted_by_quit, &wants) {
+        (Some(i), WantsNow::Working { .. } | WantsNow::Nothing { .. }) => WantsNow::Interrupted {
+            quit_at: i.quit_at.map(epoch_secs),
+        },
+        _ => wants,
+    }
+}
+
+fn wants_from_status(session: &Session) -> WantsNow {
     match session.status {
         SessionStatus::Running => WantsNow::Working {
             activity: session

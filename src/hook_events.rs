@@ -302,6 +302,16 @@ impl AppState {
             session.attention_context = None;
         }
 
+        // A session reopened mid-task stays "interrupted by quit" until it
+        // works again: a prompt, a tool, a finished turn (DEV-1449). Not on
+        // Start or End — `claude --resume` fires SessionEnd then SessionStart
+        // as it comes back, and that is the session returning, not you
+        // picking it up. Not on a notification either: the idle nudge means
+        // it is still waiting.
+        if matches!(signal.lifecycle, Lifecycle::Busy | Lifecycle::TurnComplete) {
+            session.interrupted_by_quit = None;
+        }
+
         let new_status = match signal.lifecycle {
             Lifecycle::Start => Some(SessionStatus::Idle),
             Lifecycle::Busy => Some(SessionStatus::Running),

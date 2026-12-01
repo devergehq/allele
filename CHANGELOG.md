@@ -13,6 +13,19 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+### Added
+- **Sessions that were running when you quit reopen on the next launch (DEV-1449).**
+  The quit banner now has "Reopen these N sessions next time", ticked by default and
+  remembered between quits. On the next launch those sessions restart with
+  `claude --resume`, three at a time and the one you were looking at first, each with
+  its own project setup. A notice shows "Reopening X of N sessions" with "Stop
+  reopening", and the sidebar marks rows waiting their turn and starting. After a
+  force quit or crash the sessions that were running reopen too, unless Allele went
+  down within a minute of reopening: then nothing reopens and an amber notice offers
+  "Reopen them anyway". A session that was mid-task comes back waiting, not carrying
+  on, with "Interrupted by quit" in its catch-up strip. Sessions still end on quit;
+  the reopen list stays on this Mac and is not synced.
+
 ### Fixed
 - Discarded sessions no longer keep their build output in `~/.allele/trash` (DEV-1190).
   Each path in `session_cleanup_paths` (which includes `target`, `.next`, `.nuxt` and

@@ -345,7 +345,9 @@ fn gate(
                 format!("session {name:?} is working; try again once it finishes"),
             )
         }
-        WantsNow::Nothing { .. } => {}
+        // Reopened after a quit and waiting for a prompt; the status check
+        // below still refuses it while it is starting (DEV-1449).
+        WantsNow::Nothing { .. } | WantsNow::Interrupted { .. } => {}
     }
     if session
         .attention_context

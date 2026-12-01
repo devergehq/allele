@@ -264,6 +264,7 @@ pub fn wants_now_row(wants: &WantsNow, now: u64, actions: Option<&WantsActions>)
         WantsNow::Working { .. } => (icons::LOADER, t.info, false),
         WantsNow::Permission { .. } => (icons::LOCK, t.attention, true),
         WantsNow::TerminalOnly { .. } => (icons::SQUARE_TERMINAL, t.attention, true),
+        WantsNow::Interrupted { .. } => (icons::PAUSE, t.warning, true),
     };
 
     let mut text = div()

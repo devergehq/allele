@@ -498,6 +498,16 @@ impl From<OverlayAction> for PendingAction {
     }
 }
 
+/// Who asked for a session to be resumed. See `AppState::resume_session`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResumeMode {
+    /// A person: the session becomes active and takes the keyboard.
+    Foreground,
+    /// The launch reopen (DEV-1449): leave selection and focus alone, and
+    /// skip anything that needs a person to answer.
+    Background,
+}
+
 /// Position of a session in the project tree.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SessionCursor {

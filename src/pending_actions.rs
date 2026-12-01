@@ -278,7 +278,7 @@ impl AppState {
                 // already under an open remote tab (DEV-1167).
                 self.remote_tabs.hide();
                 if is_suspended {
-                    self.resume_session(cursor, window, cx);
+                    self.resume_session(cursor, crate::actions::ResumeMode::Foreground, window, cx);
                 } else {
                     self.active = Some(cursor);
                     if let Some(session) = self.active_session() {
@@ -332,7 +332,7 @@ impl AppState {
                     project_idx,
                     session_idx,
                 };
-                self.resume_session(cursor, window, cx);
+                self.resume_session(cursor, crate::actions::ResumeMode::Foreground, window, cx);
                 self.sync_browser_to_active();
             }
             SessionAction::RetryStartup {

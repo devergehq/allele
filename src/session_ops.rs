@@ -9,8 +9,8 @@ use gpui::*;
 use tracing::{info, warn};
 
 use crate::actions::{
-    DrawerAction, OverlayAction, ProjectAction, SessionAction, SessionCursor, SettingsAction,
-    SidebarAction,
+    DrawerAction, OverlayAction, ProjectAction, ResumeMode, SessionAction, SessionCursor,
+    SettingsAction, SidebarAction,
 };
 use crate::app_state::AppState;
 use crate::conversation_picker::{ConversationPickerEvent, ConversationPickerModal};
@@ -1201,17 +1201,28 @@ impl AppState {
     ///
     /// The session retains its original `id` — Claude picks up the
     /// conversation from its jsonl history.
+    ///
+    /// `mode` says who asked. [`ResumeMode::Foreground`] is a person (a click,
+    /// the launch auto-resume): the session becomes active and takes the
+    /// keyboard. [`ResumeMode::Background`] is the launch reopen (DEV-1449),
+    /// starting several sessions nobody is looking at: it leaves the selection
+    /// and focus alone, and does nothing that needs a person — no conversation
+    /// picker, no workspace rebuild. Those sessions stay paused for a click.
+    ///
+    /// Returns whether a process was started.
     pub(crate) fn resume_session(
         &mut self,
         cursor: SessionCursor,
+        mode: ResumeMode,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
+        let background = mode == ResumeMode::Background;
         let Some(project) = self.projects.get(cursor.project_idx) else {
-            return;
+            return false;
         };
         let Some(session) = project.sessions.get(cursor.session_idx) else {
-            return;
+            return false;
         };
         // A pulled session records a clone_path rebased to this Mac's workspace
         // root that was never actually created here — so a missing directory is
@@ -1220,6 +1231,13 @@ impl AppState {
         // resume runs again for real.
         let clone_path = match session.clone_path.clone() {
             Some(path) if path.exists() => path,
+            _ if background => {
+                warn!(
+                    "Not reopening session {} — its workspace isn't on this Mac",
+                    session.id
+                );
+                return false;
+            }
             other => {
                 if self.user_settings.sync.is_configured() {
                     self.materialize_pulled_session(cursor, window, cx);
@@ -1254,7 +1272,7 @@ impl AppState {
                     }
                     cx.notify();
                 }
-                return;
+                return false;
             }
         };
 
@@ -1304,7 +1322,10 @@ impl AppState {
             .as_ref()
             .is_some_and(|a| matches!(a.kind, settings::AgentKind::Claude));
         // One-shot: the user has just chosen, so don't re-ask for that choice.
-        let choice_confirmed = self.conversation_choice_confirmed.take() == Some(cursor);
+        // Not taken in the background: that confirmation belongs to whatever
+        // the person just picked, not to a session being reopened.
+        let choice_confirmed =
+            !background && self.conversation_choice_confirmed.take() == Some(cursor);
         if is_claude
             && !choice_confirmed
             && self.conversation_picker.is_none()
@@ -1315,8 +1336,14 @@ impl AppState {
                 choice_explicit,
             )
         {
+            if background {
+                // Guessing here is DEV-412's bug. Leave it paused; clicking it
+                // asks.
+                info!("Not reopening session {label} — which conversation to resume is ambiguous");
+                return false;
+            }
             self.open_conversation_picker(cursor, &clone_path, &label, &session_id, cx);
-            return;
+            return false;
         }
 
         // Only adapters that understand session ids care about history —
@@ -1361,6 +1388,11 @@ impl AppState {
         let inherited_path = std::env::var("PATH").ok();
         let agent_env = project_env.materialise(None, &clone_path, inherited_path.as_deref());
         let initial_font_size = self.user_settings.font_size;
+        let initial_focus = if background {
+            InitialFocus::Leave
+        } else {
+            InitialFocus::Take
+        };
         let terminal_view = cx.new(|cx| {
             TerminalView::new(
                 window,
@@ -1369,7 +1401,7 @@ impl AppState {
                 Some(clone_path.clone()),
                 initial_font_size,
                 agent_env,
-                InitialFocus::Take,
+                initial_focus,
             )
         });
 
@@ -1495,13 +1527,16 @@ impl AppState {
             // Protects against `claude --resume` exiting immediately.
             session.resuming_until =
                 Some(std::time::Instant::now() + std::time::Duration::from_secs(3));
-            self.active = Some(cursor);
-            self.pending_action = Some(SessionAction::FocusActive.into());
+            if !background {
+                self.active = Some(cursor);
+                self.pending_action = Some(SessionAction::FocusActive.into());
+            }
         }
 
-        self.apply_project_config(cursor, InitialFocus::Take, window, cx);
+        self.apply_project_config(cursor, initial_focus, window, cx);
         self.mark_state_dirty();
         cx.notify();
+        true
     }
 
     /// Discard a session — kill the PTY, delete the APFS clone, remove from
@@ -2187,7 +2222,7 @@ impl AppState {
                     this.mark_state_dirty();
                     this.sync_notice = None;
                     // The workspace exists now — resume for real.
-                    this.resume_session(cursor, window, cx);
+                    this.resume_session(cursor, ResumeMode::Foreground, window, cx);
                 }
                 Err(e) => {
                     this.sync_notice = Some(format!("Couldn't set up the pulled session: {e}"));

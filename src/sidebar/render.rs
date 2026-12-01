@@ -1318,6 +1318,27 @@ pub(crate) fn build_sidebar_items(
             let status_icon = attention_kind
                 .map(|k| k.icon_name())
                 .unwrap_or_else(|| session.status.icon_name());
+            // Reopening after a relaunch (DEV-1449): a row waiting its turn or
+            // starting says so on its second line, and a starting row swaps
+            // its dot for the loader.
+            let reopen_row = state.reopen.row(&session.id);
+            let (status_icon, status_color) = match reopen_row {
+                Some(crate::reopen::RowState::Starting) => (icons::LOADER, theme().accent),
+                _ => (status_icon, status_color),
+            };
+            let reopen_line = reopen_row.map(crate::reopen::ui::row_line).or_else(|| {
+                session
+                    .interrupted_by_quit
+                    .filter(|_| {
+                        matches!(session.status, SessionStatus::Running | SessionStatus::Idle)
+                    })
+                    .map(|_| {
+                        (
+                            "interrupted by quit · waiting for you".to_string(),
+                            theme().warning,
+                        )
+                    })
+            });
             // Prefer the auto-named label once it's no longer a
             // placeholder ("Claude N" / "Shell N").  Fall back to the
             // terminal's OSC title only while waiting for auto-naming,
@@ -1537,6 +1558,18 @@ pub(crate) fn build_sidebar_items(
                                 .text_ellipsis()
                                 .whitespace_nowrap()
                                 .child(verdict.label()),
+                        );
+                    }
+                    if let Some((line, color)) = reopen_line.clone() {
+                        info_col = info_col.child(
+                            div()
+                                .pl(px(16.0))
+                                .text_size(px(11.0))
+                                .text_color(color)
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .whitespace_nowrap()
+                                .child(line),
                         );
                     }
                     if let Some(ref status) = session_startup_status {

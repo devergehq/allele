@@ -18,7 +18,7 @@ use crate::commands::{
     NewSessionAction, ToggleChangesPanel,
 };
 use crate::pairing_alert::OpenPairingApproval;
-use crate::session::{self, SessionStatus};
+use crate::session;
 use crate::{
     dispatch, settings_window, CaptureUi, CycleAttentionSession, OpenCommandPaletteAction,
     OpenFilePaletteAction, OpenScratchPadAction, OpenSearchAction, OpenSettings, Quit,
@@ -39,14 +39,7 @@ pub(crate) fn register_all(cx: &mut Context<AppState>) {
         move |_, cx| {
             let should_quit = handle
                 .update(cx, |state: &mut AppState, cx| {
-                    let active_count = state
-                        .projects
-                        .iter()
-                        .flat_map(|p| &p.sessions)
-                        .filter(|s| {
-                            matches!(s.status, SessionStatus::Running | SessionStatus::Idle)
-                        })
-                        .count();
+                    let active_count = state.quit_banner_ids().len();
                     if active_count > 0 {
                         state.confirming.quit = true;
                         cx.notify();
@@ -56,6 +49,11 @@ pub(crate) fn register_all(cx: &mut Context<AppState>) {
                         // second of state may not be on disk
                         // and the process is about to go away
                         // (DEV-609).
+                        //
+                        // Nothing is running, so nothing reopens, but the
+                        // record still says this was an orderly quit rather
+                        // than a crash (DEV-1449).
+                        state.record_orderly_quit();
                         state.flush_persistence_blocking();
                         true
                     }
