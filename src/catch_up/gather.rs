@@ -373,6 +373,7 @@ mod tests {
             now,
             std::time::Duration::ZERO,
             None,
+            crate::session::Orchestration::Full,
         );
         s.status = status;
         let input = serde_json::json!({"command":"cargo test -p allele clone::trash"});

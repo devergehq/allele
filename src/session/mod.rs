@@ -783,7 +783,16 @@ impl Session {
     ///
     /// The caller's UUID becomes the session's identity *and* is passed
     /// to Claude via `--session-id` so we can later resume with `--resume <id>`.
-    pub fn new_with_id(id: String, label: String, terminal_view: Entity<TerminalView>) -> Self {
+    ///
+    /// `orchestration` is required for the same reason as in
+    /// [`Session::suspended_from_persisted`]: a defaulted `Full` is what a
+    /// caller gets by forgetting, and forgetting runs the project's setup.
+    pub fn new_with_id(
+        id: String,
+        label: String,
+        terminal_view: Entity<TerminalView>,
+        orchestration: Orchestration,
+    ) -> Self {
         let now = SystemTime::now();
         Self {
             id,
@@ -818,7 +827,7 @@ impl Session {
             resumable: None,
             branch_name: None,
             branch_locked: false,
-            orchestration: Orchestration::default(),
+            orchestration,
             conversation_choice_explicit: false,
             origin: SessionOrigin::default(),
             naming_suggestions: None,
@@ -837,6 +846,12 @@ impl Session {
     /// Used on startup to rehydrate `state.json`: the session appears in the
     /// sidebar with a ⏸ icon and does not spawn any claude process until the
     /// user clicks it.
+    ///
+    /// `orchestration` is required rather than defaulted (DEV-1450). The
+    /// default is `Full`, and every caller that forgot to copy the session's
+    /// own choice across silently turned a "None" session into one that runs
+    /// the whole project setup on its next resume. Making the caller say which
+    /// mode it is restoring is what stops the next caller forgetting.
     pub fn suspended_from_persisted(
         id: String,
         label: String,
@@ -844,6 +859,7 @@ impl Session {
         last_active: SystemTime,
         active_accumulated: Duration,
         clone_path: Option<PathBuf>,
+        orchestration: Orchestration,
     ) -> Self {
         Self {
             id,
@@ -882,7 +898,7 @@ impl Session {
             resumable: None,
             branch_name: None,
             branch_locked: false,
-            orchestration: Orchestration::default(),
+            orchestration,
             conversation_choice_explicit: false,
             origin: SessionOrigin::default(),
             naming_suggestions: None,
@@ -1261,6 +1277,7 @@ mod tests {
             now,
             std::time::Duration::ZERO,
             None,
+            crate::session::Orchestration::Full,
         )
     }
 

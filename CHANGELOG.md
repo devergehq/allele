@@ -13,6 +13,15 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+### Fixed
+- **Restoring an archived session keeps its project setup (DEV-1450).** A session
+  created with project setup "None" or "Startup only" used to come back from the
+  archive as "Full", so its next resume ran the startup command, drawer terminals
+  and preview. Discard now records the mode on the archive entry and restore brings
+  it back. Entries archived before this change have no mode recorded and still
+  restore as "Full". Neither session constructor defaults the mode any more: every
+  caller has to say which one it means.
+
 ## [0.8.0] - 2026-11-26
 
 ### Added

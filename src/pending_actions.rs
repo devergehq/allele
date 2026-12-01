@@ -729,6 +729,7 @@ impl AppState {
                 let session_id = entry.id.clone();
                 let label = entry.label.clone();
                 let archived_at = entry.archived_at;
+                let orchestration = entry.orchestration();
                 let source_path = project.source_path.clone();
                 let project_name = project.name.clone();
                 let cleanup_paths = self.user_settings.session_cleanup_paths.clone();
@@ -799,16 +800,14 @@ impl AppState {
                         // 4. Re-add as a suspended session, then drop the archive
                         //    entry and its ref now the work lives in the clone.
                         //    Found by id: the lists may have moved meanwhile.
-                        let started_at =
-                            std::time::UNIX_EPOCH + std::time::Duration::from_secs(archived_at);
                         let now = std::time::SystemTime::now();
-                        let session = Session::suspended_from_persisted(
+                        let session = session_from_archive(
                             session_id.clone(),
                             label,
-                            started_at,
+                            archived_at,
+                            orchestration,
+                            clone_path,
                             now,
-                            std::time::Duration::ZERO,
-                            Some(clone_path),
                         )
                         .with_agent_id(agent_id)
                         .with_branch_name(Some(branch));
@@ -1616,6 +1615,32 @@ impl AppState {
 
 /// `None` for blank input, the trimmed text otherwise — how optional text
 /// settings are stored, so "cleared" and "never set" mean the same thing.
+/// The suspended session an archive restore re-adds.
+///
+/// Split out so the restore's choice of orchestration is testable without the
+/// clone it waits on. `orchestration` comes from the archive entry: before
+/// DEV-1450 the entry did not record it, and this always produced `Full` — a
+/// "None" session came back running the whole project setup.
+fn session_from_archive(
+    session_id: String,
+    label: String,
+    archived_at: u64,
+    orchestration: crate::session::Orchestration,
+    clone_path: std::path::PathBuf,
+    now: std::time::SystemTime,
+) -> Session {
+    let started_at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(archived_at);
+    Session::suspended_from_persisted(
+        session_id,
+        label,
+        started_at,
+        now,
+        std::time::Duration::ZERO,
+        Some(clone_path),
+        orchestration,
+    )
+}
+
 fn non_blank(value: String) -> Option<String> {
     let trimmed = value.trim();
     (!trimmed.is_empty()).then(|| trimmed.to_string())
@@ -1644,7 +1669,15 @@ mod tests {
 
     fn suspended_session(id: &str) -> Session {
         let now = SystemTime::now();
-        Session::suspended_from_persisted(id.into(), id.into(), now, now, Duration::ZERO, None)
+        Session::suspended_from_persisted(
+            id.into(),
+            id.into(),
+            now,
+            now,
+            Duration::ZERO,
+            None,
+            crate::session::Orchestration::Full,
+        )
     }
 
     fn archive_entry(id: &str, project_id: &str) -> ArchivedSession {
@@ -1653,6 +1686,7 @@ mod tests {
             project_id: project_id.into(),
             label: id.into(),
             archived_at: 0,
+            orchestration: None,
         }
     }
 
@@ -2861,5 +2895,134 @@ mod tests {
             .as_deref(),
             Some("Review")
         );
+    }
+
+    // ── Orchestration survives every path that rebuilds or edits a session ──
+    //
+    // A session created with "None" or "Startup only" must not come back as
+    // "Full" (DEV-1450). Each test below covers one path that touches it.
+
+    use crate::session::Orchestration;
+
+    const MODES: [Orchestration; 3] = [
+        Orchestration::Nothing,
+        Orchestration::StartupOnly,
+        Orchestration::Full,
+    ];
+
+    fn session_with(id: &str, orchestration: Orchestration) -> Session {
+        let now = SystemTime::now();
+        Session::suspended_from_persisted(
+            id.into(),
+            id.into(),
+            now,
+            now,
+            Duration::ZERO,
+            None,
+            orchestration,
+        )
+    }
+
+    /// Discard records the session's mode on its archive entry. Before the
+    /// fix the entry had nowhere to put it, so the mode was lost at discard.
+    #[gpui::test]
+    fn discarding_a_session_records_its_orchestration_on_the_archive(cx: &mut TestAppContext) {
+        for mode in MODES {
+            let mut project = project_named("alpha");
+            project.sessions.push(session_with("s-1", mode));
+            let fx = Fixture::with_projects(vec![project], cx);
+
+            fx.dispatch(
+                SessionAction::DiscardSession {
+                    project_idx: 0,
+                    session_idx: 0,
+                },
+                cx,
+            );
+
+            let archived = fx.update(cx, |state, _w, _cx| state.projects[0].archives.clone());
+            assert_eq!(archived.len(), 1, "discard archives the session");
+            assert_eq!(archived[0].orchestration, Some(mode));
+            assert_eq!(archived[0].orchestration(), mode);
+        }
+    }
+
+    /// Restoring an archive brings the session back with the mode it was
+    /// archived with. This is the path that turned "None" into "Full": it
+    /// rebuilt the session through a constructor that defaulted to `Full`.
+    #[test]
+    fn restoring_an_archive_keeps_its_orchestration() {
+        for mode in MODES {
+            let mut entry = archive_entry("s-1", "alpha");
+            entry.orchestration = Some(mode);
+            let restored = super::session_from_archive(
+                entry.id.clone(),
+                entry.label.clone(),
+                entry.archived_at,
+                entry.orchestration(),
+                PathBuf::from("/tmp/alpha-clone"),
+                SystemTime::now(),
+            );
+            assert_eq!(restored.orchestration, mode);
+        }
+    }
+
+    /// The archive entry survives state.json, including the mode — and an
+    /// entry written before the field existed still loads, as `Full`, which is
+    /// what every restore produced until now.
+    #[test]
+    fn archive_entries_round_trip_orchestration_and_load_without_it() {
+        let mut entry = archive_entry("s-1", "alpha");
+        entry.orchestration = Some(Orchestration::Nothing);
+        let json = serde_json::to_string(&entry).unwrap();
+        let back: ArchivedSession = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.orchestration(), Orchestration::Nothing);
+
+        let legacy: ArchivedSession = serde_json::from_str(
+            r#"{"id":"s-1","project_id":"alpha","label":"s-1","archived_at":0}"#,
+        )
+        .unwrap();
+        assert_eq!(legacy.orchestration, None);
+        assert_eq!(legacy.orchestration(), Orchestration::Full);
+    }
+
+    /// Renaming a session through the Edit Session window hands back the mode
+    /// it started with, untouched.
+    #[gpui::test]
+    fn renaming_a_session_keeps_its_orchestration(cx: &mut TestAppContext) {
+        for mode in MODES {
+            let mut project = project_named("alpha");
+            project.sessions.push(session_with("s-1", mode));
+            let fx = Fixture::with_projects(vec![project], cx);
+
+            fx.dispatch(
+                SessionAction::EditSession {
+                    project_idx: 0,
+                    session_idx: 0,
+                },
+                cx,
+            );
+            fx.update(cx, |state, _w, cx| {
+                let modal = state
+                    .edit_session_modal
+                    .clone()
+                    .expect("Edit Session opens");
+                modal.update(cx, |m, cx| m.rename_and_submit("Renamed", cx));
+            });
+            // The modal's Apply lands as a pending action. A redraw may already
+            // have drained it; drain it here if not, the way the render tick does.
+            fx.update(cx, |state, window, cx| {
+                if state.pending_action.is_some() {
+                    state.dispatch_pending_action(window, cx);
+                }
+            });
+
+            let (label, got) = fx.update(cx, |state, _w, _cx| {
+                let s = &state.projects[0].sessions[0];
+                (s.label.clone(), s.orchestration)
+            });
+            assert_eq!(label, "Renamed", "the rename went through");
+            assert_eq!(got, mode, "a rename must not touch the mode");
+        }
     }
 }

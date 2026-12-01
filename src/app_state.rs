@@ -793,6 +793,7 @@ mod tests {
             now,
             Duration::ZERO,
             None,
+            crate::session::Orchestration::Full,
         )
     }
 
@@ -802,6 +803,7 @@ mod tests {
             project_id: "proj".into(),
             label: "archived".into(),
             archived_at: 0,
+            orchestration: None,
         }
     }
 
