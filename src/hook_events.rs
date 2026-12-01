@@ -310,9 +310,22 @@ impl AppState {
         // it is still waiting.
         if matches!(signal.lifecycle, Lifecycle::Busy | Lifecycle::TurnComplete) {
             session.interrupted_by_quit = None;
+            session.finished_before_quit = false;
+        }
+        // Likewise a session reopened finished (★) is still finished as it
+        // comes back: the SessionEnd and SessionStart that `claude --resume`
+        // fires mean ResponseReady, and arrive quietly — that turn finished
+        // before the quit, so it gets no second sound or notification. Start
+        // is the last of the pair; from then on (a `/clear`, say) the
+        // session is an ordinary one.
+        let back_finished = session.finished_before_quit
+            && matches!(signal.lifecycle, Lifecycle::Start | Lifecycle::End);
+        if matches!(signal.lifecycle, Lifecycle::Start) {
+            session.finished_before_quit = false;
         }
 
         let new_status = match signal.lifecycle {
+            _ if back_finished => Some(SessionStatus::ResponseReady),
             Lifecycle::Start => Some(SessionStatus::Idle),
             Lifecycle::Busy => Some(SessionStatus::Running),
             Lifecycle::AwaitingInput => Some(SessionStatus::AwaitingInput),
@@ -387,8 +400,10 @@ impl AppState {
         self.mark_state_dirty();
 
         // Fire sound + notification affordances — ONLY on transitions INTO
-        // an attention state, never on transitions out of one.
+        // an attention state, never on transitions out of one. Not for a ★
+        // coming back after a relaunch (DEV-1449): nothing new happened.
         match new_status {
+            _ if back_finished => {}
             SessionStatus::AwaitingInput => {
                 if self.user_settings.sound_on_awaiting_input {
                     let sound_path = self
@@ -463,6 +478,7 @@ impl AppState {
         // read the same data (DEV-1262). Same-directory refreshes coalesce to
         // one `git status` in flight, so a burst of tool calls costs one.
         if self.active == Some(cursor)
+            && !back_finished
             && (event.kind == "post_tool_use" || new_status == SessionStatus::ResponseReady)
         {
             self.refresh_changes(cx);

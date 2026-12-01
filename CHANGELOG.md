@@ -25,6 +25,9 @@ Changes on `master` awaiting the next tagged release.
   "Reopen them anyway". A session that was mid-task comes back waiting, not carrying
   on, with "Interrupted by quit" in its catch-up strip. Sessions still end on quit;
   the reopen list stays on this Mac and is not synced.
+- Finished (★) and permission-blocked (⚠) sessions now count as open and reopen too (DEV-1449):
+  the banner reads "N sessions are open", a ★ comes back finished, and a ⚠ comes back
+  "Interrupted by quit".
 
 ### Fixed
 - Discarded sessions no longer keep their build output in `~/.allele/trash` (DEV-1190).
