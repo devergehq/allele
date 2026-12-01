@@ -707,8 +707,10 @@ mod tests {
     }
 
     /// AC: a reader that never reads is dropped as lagged, and publishing
-    /// never waits on it. Each publish is a `try_send` per subscriber; this
-    /// bounds the whole run, stalled reader included, well inside one frame.
+    /// never waits on it. Each publish is a `try_send` per subscriber. A publish
+    /// that waited on the stalled reader would hang indefinitely, so the bound
+    /// is a generous second: shared CI runners have been seen taking 110 ms to
+    /// schedule a single publish, which made a one-frame (16 ms) bound flaky.
     #[test]
     fn a_reader_that_never_reads_is_dropped_without_blocking_publish() {
         let hub = Hub::new();
@@ -724,8 +726,8 @@ mod tests {
         assert!(stalled.lagged.load(Ordering::SeqCst), "marked lagged");
         assert_eq!(hub.subscriber_count(), 0, "and dropped");
         assert!(
-            slowest < Duration::from_millis(16),
-            "a publish took {slowest:?}, longer than a 60 Hz frame"
+            slowest < Duration::from_secs(1),
+            "a publish took {slowest:?}: it waited on the stalled reader"
         );
     }
 
