@@ -359,6 +359,8 @@ pub(crate) struct AppState {
     pub(crate) changes: ChangesPanelState,
     /// The catch-up strip's per-session state (DEV-1353).
     pub(crate) catch_up: crate::catch_up::CatchUpState,
+    /// Reopening the sessions that were running at quit (DEV-1449).
+    pub(crate) reopen: crate::reopen::ui::ReopenState,
     pub(crate) drawer: DrawerState,
     pub(crate) reader: ReaderState,
     pub(crate) confirming: ConfirmationState,
@@ -1082,6 +1084,7 @@ pub(crate) mod fixture {
                     },
                     changes: ChangesPanelState::default(),
                     catch_up: Default::default(),
+                    reopen: Default::default(),
                     drawer: DrawerState {
                         height: user_settings.drawer_height.max(DRAWER_MIN_HEIGHT),
                         resizing: false,

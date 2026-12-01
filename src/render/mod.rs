@@ -55,6 +55,13 @@ impl AppState {
             .map(|agent| agent.display_name.as_str())
             .unwrap_or("Default agent");
         let state = match session.status {
+            // Back from a quit that interrupted it, and not carrying on by
+            // itself (DEV-1449).
+            SessionStatus::Running | SessionStatus::Idle
+                if session.interrupted_by_quit.is_some() =>
+            {
+                "Waiting"
+            }
             SessionStatus::Running => "Running",
             SessionStatus::Idle => "Idle",
             SessionStatus::Done => "Done",
@@ -1162,6 +1169,9 @@ impl Render for AppState {
         // Process pending actions — dispatcher lives in src/pending_actions.rs.
         self.dispatch_pending_action(window, cx);
 
+        // Start the next sessions being reopened, if any (DEV-1449).
+        self.drive_reopen(window, cx);
+
         // Keep Reader state scoped to the active session (DEV-66).
         self.sync_reader_session();
 
@@ -2028,16 +2038,18 @@ impl Render for AppState {
                     main_area = main_area.child(banner);
                 }
 
+                // --- Reopening sessions after a relaunch (DEV-1449). Drawn
+                // before the quit banner so that one stays on top. ---
+                if let Some(notice) = self.render_reopen_notice(cx) {
+                    main_area = main_area.child(notice);
+                }
+
                 // --- Quit confirmation banner (absolute overlay at top) ---
                 if self.confirming.quit {
-                    let active_count = self
-                        .projects
-                        .iter()
-                        .flat_map(|p| &p.sessions)
-                        .filter(|s| {
-                            matches!(s.status, SessionStatus::Running | SessionStatus::Idle)
-                        })
-                        .count();
+                    // Running plus idle — the same count the tick offers to
+                    // reopen (DEV-1449).
+                    let active_count = self.quit_banner_ids().len();
+                    let reopen_tick = self.render_reopen_tick(active_count, cx);
                     let label = if active_count == 1 {
                         "1 session is still running — quit anyway?".to_string()
                     } else {
@@ -2068,7 +2080,9 @@ impl Render for AppState {
                                 div()
                                     .flex()
                                     .flex_row()
+                                    .items_center()
                                     .gap(px(8.0))
+                                    .child(div().mr(px(4.0)).child(reopen_tick))
                                     .child(
                                         div()
                                             .id("quit-confirm-btn")
@@ -2086,6 +2100,9 @@ impl Render for AppState {
                                                 cx.listener(
                                                     |this: &mut Self, _event, _window, cx| {
                                                         this.confirming.quit = false;
+                                                        // What to reopen next
+                                                        // launch (DEV-1449).
+                                                        this.record_orderly_quit();
                                                         // See the Quit action:
                                                         // debounced writes must
                                                         // land before exit.

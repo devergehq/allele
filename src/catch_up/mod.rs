@@ -337,6 +337,7 @@ impl AppState {
             WantsNow::Permission { .. } | WantsNow::TerminalOnly { .. } => {
                 (icons::LOCK, t.attention)
             }
+            WantsNow::Interrupted { .. } => (icons::ALERT_TRIANGLE, t.warning),
         };
 
         let toggle = div()

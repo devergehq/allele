@@ -109,6 +109,12 @@ pub enum WantsNow {
     },
     /// Blocked on Claude's own menu. Only the terminal can answer it.
     TerminalOnly { ask: TerminalAsk },
+    /// Reopened after Allele quit in the middle of its turn (DEV-1449). It is
+    /// waiting for you and will not carry on by itself.
+    Interrupted {
+        /// When Allele quit (Unix seconds), if it quit in an orderly way.
+        quit_at: Option<u64>,
+    },
 }
 
 impl Default for WantsNow {
@@ -124,6 +130,7 @@ impl WantsNow {
             WantsNow::Nothing { .. } => "Finished",
             WantsNow::Working { .. } => "Still working",
             WantsNow::Permission { .. } | WantsNow::TerminalOnly { .. } => "Blocked",
+            WantsNow::Interrupted { .. } => "Interrupted by quit",
         }
     }
 
@@ -139,6 +146,7 @@ impl WantsNow {
             WantsNow::TerminalOnly {
                 ask: TerminalAsk::Question,
             } => "Wants you to pick an answer".into(),
+            WantsNow::Interrupted { .. } => "Waiting for you · it won't carry on by itself".into(),
         }
     }
 
@@ -161,6 +169,16 @@ impl WantsNow {
                 })
             }
             WantsNow::Permission { .. } => None,
+            WantsNow::Interrupted { quit_at } => Some(match quit_at {
+                Some(t) => format!(
+                    "Allele quit at {} while it was working. Tell it to continue, or ask \
+                     something else.",
+                    clock_time(*t)
+                ),
+                None => "Allele quit while it was working. Tell it to continue, or ask \
+                         something else."
+                    .into(),
+            }),
             WantsNow::TerminalOnly { .. } => Some(
                 "This is Claude's own menu, answered with the arrow keys. \
                  Only the terminal can answer it."
@@ -189,6 +207,7 @@ impl WantsNow {
             WantsNow::TerminalOnly {
                 ask: TerminalAsk::Question,
             } => "wants you to pick an answer".into(),
+            WantsNow::Interrupted { .. } => "waiting for you".into(),
         }
     }
 }

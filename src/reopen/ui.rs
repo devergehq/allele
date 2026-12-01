@@ -1,0 +1,1082 @@
+//! Reopening wired into `AppState`: the queue driver, the quit record, and
+//! the notices drawn at the top of the main area (DEV-1449, drawings L1–L3).
+
+use std::time::{Instant, SystemTime};
+
+use gpui::*;
+
+use super::{
+    counts_as_running, ordinal, start_order, Batch, Guard, InterruptedByQuit, LaunchPlan, Queue,
+    ReopenRecord, RowState, GUARD_WINDOW,
+};
+use crate::actions::{ResumeMode, SessionCursor};
+use crate::app_state::AppState;
+use crate::icon::{icon, name as icons};
+use crate::session::SessionStatus;
+use crate::theme::theme;
+
+/// How often the driver looks again while a reopen is under way. Hook events
+/// repaint as well; this covers the start timeout and a quiet machine.
+const DRIVE_EVERY: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// Reopen state for this run.
+pub(crate) struct ReopenState {
+    /// The tick as last left; `None` until the banner is answered once.
+    tick: Option<bool>,
+    /// What an orderly quit asks the next launch to reopen. Set only on the
+    /// way out.
+    quit: Option<Batch>,
+    /// On disk from just before the first session starts until a minute
+    /// after the last one is back.
+    guard: Option<Guard>,
+    /// The batch being reopened now.
+    batch: Batch,
+    queue: Option<Queue>,
+    /// Started in the foreground: the session you were looking at at quit.
+    first: Option<String>,
+    /// Allele went down while reopening this batch last time.
+    guarded: Option<Batch>,
+    /// A repaint loop is running for the driver.
+    ticking: bool,
+    /// The launch's first save has been asked for.
+    launched: bool,
+    /// The last run left a quit record or a guard on disk, which must not
+    /// outlive this launch's first moments.
+    stale_on_disk: bool,
+}
+
+impl Default for ReopenState {
+    fn default() -> Self {
+        Self {
+            tick: None,
+            quit: None,
+            guard: None,
+            batch: Batch::default(),
+            queue: None,
+            first: None,
+            guarded: None,
+            ticking: false,
+            // Tests start from a fresh state with nothing on disk to clear.
+            launched: true,
+            stale_on_disk: false,
+        }
+    }
+}
+
+impl ReopenState {
+    /// The state a launch starts in, from what the last run left.
+    ///
+    /// `active` is the session that was selected at quit, which starts first.
+    pub(crate) fn from_launch(
+        record: Option<&ReopenRecord>,
+        plan: LaunchPlan,
+        active: Option<&str>,
+    ) -> Self {
+        let mut state = Self {
+            tick: record.and_then(|r| r.tick),
+            launched: false,
+            stale_on_disk: record.is_some_and(|r| r.quit.is_some() || r.guard.is_some()),
+            ..Self::default()
+        };
+        match plan {
+            LaunchPlan::Nothing => {}
+            LaunchPlan::Reopen(batch) => state.load(batch, active),
+            LaunchPlan::Guarded(batch) => state.guarded = Some(batch),
+        }
+        state
+    }
+
+    fn load(&mut self, batch: Batch, active: Option<&str>) {
+        let order = start_order(&batch, active);
+        self.first = active
+            .filter(|a| order.first().map(String::as_str) == Some(*a))
+            .map(str::to_string);
+        self.queue = Some(Queue::new(order));
+        self.batch = batch;
+        // A fresh reopen writes a fresh guard.
+        self.guard = None;
+    }
+
+    /// The tick's state: the last choice, or ticked.
+    pub(crate) fn tick(&self) -> bool {
+        self.tick.unwrap_or(true)
+    }
+
+    /// What goes into `state.json`.
+    pub(crate) fn record(&self) -> ReopenRecord {
+        ReopenRecord {
+            tick: self.tick,
+            quit: self.quit.clone(),
+            guard: self.guard.clone(),
+        }
+    }
+
+    /// A launch is reopening sessions or offering to.
+    pub(crate) fn is_reopening(&self) -> bool {
+        self.queue.is_some()
+    }
+
+    /// How a session's sidebar row reads while it is being reopened.
+    pub(crate) fn row(&self, id: &str) -> Option<RowState> {
+        self.queue.as_ref().and_then(|q| q.row(id))
+    }
+}
+
+impl AppState {
+    fn cursor_for_session_id(&self, id: &str) -> Option<SessionCursor> {
+        self.projects.iter().enumerate().find_map(|(p_idx, p)| {
+            p.sessions
+                .iter()
+                .position(|s| s.id == id)
+                .map(|s_idx| SessionCursor {
+                    project_idx: p_idx,
+                    session_idx: s_idx,
+                })
+        })
+    }
+
+    /// The sessions the quit banner counts: running and idle.
+    pub(crate) fn quit_banner_ids(&self) -> Vec<String> {
+        self.projects
+            .iter()
+            .flat_map(|p| &p.sessions)
+            .filter(|s| counts_as_running(s.status))
+            .map(|s| s.id.clone())
+            .collect()
+    }
+
+    /// Flip the quit banner's "Reopen these sessions next time" tick.
+    pub(crate) fn toggle_reopen_tick(&mut self, cx: &mut Context<Self>) {
+        self.reopen.tick = Some(!self.reopen.tick());
+        self.mark_state_dirty();
+        cx.notify();
+    }
+
+    /// Record an orderly quit, so the next launch reopens what the tick says
+    /// and knows the exit was not a crash. The caller flushes to disk.
+    pub(crate) fn record_orderly_quit(&mut self) {
+        let reopen = self.reopen.tick();
+        let queue = self.reopen.queue.as_ref();
+        let mut ids = Vec::new();
+        let mut mid_task = Vec::new();
+        if reopen {
+            for s in self.projects.iter().flat_map(|p| &p.sessions) {
+                // Still waiting its turn from this launch's reopen: it was
+                // running at the last quit and has not been seen since, so it
+                // goes on the list again rather than being lost.
+                let row = queue.and_then(|q| q.row(&s.id));
+                let waiting = matches!(row, Some(RowState::Waiting { .. }));
+                if !(counts_as_running(s.status) || waiting) {
+                    continue;
+                }
+                ids.push(s.id.clone());
+                // Mid-task: working on its own, or still marked from the last
+                // quit. A session still starting reports Running before its
+                // agent is up, so it carries the last quit's answer instead.
+                let carried = self.reopen.batch.mid_task.contains(&s.id);
+                let mid = match row {
+                    Some(_) => carried,
+                    None => s.status == SessionStatus::Running || s.interrupted_by_quit.is_some(),
+                };
+                if mid {
+                    mid_task.push(s.id.clone());
+                }
+            }
+        }
+        self.reopen.quit = Some(Batch {
+            ids,
+            mid_task,
+            quit_at: Some(SystemTime::now()),
+        });
+        // An orderly quit is not a crash, however soon after a reopen.
+        self.reopen.guard = None;
+        self.mark_state_dirty();
+    }
+
+    /// "Reopen them anyway" on the crash notice.
+    pub(crate) fn reopen_anyway(&mut self, cx: &mut Context<Self>) {
+        let Some(batch) = self.reopen.guarded.take() else {
+            return;
+        };
+        let active = self.active_session().map(|s| s.id.clone());
+        self.reopen.load(batch, active.as_deref());
+        cx.notify();
+    }
+
+    /// "Dismiss" on the crash notice: everything stays paused.
+    pub(crate) fn dismiss_reopen_notice(&mut self, cx: &mut Context<Self>) {
+        self.reopen.guarded = None;
+        cx.notify();
+    }
+
+    /// "Stop reopening": what has not started yet stays paused.
+    pub(crate) fn stop_reopening(&mut self, cx: &mut Context<Self>) {
+        if let Some(q) = self.reopen.queue.as_mut() {
+            q.stop();
+        }
+        self.finish_reopen_if_done(cx);
+        cx.notify();
+    }
+
+    /// Start the next sessions, three at a time. Called every render.
+    ///
+    /// Every session goes through `resume_session`, the path a click takes,
+    /// so it gets its own agent, conversation and project setup.
+    pub(crate) fn drive_reopen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.reopen.launched {
+            // Clear the last run's quit record and guard from disk, so a crash
+            // in this run is read as a crash and not as that earlier quit.
+            // Written now, not on the debounce, when there is something to
+            // clear and no guard write below is about to do it anyway.
+            self.reopen.launched = true;
+            if self.reopen.stale_on_disk && self.reopen.queue.is_none() {
+                self.save_state();
+            } else {
+                self.mark_state_dirty();
+            }
+        }
+        let Some(mut queue) = self.reopen.queue.take() else {
+            return;
+        };
+        let now = Instant::now();
+
+        if self.reopen.guard.is_none() {
+            // On disk before anything starts, written now rather than on the
+            // debounce: a crash in the first half second is exactly the one
+            // the guard is for.
+            self.reopen.guard = Some(Guard {
+                since: SystemTime::now(),
+                batch: self.reopen.batch.clone(),
+            });
+            self.save_state();
+        }
+
+        // A starting session is back once its agent reports in (SessionStart
+        // moves it off Running), or once it has stopped (exited in the resume
+        // grace window, discarded).
+        for id in queue.starting_ids() {
+            let back = match self
+                .cursor_for_session_id(&id)
+                .and_then(|c| self.projects[c.project_idx].sessions.get(c.session_idx))
+            {
+                Some(s) => s.status != SessionStatus::Running || s.terminal_view.is_none(),
+                None => true,
+            };
+            if back {
+                queue.mark_done(&id);
+            }
+        }
+        queue.expire(now);
+
+        // One action at a time: a resume in the foreground queues FocusActive,
+        // and the picker is a person's question. Wait for both.
+        while self.pending_action.is_none() && self.conversation_picker.is_none() {
+            let Some(id) = queue.take_next(now) else {
+                break;
+            };
+            let Some(cursor) = self.cursor_for_session_id(&id) else {
+                queue.mark_done(&id);
+                continue;
+            };
+            let session = &mut self.projects[cursor.project_idx].sessions[cursor.session_idx];
+            if session.status != SessionStatus::Suspended {
+                // Started by hand while it waited its turn.
+                queue.mark_done(&id);
+                continue;
+            }
+            if self.reopen.batch.mid_task.contains(&id) {
+                session.interrupted_by_quit = Some(InterruptedByQuit {
+                    quit_at: self.reopen.batch.quit_at,
+                });
+            }
+            let mode = if self.reopen.first.as_deref() == Some(id.as_str())
+                && self.active == Some(cursor)
+            {
+                ResumeMode::Foreground
+            } else {
+                ResumeMode::Background
+            };
+            let started = self.resume_session(cursor, mode, window, cx);
+            if started && mode == ResumeMode::Foreground {
+                // As the launch auto-resume did through its action.
+                self.sync_browser_to_active();
+            }
+            if !started {
+                if let Some(s) = self
+                    .projects
+                    .get_mut(cursor.project_idx)
+                    .and_then(|p| p.sessions.get_mut(cursor.session_idx))
+                {
+                    s.interrupted_by_quit = None;
+                }
+                queue.mark_done(&id);
+            }
+        }
+
+        self.reopen.queue = Some(queue);
+        self.finish_reopen_if_done(cx);
+        if self.reopen.queue.is_some() {
+            self.ensure_reopen_ticking(cx);
+        }
+    }
+
+    fn finish_reopen_if_done(&mut self, cx: &mut Context<Self>) {
+        if !self.reopen.queue.as_ref().is_some_and(|q| q.is_finished()) {
+            return;
+        }
+        self.reopen.queue = None;
+        self.reopen.first = None;
+        // The guard stays on disk for another minute: going down that soon
+        // after a reopen still counts against it.
+        let since = self.reopen.guard.as_ref().map(|g| g.since);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(GUARD_WINDOW).await;
+            let _ = this.update(cx, |this: &mut Self, _cx| {
+                // Only the guard this reopen wrote; a later "Reopen them
+                // anyway" writes its own.
+                if this.reopen.guard.as_ref().map(|g| g.since) == since
+                    && !this.reopen.is_reopening()
+                {
+                    this.reopen.guard = None;
+                    this.mark_state_dirty();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn ensure_reopen_ticking(&mut self, cx: &mut Context<Self>) {
+        if self.reopen.ticking {
+            return;
+        }
+        self.reopen.ticking = true;
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(DRIVE_EVERY).await;
+            let keep = this
+                .update(cx, |this: &mut Self, cx| {
+                    let keep = this.reopen.is_reopening();
+                    if keep {
+                        cx.notify();
+                    } else {
+                        this.reopen.ticking = false;
+                    }
+                    keep
+                })
+                .unwrap_or(false);
+            if !keep {
+                break;
+            }
+        })
+        .detach();
+    }
+
+    /// The tick beside Quit (L1): "Reopen these N sessions next time".
+    pub(crate) fn render_reopen_tick(&self, count: usize, cx: &mut Context<Self>) -> AnyElement {
+        let t = theme();
+        let ticked = self.reopen.tick();
+        let label = if count == 1 {
+            "Reopen this session next time".to_string()
+        } else {
+            format!("Reopen these {count} sessions next time")
+        };
+        let mut boxed = div()
+            .w(px(12.0))
+            .h(px(12.0))
+            .rounded(px(3.0))
+            .border_1()
+            .flex()
+            .items_center()
+            .justify_center();
+        boxed = if ticked {
+            boxed.bg(t.accent).border_color(t.accent).child(icon(
+                icons::CHECK,
+                9.0,
+                t.text_on_accent,
+            ))
+        } else {
+            boxed.border_color(t.text_faint)
+        };
+        div()
+            .id("quit-reopen-tick")
+            .cursor_pointer()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(6.0))
+            .text_size(px(11.0))
+            .text_color(t.text_primary)
+            .child(boxed)
+            .child(label)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this: &mut Self, _e, _w, cx| {
+                    cx.stop_propagation();
+                    this.toggle_reopen_tick(cx);
+                }),
+            )
+            .into_any_element()
+    }
+
+    /// The notice at the top of the main area: "Reopening X of N sessions"
+    /// (L2), or after a crash during the last reopen, the amber one (L3).
+    pub(crate) fn render_reopen_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if let Some(q) = self.reopen.queue.as_ref() {
+            return Some(self.render_reopening(q, cx));
+        }
+        self.reopen
+            .guarded
+            .as_ref()
+            .map(|b| self.render_guarded(b.ids.len(), cx))
+    }
+
+    fn render_reopening(&self, q: &Queue, cx: &mut Context<Self>) -> AnyElement {
+        let t = theme();
+        let total = q.total().max(1);
+        let title = if q.total() == 1 {
+            "Reopening 1 session".to_string()
+        } else {
+            format!("Reopening {} of {} sessions", q.begun(), q.total())
+        };
+        let first_label = self
+            .reopen
+            .first
+            .as_deref()
+            .and_then(|id| self.cursor_for_session_id(id))
+            .and_then(|c| self.projects[c.project_idx].sessions.get(c.session_idx))
+            .map(|s| s.label.clone());
+        let detail = match first_label {
+            Some(l) => format!("Three at a time. {l} first, because it was open when you quit."),
+            None => "Three at a time.".to_string(),
+        };
+        let fraction = q.back() as f32 / total as f32;
+        let bar = div()
+            .w(px(260.0))
+            .h(px(3.0))
+            .rounded(px(2.0))
+            .bg(t.bg_hover)
+            .child(
+                div()
+                    .h_full()
+                    .rounded(px(2.0))
+                    .bg(t.accent)
+                    .w(px(260.0 * fraction)),
+            );
+        div()
+            .id("reopen-notice")
+            .absolute()
+            .top(px(0.0))
+            .left(px(0.0))
+            .right(px(0.0))
+            .px(px(16.0))
+            .py(px(8.0))
+            .bg(t.bg_raised)
+            .border_b_1()
+            .border_color(t.accent)
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(12.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(10.0))
+                    .min_w(px(0.0))
+                    .child(icon(icons::LOADER, 13.0, t.accent))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(3.0))
+                            .min_w(px(0.0))
+                            .child(
+                                div()
+                                    .text_size(px(13.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(t.accent)
+                                    .child(title),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(t.text_secondary)
+                                    .child(detail),
+                            )
+                            .child(bar),
+                    ),
+            )
+            .child(
+                div()
+                    .id("reopen-stop-btn")
+                    .cursor_pointer()
+                    .flex_shrink_0()
+                    .px(px(10.0))
+                    .py(px(4.0))
+                    .rounded(px(6.0))
+                    .bg(t.bg_hover)
+                    .text_size(px(11.0))
+                    .text_color(t.text_primary)
+                    .hover(|s| s.bg(t.bg_active))
+                    .child("Stop reopening")
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this: &mut Self, _e, _w, cx| {
+                            cx.stop_propagation();
+                            this.stop_reopening(cx);
+                        }),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn render_guarded(&self, count: usize, cx: &mut Context<Self>) -> AnyElement {
+        let t = theme();
+        let detail = if count == 1 {
+            "1 session is paused. Click it to start it, or reopen it anyway.".to_string()
+        } else {
+            format!(
+                "{count} sessions are paused. Click any one to start it, or reopen them all anyway."
+            )
+        };
+        let button = |id: &'static str, label: &'static str, primary: bool| {
+            let d = div()
+                .id(id)
+                .cursor_pointer()
+                .px(px(10.0))
+                .py(px(4.0))
+                .rounded(px(6.0))
+                .text_size(px(11.0));
+            let d = if primary {
+                d.bg(t.accent).text_color(t.text_on_accent)
+            } else {
+                d.bg(t.bg_hover)
+                    .text_color(t.text_primary)
+                    .hover(|s| s.bg(t.bg_active))
+            };
+            d.child(label)
+        };
+        div()
+            .id("reopen-guard-notice")
+            .absolute()
+            .top(px(0.0))
+            .left(px(0.0))
+            .right(px(0.0))
+            .px(px(16.0))
+            .py(px(8.0))
+            .bg(t.tint_warning_soft)
+            .border_b_1()
+            .border_color(t.warning)
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(12.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(10.0))
+                    .min_w(px(0.0))
+                    .child(icon(icons::ALERT_TRIANGLE, 13.0, t.warning))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .text_size(px(13.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(t.warning)
+                                    .child(
+                                        "Allele closed unexpectedly after reopening sessions, \
+                                         so nothing was reopened.",
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(t.text_secondary)
+                                    .child(detail),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_shrink_0()
+                    .gap(px(8.0))
+                    .child(
+                        button("reopen-anyway-btn", "Reopen them anyway", true).on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this: &mut Self, _e, _w, cx| {
+                                cx.stop_propagation();
+                                this.reopen_anyway(cx);
+                            }),
+                        ),
+                    )
+                    .child(
+                        button("reopen-dismiss-btn", "Dismiss", false).on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this: &mut Self, _e, _w, cx| {
+                                cx.stop_propagation();
+                                this.dismiss_reopen_notice(cx);
+                            }),
+                        ),
+                    ),
+            )
+            .into_any_element()
+    }
+}
+
+/// A sidebar row's second line while it is reopened, and its colour.
+pub(crate) fn row_line(row: RowState) -> (String, Hsla) {
+    match row {
+        RowState::Waiting { place } => (
+            format!("waiting its turn · {} in line", ordinal(place)),
+            theme().text_faint,
+        ),
+        RowState::Starting => ("starting · claude --resume".to_string(), theme().accent),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // Named imports, not `super::*`: the glob would bring in `gpui::test`,
+    // which shadows `#[test]` inside `#[gpui::test]`'s expansion.
+    use super::ReopenState;
+    use crate::actions::SessionCursor;
+    use crate::app_state::fixture::{Fixture, FixtureSpec};
+    use crate::reopen::{plan_launch, Batch, Guard, LaunchPlan, ReopenRecord, RowState};
+    use crate::session::{Orchestration, Session, SessionStatus};
+    use gpui::TestAppContext;
+    use std::time::{Duration, SystemTime};
+
+    fn session(id: &str, status: SessionStatus) -> Session {
+        let now = SystemTime::now();
+        let mut s = Session::suspended_from_persisted(
+            id.into(),
+            id.into(),
+            now,
+            now,
+            Duration::ZERO,
+            None,
+            Orchestration::Full,
+        );
+        s.set_status(status);
+        s
+    }
+
+    fn ids(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// One project with a session in every status the banner cares about.
+    fn fleet(cx: &mut TestAppContext) -> Fixture {
+        let mut project =
+            crate::project::Project::new("alpha".into(), std::path::PathBuf::from("/tmp/alpha"));
+        for (id, status) in [
+            ("run", SessionStatus::Running),
+            ("idle", SessionStatus::Idle),
+            ("ready", SessionStatus::ResponseReady),
+            ("blocked", SessionStatus::AwaitingInput),
+            ("paused", SessionStatus::Suspended),
+        ] {
+            project.sessions.push(session(id, status));
+        }
+        Fixture::with_projects(vec![project], cx)
+    }
+
+    fn quit_record(fx: &Fixture, cx: &mut TestAppContext) -> Batch {
+        fx.update(cx, |state, _w, _cx| {
+            state.record_orderly_quit();
+            state.flush_persistence_blocking();
+        });
+        fx.state
+            .snapshot()
+            .reopen
+            .and_then(|r| r.quit)
+            .expect("an orderly quit writes a quit record")
+    }
+
+    #[gpui::test]
+    fn the_banner_counts_running_and_idle(cx: &mut TestAppContext) {
+        let fx = fleet(cx);
+        let ids_ = fx.update(cx, |state, _w, _cx| state.quit_banner_ids());
+        assert_eq!(ids_, ids(&["run", "idle"]));
+    }
+
+    #[gpui::test]
+    fn a_ticked_quit_records_exactly_the_running_and_idle_sessions(cx: &mut TestAppContext) {
+        let fx = fleet(cx);
+        let quit = quit_record(&fx, cx);
+        assert_eq!(quit.ids, ids(&["run", "idle"]));
+        assert_eq!(quit.mid_task, ids(&["run"]), "mid-turn at quit");
+        assert!(quit.quit_at.is_some());
+    }
+
+    #[gpui::test]
+    fn an_unticked_quit_records_none(cx: &mut TestAppContext) {
+        let fx = fleet(cx);
+        fx.update(cx, |state, _w, cx| state.toggle_reopen_tick(cx));
+        let quit = quit_record(&fx, cx);
+        assert!(quit.ids.is_empty());
+        assert!(quit.mid_task.is_empty());
+    }
+
+    #[gpui::test]
+    fn the_tick_is_ticked_the_first_time(cx: &mut TestAppContext) {
+        let fx = fleet(cx);
+        assert!(fx.update(cx, |state, _w, _cx| state.reopen.tick()));
+        // A launch from a file that never answered it is ticked too.
+        assert!(ReopenState::from_launch(None, LaunchPlan::Nothing, None).tick());
+    }
+
+    #[gpui::test]
+    fn the_tick_comes_back_as_it_was_left(cx: &mut TestAppContext) {
+        let fx = fleet(cx);
+        fx.update(cx, |state, _w, cx| state.toggle_reopen_tick(cx));
+        quit_record(&fx, cx);
+        let record = fx.state.snapshot().reopen.expect("record");
+        assert_eq!(record.tick, Some(false));
+        let next = ReopenState::from_launch(Some(&record), LaunchPlan::Nothing, None);
+        assert!(!next.tick(), "unticked last time, unticked now");
+
+        // Ticked again before the next quit: comes back ticked.
+        let fx = fleet(cx);
+        fx.update(cx, |state, _w, cx| {
+            state.reopen = ReopenState::from_launch(Some(&record), LaunchPlan::Nothing, None);
+            state.toggle_reopen_tick(cx);
+        });
+        quit_record(&fx, cx);
+        assert_eq!(fx.state.snapshot().reopen.unwrap().tick, Some(true));
+    }
+
+    /// The whole round trip: an orderly ticked quit, then the next launch's
+    /// plan reopens what the quit recorded.
+    #[gpui::test]
+    fn the_next_launch_reopens_what_the_quit_recorded(cx: &mut TestAppContext) {
+        let fx = fleet(cx);
+        quit_record(&fx, cx);
+        let on_disk = fx.state.snapshot();
+        match plan_launch(on_disk.reopen.as_ref(), &on_disk.sessions) {
+            LaunchPlan::Reopen(b) => assert_eq!(b.ids, ids(&["run", "idle"])),
+            other => panic!("expected a reopen, got {other:?}"),
+        }
+    }
+
+    /// A launch clears the last quit record from disk, so a crash later in
+    /// this run reads as a crash and not as that earlier orderly quit.
+    #[gpui::test]
+    fn a_launch_clears_the_last_quit_record_from_disk(cx: &mut TestAppContext) {
+        let fx = fleet(cx);
+        let last_run = ReopenRecord {
+            tick: Some(true),
+            quit: Some(Batch {
+                ids: ids(&["run"]),
+                ..Batch::default()
+            }),
+            guard: None,
+        };
+        fx.update(cx, |state, window, cx| {
+            state.reopen = ReopenState::from_launch(Some(&last_run), LaunchPlan::Nothing, None);
+            state.drive_reopen(window, cx);
+        });
+        // Written synchronously by the first render: no flush needed.
+        let on_disk = fx.state.snapshot().reopen.expect("record");
+        assert!(on_disk.quit.is_none());
+        assert_eq!(on_disk.tick, Some(true), "the tick survives");
+    }
+
+    fn launch_reopening(fx: &Fixture, batch: Batch, active: Option<&str>, cx: &mut TestAppContext) {
+        fx.update(cx, |state, _w, _cx| {
+            state.reopen = ReopenState::from_launch(
+                Some(&ReopenRecord::default()),
+                LaunchPlan::Reopen(batch),
+                active,
+            );
+        });
+    }
+
+    /// Sessions here have no workspace, so `resume_session` declines each in
+    /// the background: this exercises the driver end to end without a PTY.
+    #[gpui::test]
+    fn the_guard_is_on_disk_before_anything_starts(cx: &mut TestAppContext) {
+        let fx = fleet(cx);
+        // Suspend them all, as a launch would load them.
+        fx.update(cx, |state, _w, _cx| {
+            for s in &mut state.projects[0].sessions {
+                s.set_status(SessionStatus::Suspended);
+            }
+        });
+        launch_reopening(
+            &fx,
+            Batch {
+                ids: ids(&["run", "idle"]),
+                mid_task: ids(&["run"]),
+                quit_at: None,
+            },
+            None,
+            cx,
+        );
+        assert!(fx.state.snapshot().reopen.is_none(), "nothing written yet");
+        fx.update(cx, |state, window, cx| state.drive_reopen(window, cx));
+        let guard = fx
+            .state
+            .snapshot()
+            .reopen
+            .and_then(|r| r.guard)
+            .expect("guard written synchronously by the first drive");
+        assert_eq!(guard.batch.ids, ids(&["run", "idle"]));
+        fx.update(cx, |state, _w, _cx| {
+            assert!(!state.reopen.is_reopening(), "declined sessions finish it");
+            // Neither came back: no "interrupted" mark is left on a paused row.
+            assert!(state.projects[0]
+                .sessions
+                .iter()
+                .all(|s| s.interrupted_by_quit.is_none()));
+            assert!(state.projects[0]
+                .sessions
+                .iter()
+                .all(|s| s.status == SessionStatus::Suspended));
+        });
+    }
+
+    /// A background reopen leaves your selection where it is.
+    #[gpui::test]
+    fn reopening_does_not_move_the_selection(cx: &mut TestAppContext) {
+        let fx = fleet(cx);
+        let paused = SessionCursor {
+            project_idx: 0,
+            session_idx: 4,
+        };
+        fx.update(cx, |state, _w, _cx| state.active = Some(paused));
+        launch_reopening(
+            &fx,
+            Batch {
+                ids: ids(&["paused"]),
+                ..Batch::default()
+            },
+            None,
+            cx,
+        );
+        fx.update(cx, |state, window, cx| {
+            state.drive_reopen(window, cx);
+            assert_eq!(state.active, Some(paused));
+        });
+    }
+
+    /// A session you started by hand while it waited its turn is not started
+    /// a second time.
+    #[gpui::test]
+    fn a_session_started_by_hand_is_not_started_again(cx: &mut TestAppContext) {
+        let fx = fleet(cx);
+        launch_reopening(
+            &fx,
+            Batch {
+                ids: ids(&["idle"]),
+                ..Batch::default()
+            },
+            None,
+            cx,
+        );
+        fx.update(cx, |state, window, cx| {
+            state.drive_reopen(window, cx);
+            // Still Idle, still no terminal: untouched, and done.
+            assert_eq!(state.projects[0].sessions[1].status, SessionStatus::Idle);
+            assert!(!state.reopen.is_reopening());
+        });
+    }
+
+    #[gpui::test]
+    fn stop_reopening_leaves_the_rest_paused(cx: &mut TestAppContext) {
+        let fx = fleet(cx);
+        launch_reopening(
+            &fx,
+            Batch {
+                ids: ids(&["paused", "run", "idle", "ready", "blocked"]),
+                ..Batch::default()
+            },
+            None,
+            cx,
+        );
+        fx.update(cx, |state, _w, cx| {
+            // Nothing driven yet, so every one is waiting its turn.
+            assert_eq!(
+                state.reopen.row("blocked"),
+                Some(RowState::Waiting { place: 5 })
+            );
+            state.stop_reopening(cx);
+            assert!(!state.reopen.is_reopening(), "the notice goes");
+            assert_eq!(state.reopen.row("blocked"), None);
+        });
+    }
+
+    #[gpui::test]
+    fn after_a_crash_nothing_reopens_and_the_notice_offers_it(cx: &mut TestAppContext) {
+        let fx = fleet(cx);
+        let batch = Batch {
+            ids: ids(&["run", "idle", "ready", "blocked", "paused"]),
+            ..Batch::default()
+        };
+        let record = ReopenRecord {
+            tick: None,
+            quit: None,
+            guard: Some(Guard {
+                since: SystemTime::now(),
+                batch: batch.clone(),
+            }),
+        };
+        let plan = LaunchPlan::Guarded(batch.clone());
+        fx.update(cx, |state, _w, cx| {
+            state.reopen = ReopenState::from_launch(Some(&record), plan, None);
+            assert!(!state.reopen.is_reopening(), "nothing reopens");
+            assert!(state.render_reopen_notice(cx).is_some(), "amber notice");
+            // The guard from the crashed run is cleared from disk.
+            assert!(state.reopen.record().guard.is_none());
+
+            state.reopen_anyway(cx);
+            assert!(state.reopen.is_reopening());
+            // Three at a time, as any reopen.
+            assert_eq!(
+                state.reopen.row("blocked"),
+                Some(RowState::Waiting { place: 4 })
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn dismiss_leaves_everything_paused(cx: &mut TestAppContext) {
+        let fx = Fixture::build(FixtureSpec::default(), cx);
+        fx.update(cx, |state, _w, cx| {
+            state.reopen = ReopenState::from_launch(
+                None,
+                LaunchPlan::Guarded(Batch {
+                    ids: ids(&["a"]),
+                    ..Batch::default()
+                }),
+                None,
+            );
+            state.dismiss_reopen_notice(cx);
+            assert!(state.render_reopen_notice(cx).is_none());
+            assert!(!state.reopen.is_reopening());
+        });
+    }
+
+    /// An orderly quit soon after a reopen is not a crash.
+    #[gpui::test]
+    fn an_orderly_quit_clears_the_guard(cx: &mut TestAppContext) {
+        let fx = fleet(cx);
+        fx.update(cx, |state, _w, _cx| {
+            state.reopen.guard = Some(Guard {
+                since: SystemTime::now(),
+                batch: Batch::default(),
+            });
+        });
+        quit_record(&fx, cx);
+        assert!(fx.state.snapshot().reopen.unwrap().guard.is_none());
+    }
+
+    fn hook(session_id: &str, kind: &str) -> crate::hooks::HookEvent {
+        crate::hooks::HookEvent {
+            session_id: session_id.into(),
+            kind: kind.into(),
+            cwd: None,
+            payload: None,
+        }
+    }
+
+    /// L4: a session reopened mid-task comes back waiting. Its own
+    /// SessionStart keeps the mark; your next prompt clears it.
+    #[gpui::test]
+    fn a_mid_task_session_comes_back_waiting(cx: &mut TestAppContext) {
+        use crate::catch_up::facts::WantsNow;
+        use crate::catch_up::gather::wants_from_session;
+        use crate::reopen::InterruptedByQuit;
+
+        let fx = fleet(cx);
+        let quit_at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        fx.update(cx, |state, _w, cx| {
+            // As resume_session leaves it: Running, marked by the driver.
+            let s = &mut state.projects[0].sessions[0];
+            s.interrupted_by_quit = Some(InterruptedByQuit {
+                quit_at: Some(quit_at),
+            });
+            assert_eq!(
+                wants_from_session(s),
+                WantsNow::Interrupted {
+                    quit_at: Some(1_700_000_000)
+                },
+                "not \"still working\" while it starts"
+            );
+            assert_eq!(wants_from_session(s).state_label(), "Interrupted by quit");
+
+            // What `claude --resume` fires as it comes back, in this order
+            // (seen live, DEV-1449): neither may clear the mark.
+            state.apply_hook_event(hook("run", "session_end"), cx);
+            state.apply_hook_event(hook("run", "session_start"), cx);
+            let s = &state.projects[0].sessions[0];
+            assert_eq!(s.status, SessionStatus::Idle, "waiting, not continuing");
+            assert!(s.interrupted_by_quit.is_some());
+            assert!(matches!(
+                wants_from_session(s),
+                WantsNow::Interrupted { .. }
+            ));
+
+            state.apply_hook_event(hook("run", "user_prompt_submit"), cx);
+            let s = &state.projects[0].sessions[0];
+            assert_eq!(s.status, SessionStatus::Running);
+            assert!(s.interrupted_by_quit.is_none(), "you picked it up again");
+            assert!(matches!(wants_from_session(s), WantsNow::Working { .. }));
+        });
+    }
+
+    /// Quitting again while sessions are still waiting their turn keeps
+    /// them on the list, with their mid-task mark.
+    #[gpui::test]
+    fn quitting_mid_reopen_keeps_the_sessions_still_waiting(cx: &mut TestAppContext) {
+        let fx = fleet(cx);
+        fx.update(cx, |state, _w, _cx| {
+            state.reopen = ReopenState::from_launch(
+                Some(&ReopenRecord::default()),
+                LaunchPlan::Reopen(Batch {
+                    ids: ids(&["paused"]),
+                    mid_task: ids(&["paused"]),
+                    quit_at: None,
+                }),
+                None,
+            );
+        });
+        let quit = quit_record(&fx, cx);
+        assert_eq!(quit.ids, ids(&["run", "idle", "paused"]));
+        assert_eq!(quit.mid_task, ids(&["run", "paused"]));
+    }
+
+    /// A session that stops is no longer back and waiting.
+    #[test]
+    fn pausing_or_ending_clears_the_interrupted_mark() {
+        for end in [SessionStatus::Suspended, SessionStatus::Done] {
+            let mut s = session("x", SessionStatus::Idle);
+            s.interrupted_by_quit = Some(crate::reopen::InterruptedByQuit { quit_at: None });
+            s.set_status(end);
+            assert!(s.interrupted_by_quit.is_none(), "{end:?}");
+        }
+    }
+
+    #[test]
+    fn row_lines_match_the_drawing() {
+        assert_eq!(
+            super::row_line(RowState::Waiting { place: 2 }).0,
+            "waiting its turn · 2nd in line"
+        );
+        assert_eq!(
+            super::row_line(RowState::Starting).0,
+            "starting · claude --resume"
+        );
+    }
+}

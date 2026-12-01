@@ -391,6 +391,15 @@ handlers MUST use `mark_*_dirty()` — bypassing the checkpoint means
 (a) losing coalescing, (b) writing mid-mutation so a concurrent read
 could see torn state, (c) being a hidden IO cost in a hot path.
 
+Two blocking writes exist besides the coordinator, both because the
+process may not survive the debounce: the quit path
+(`flush_persistence_blocking`), and the reopen guard
+(`AppState::drive_reopen`, DEV-1449), which must be on disk before the
+first session starts reopening so that a crash during the reopen is
+recognised on the next launch. On a launch that reopens nothing, the
+same method clears the last run's quit record and guard the same way.
+Either runs at most once per launch or reopen, never per frame.
+
 ### 4.5 GPUI entities are dropped to release resources
 
 `Session.terminal_view = None` is not just a UI cleanup — dropping

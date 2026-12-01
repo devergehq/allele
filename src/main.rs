@@ -47,6 +47,7 @@ mod remote_browser;
 mod remote_sessions;
 mod remote_tab;
 mod render;
+mod reopen;
 mod repositories;
 mod rich;
 mod rt;
@@ -876,6 +877,7 @@ impl AppState {
                 .map(|s| s.id.clone())
         });
         persisted.scratch_pad_history = self.scratch_pad_history.clone();
+        persisted.reopen = Some(self.reopen.record());
         persisted
     }
 
@@ -885,8 +887,10 @@ impl AppState {
     /// Errors are logged but not surfaced — losing a state write is survivable,
     /// the orphan sweep cleans up any mismatch on next startup.
     ///
-    /// Private to `checkpoint_persistence()` and the quit path — everything
-    /// else must use `mark_state_dirty()`, see ARCHITECTURE.md §4.4.
+    /// Private to `checkpoint_persistence()`, the quit path and the reopen
+    /// guard (DEV-1449), which must be on disk before the first session
+    /// starts — everything else must use `mark_state_dirty()`, see
+    /// ARCHITECTURE.md §4.4.
     pub(crate) fn save_state(&self) {
         if let Err(e) = self.repos.state.save(&self.state_snapshot()) {
             warn!("Failed to save state.json: {e}");
@@ -2100,6 +2104,42 @@ fn main() {
                         })
                         .unwrap_or((None, None));
 
+                    // Reopen what was running at quit (DEV-1449). When this
+                    // launch reopens anything, the session you were looking at
+                    // goes through the reopen queue, first, instead of the
+                    // separate auto-resume above — one start per session, and
+                    // the three-at-a-time count includes it. After a crash
+                    // during the last reopen nothing starts, not even that one.
+                    let last_active = loaded_state_for_window.last_active_session_id.clone();
+                    let mut reopen_plan = reopen::plan_launch(
+                        loaded_state_for_window.reopen.as_ref(),
+                        &loaded_state_for_window.sessions,
+                    );
+                    // Only a selected session that can resume here goes first,
+                    // in the foreground — the same condition the auto-resume
+                    // above uses. One whose workspace is gone reopens (or
+                    // not) in the background like the rest.
+                    let first = last_active.as_deref().filter(|_| initial_pending.is_some());
+                    let initial_pending = match &mut reopen_plan {
+                        reopen::LaunchPlan::Nothing => initial_pending,
+                        reopen::LaunchPlan::Reopen(batch) => {
+                            // Today's auto-resume of the selected session still
+                            // happens when it was not running at quit.
+                            if let (Some(_), Some(id)) = (&initial_pending, &last_active) {
+                                if !batch.ids.contains(id) {
+                                    batch.ids.insert(0, id.clone());
+                                }
+                            }
+                            None
+                        }
+                        reopen::LaunchPlan::Guarded(_) => None,
+                    };
+                    let reopen_state = reopen::ui::ReopenState::from_launch(
+                        loaded_state_for_window.reopen.as_ref(),
+                        reopen_plan,
+                        first,
+                    );
+
                     let sidebar_filter_input =
                         cx.new(|cx| text_input::TextInput::new(cx, "", "Search sessions…"));
                     let project_branch_input =
@@ -2245,6 +2285,7 @@ fn main() {
                         },
                         changes: ChangesPanelState::default(),
                         catch_up: Default::default(),
+                        reopen: reopen_state,
                         drawer: DrawerState {
                             height: settings_for_window.drawer_height.max(DRAWER_MIN_HEIGHT),
                             resizing: false,

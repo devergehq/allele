@@ -115,10 +115,24 @@ pub(crate) fn capture(metadata: CaptureMetadata<'_>) -> anyhow::Result<()> {
         const IMAGE_BOUNDS_IGNORE_FRAMING: CGWindowImageOption = 1 << 0;
         const IMAGE_BEST_RESOLUTION: CGWindowImageOption = 1 << 3;
 
+        // The key window when Allele is frontmost; otherwise its main window,
+        // or failing that its first window. A capture asked for from a
+        // terminal finds Allele in the background, and bringing it forward
+        // for every shot would take focus from whoever is using the Mac.
         let app = NSApp();
-        let window: id = msg_send![app, keyWindow];
+        let mut window: id = msg_send![app, keyWindow];
         if window == nil {
-            anyhow::bail!("Allele has no key window");
+            window = msg_send![app, mainWindow];
+        }
+        if window == nil {
+            let windows: id = msg_send![app, windows];
+            let count: usize = msg_send![windows, count];
+            if count > 0 {
+                window = msg_send![windows, objectAtIndex: 0usize];
+            }
+        }
+        if window == nil {
+            anyhow::bail!("Allele has no window");
         }
         let window_id: CGWindowID = msg_send![window, windowNumber];
         let image = CGWindowListCreateImage(
