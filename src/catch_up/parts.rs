@@ -255,9 +255,59 @@ fn button(
     b
 }
 
+/// How the wants-now row fits the frame it is drawn in. The strip, the
+/// sidebar row and the pop-over (DEV-1359) draw the same row at three sizes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RowFit {
+    /// Offer "Answer in terminal" beside Allow once and Deny. Dropped in the
+    /// sidebar, where there is no room for it (R2-6).
+    pub answer_in_terminal: bool,
+    /// Wrap a permission's target in full instead of cutting it to one line
+    /// with an ellipsis. The pop-over is where the full text is read.
+    pub full_target: bool,
+    /// Put the buttons on their own line under the text, for a frame too
+    /// narrow to hold both side by side (a narrow sidebar).
+    pub stacked: bool,
+}
+
+impl RowFit {
+    /// The catch-up strip above the terminal.
+    pub const STRIP: RowFit = RowFit {
+        answer_in_terminal: true,
+        full_target: false,
+        stacked: false,
+    };
+    /// The pop-over beside the sidebar.
+    pub const POPOVER: RowFit = RowFit {
+        answer_in_terminal: true,
+        full_target: true,
+        stacked: false,
+    };
+
+    /// The row under a session in the sidebar: no "Answer in terminal", and
+    /// `stacked` when the sidebar is narrow.
+    pub const fn sidebar(stacked: bool) -> RowFit {
+        RowFit {
+            answer_in_terminal: false,
+            full_target: false,
+            stacked,
+        }
+    }
+}
+
 /// Part 3: the wants-now row. `actions` is `None` where nothing can answer
 /// (a view-only remote); the row then draws without buttons.
 pub fn wants_now_row(wants: &WantsNow, now: u64, actions: Option<&WantsActions>) -> Div {
+    wants_now_row_fit(wants, now, actions, RowFit::STRIP)
+}
+
+/// [`wants_now_row`], fitted to a frame other than the strip.
+pub fn wants_now_row_fit(
+    wants: &WantsNow,
+    now: u64,
+    actions: Option<&WantsActions>,
+    fit: RowFit,
+) -> Div {
     let t = theme();
     let (icon_name, icon_color, urgent) = match wants {
         WantsNow::Nothing { .. } => (icons::CHECK, t.text_secondary, false),
@@ -282,16 +332,16 @@ pub fn wants_now_row(wants: &WantsNow, now: u64, actions: Option<&WantsActions>)
         );
     match wants {
         WantsNow::Permission { target, tool, .. } => {
-            text = text.child(
-                div()
-                    .text_size(px(11.5))
-                    .font_family(FONT_MONO)
-                    .text_color(t.text_secondary)
-                    .whitespace_nowrap()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .child(target.clone().unwrap_or_else(|| tool.clone())),
-            );
+            let line = div()
+                .text_size(px(11.5))
+                .font_family(FONT_MONO)
+                .text_color(t.text_secondary)
+                .child(target.clone().unwrap_or_else(|| tool.clone()));
+            text = text.child(if fit.full_target {
+                line
+            } else {
+                line.whitespace_nowrap().overflow_hidden().text_ellipsis()
+            });
         }
         _ => {
             if let Some(detail) = wants.detail(now) {
@@ -305,7 +355,7 @@ pub fn wants_now_row(wants: &WantsNow, now: u64, actions: Option<&WantsActions>)
         }
     }
 
-    let mut row = div()
+    let row = div()
         .flex()
         .flex_row()
         .items_center()
@@ -315,60 +365,77 @@ pub fn wants_now_row(wants: &WantsNow, now: u64, actions: Option<&WantsActions>)
         .rounded(px(6.0))
         .child(icon(icon_name, 13.0, icon_color))
         .child(text);
-    row = if urgent {
-        row.bg(with_alpha(t.attention, 0.07))
-            .border_1()
-            .border_color(with_alpha(t.attention, 0.45))
-    } else {
-        row.bg(t.bg_sunken)
-    };
 
+    let mut buttons: Option<Div> = None;
     if let Some(actions) = actions {
         match wants {
             WantsNow::Permission { .. } => {
-                row = row.child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .flex_shrink_0()
-                        .gap(px(6.0))
-                        .child(button(
-                            "catch-up-allow-once",
-                            "Allow once",
-                            t.success,
-                            Some(with_alpha(t.success, 0.14)),
-                            actions.allow_once.clone(),
-                        ))
-                        .child(button(
-                            "catch-up-deny",
-                            "Deny",
-                            t.danger,
-                            Some(with_alpha(t.danger, 0.14)),
-                            actions.deny.clone(),
-                        ))
-                        .child(button(
-                            "catch-up-answer-in-terminal",
-                            "Answer in terminal",
-                            t.info,
-                            None,
-                            actions.open_terminal.clone(),
-                        )),
-                );
+                let mut group = div()
+                    .flex()
+                    .flex_row()
+                    .flex_shrink_0()
+                    .gap(px(6.0))
+                    .child(button(
+                        "catch-up-allow-once",
+                        "Allow once",
+                        t.success,
+                        Some(with_alpha(t.success, 0.14)),
+                        actions.allow_once.clone(),
+                    ))
+                    .child(button(
+                        "catch-up-deny",
+                        "Deny",
+                        t.danger,
+                        Some(with_alpha(t.danger, 0.14)),
+                        actions.deny.clone(),
+                    ));
+                if fit.answer_in_terminal {
+                    group = group.child(button(
+                        "catch-up-answer-in-terminal",
+                        "Answer in terminal",
+                        t.info,
+                        None,
+                        actions.open_terminal.clone(),
+                    ));
+                }
+                buttons = Some(group);
             }
             WantsNow::TerminalOnly { .. } => {
-                row = row.child(
-                    button(
-                        "catch-up-open-terminal",
-                        "Open the terminal",
-                        t.text_on_accent,
-                        Some(t.accent),
-                        actions.open_terminal.clone(),
-                    )
-                    .flex_shrink_0(),
-                );
+                buttons = Some(div().flex().flex_shrink_0().child(button(
+                    "catch-up-open-terminal",
+                    "Open the terminal",
+                    t.text_on_accent,
+                    Some(t.accent),
+                    actions.open_terminal.clone(),
+                )));
             }
             _ => {}
         }
     }
-    row
+
+    let framed = |d: Div| {
+        if urgent {
+            d.bg(with_alpha(t.attention, 0.07))
+                .border_1()
+                .border_color(with_alpha(t.attention, 0.45))
+        } else {
+            d.bg(t.bg_sunken)
+        }
+    };
+    match buttons {
+        // Too narrow for both: the buttons go on their own line, lined up
+        // with the text rather than the icon (12 padding + 13 icon + 10 gap).
+        Some(group) if fit.stacked => framed(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .rounded(px(6.0))
+                .pb(px(8.0))
+                .child(row.pb(px(0.0)))
+                .child(div().pl(px(35.0)).child(group)),
+        ),
+        Some(group) => framed(row.child(group)),
+        None => framed(row),
+    }
 }

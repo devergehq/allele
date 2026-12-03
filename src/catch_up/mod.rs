@@ -30,6 +30,7 @@
 
 pub mod facts;
 pub mod gather;
+pub mod glance;
 pub mod parts;
 
 use std::collections::HashMap;
@@ -77,6 +78,8 @@ pub(crate) struct CatchUpState {
     sessions: HashMap<String, SessionStrip>,
     /// A once-a-second repaint is running for a working session's clock.
     ticking: bool,
+    /// The pop-over opened from a sidebar marker (DEV-1359), if open.
+    pub(crate) popover: Option<glance::Popover>,
 }
 
 impl AppState {
@@ -182,7 +185,7 @@ impl AppState {
         }
     }
 
-    fn refresh_catch_up(&mut self, id: String, cx: &mut Context<Self>) {
+    pub(crate) fn refresh_catch_up(&mut self, id: String, cx: &mut Context<Self>) {
         let Some((transcript, clone, baseline)) = self
             .projects
             .iter()
@@ -241,16 +244,25 @@ impl AppState {
         .detach();
     }
 
+    /// The facts for any local session: the strip, the sidebar row and the
+    /// pop-over (DEV-1359) all read them from here. The prompt line and change
+    /// summary are whatever the last [`Self::refresh_catch_up`] gathered for
+    /// it (none yet if it never ran); what it wants is read live.
+    pub(crate) fn catch_up_facts_for(&self, session: &Session) -> CatchUpFacts {
+        let strip = self.catch_up.sessions.get(&session.id);
+        CatchUpFacts {
+            away_secs: strip.and_then(|s| s.away_secs),
+            prompt: strip.and_then(|s| s.prompt.clone()),
+            changes: strip.and_then(|s| s.changes.clone()),
+            wants: gather::wants_from_session(session),
+        }
+    }
+
     /// The facts for the active session, if it has anything to catch up on.
     fn active_catch_up_facts(&self) -> Option<CatchUpFacts> {
         let session = self.active_session()?;
-        let strip = self.catch_up.sessions.get(&session.id)?;
-        let facts = CatchUpFacts {
-            away_secs: strip.away_secs,
-            prompt: strip.prompt.clone(),
-            changes: strip.changes.clone(),
-            wants: gather::wants_from_session(session),
-        };
+        self.catch_up.sessions.get(&session.id)?;
+        let facts = self.catch_up_facts_for(session);
         // A session you have never prompted has nothing to catch up on.
         let something = facts.prompt.is_some()
             || facts.changes.as_ref().is_some_and(|c| !c.is_empty())

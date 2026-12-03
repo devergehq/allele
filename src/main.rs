@@ -406,20 +406,39 @@ impl AppState {
     /// card (DEV-34) and the catch-up strip (DEV-1353).
     pub(crate) fn answer_active_permission(&mut self, allow: bool, cx: &mut Context<Self>) {
         if let Some(cursor) = self.active {
-            if let Some(session) = self
-                .projects
-                .get_mut(cursor.project_idx)
-                .and_then(|p| p.sessions.get_mut(cursor.session_idx))
-            {
-                if let Some(ref tv) = session.terminal_view {
-                    tv.read(cx).send_input(if allow {
-                        b"\r".as_slice()
-                    } else {
-                        b"\x1b".as_slice()
-                    });
-                }
-                session.resolve_permission_prompt();
+            self.answer_permission(cursor, allow, cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    /// Answer the permission prompt `cursor`'s session is showing: Enter for
+    /// Allow once, Esc for Deny.
+    ///
+    /// The one way a permission is answered from Allele's own UI — the
+    /// permission card, the catch-up strip, the attention bar's Allow, the
+    /// sidebar's "wants now" row and the pop-over (DEV-1359) all come here.
+    /// Each of them reads the session's own state, so once this clears it
+    /// every one of them stops offering the answer together.
+    pub(crate) fn answer_permission(
+        &mut self,
+        cursor: SessionCursor,
+        allow: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(session) = self
+            .projects
+            .get_mut(cursor.project_idx)
+            .and_then(|p| p.sessions.get_mut(cursor.session_idx))
+        {
+            if let Some(ref tv) = session.terminal_view {
+                tv.read(cx).send_input(if allow {
+                    b"\r".as_slice()
+                } else {
+                    b"\x1b".as_slice()
+                });
             }
+            session.resolve_permission_prompt();
         }
         cx.notify();
     }

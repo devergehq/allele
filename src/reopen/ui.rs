@@ -148,7 +148,7 @@ pub(crate) fn quit_banner_label(count: usize) -> String {
 }
 
 impl AppState {
-    fn cursor_for_session_id(&self, id: &str) -> Option<SessionCursor> {
+    pub(crate) fn cursor_for_session_id(&self, id: &str) -> Option<SessionCursor> {
         self.projects.iter().enumerate().find_map(|(p_idx, p)| {
             p.sessions
                 .iter()

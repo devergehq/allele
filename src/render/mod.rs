@@ -2514,6 +2514,9 @@ impl Render for AppState {
         outer = outer.child(self.render_remote_session_menu(cx));
         outer = outer.child(self.render_project_context_menu(cx));
         outer = outer.child(self.render_group_context_menu(cx));
+        if let Some(popover) = self.render_wants_popover(cx) {
+            outer = outer.child(popover);
+        }
 
         // If a session has naming suggestions pending and no modal is open, spawn one.
         if self.naming_modal.is_none() {
