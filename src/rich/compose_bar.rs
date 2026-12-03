@@ -147,6 +147,13 @@ pub struct ComposeBar {
     pasted_chunks: Vec<PastedChunk>,
     /// Monotonic counter for new paste chunk ids.
     next_paste_id: u32,
+    /// Files and images can be attached. Off for a session on another Mac
+    /// (DEV-1272): the files would be on this Mac, where the session can't
+    /// read them.
+    attachments_enabled: bool,
+    /// Why nothing can be sent right now, shown above the input in place of
+    /// sending (DEV-1272): view only, the session is blocked, not connected.
+    lock: Option<SharedString>,
 }
 
 /// A large paste that's been collapsed to a token in the visible content.
@@ -183,7 +190,44 @@ impl ComposeBar {
             attachment_error: None,
             pasted_chunks: Vec::new(),
             next_paste_id: 0,
+            attachments_enabled: true,
+            lock: None,
         }
+    }
+
+    /// No attaching: no 📎 button, dropped files and pasted images ignored.
+    pub fn without_attachments(mut self) -> Self {
+        self.attachments_enabled = false;
+        self
+    }
+
+    /// Lock sending, saying why, or unlock with `None`. Typing still works,
+    /// so a prompt can be written while waiting.
+    pub fn set_lock(&mut self, lock: Option<SharedString>, cx: &mut Context<Self>) {
+        if self.lock != lock {
+            self.lock = lock;
+            cx.notify();
+        }
+    }
+
+    /// Replace the hint shown while the input is empty.
+    pub fn set_placeholder(&mut self, placeholder: impl Into<SharedString>) {
+        self.placeholder = placeholder.into();
+    }
+
+    /// Put text back in the input, when what was sent did not arrive.
+    pub fn restore(&mut self, text: &str, cx: &mut Context<Self>) {
+        if self.content.is_empty() {
+            self.content = text.to_string();
+            self.selected_range = self.content.len()..self.content.len();
+            self.selection_reversed = false;
+            cx.notify();
+        }
+    }
+
+    /// Whether Send would send now.
+    pub fn can_send(&self) -> bool {
+        !self.busy && self.lock.is_none()
     }
 
     pub fn set_busy(&mut self, busy: bool, cx: &mut Context<Self>) {
@@ -500,6 +544,10 @@ impl ComposeBar {
         // existing Cmd+V behaviour is preserved when the clipboard is text.
         for entry in item.entries() {
             if let ClipboardEntry::Image(image) = entry {
+                if !self.attachments_enabled {
+                    // Fall through to any text on the clipboard.
+                    continue;
+                }
                 match attachments::save_image(image, &self.session_id) {
                     Ok(attachment) => {
                         self.attachments.push(attachment);
@@ -540,7 +588,7 @@ impl ComposeBar {
     }
 
     fn submit(&mut self, _: &Submit, _: &mut Window, cx: &mut Context<Self>) {
-        if self.busy {
+        if !self.can_send() {
             return;
         }
         let raw = self.content.trim().to_string();
@@ -575,6 +623,9 @@ impl ComposeBar {
     /// Open the native file picker. Spawned async because
     /// `cx.prompt_for_paths` returns a `oneshot::Receiver`.
     fn attach_files(&mut self, _: &AttachFiles, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.attachments_enabled {
+            return;
+        }
         let receiver = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -614,6 +665,9 @@ impl ComposeBar {
     /// abort the remaining files — the user sees cards for what
     /// succeeded rather than an all-or-nothing failure dialog.
     fn add_paths(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
+        if !self.attachments_enabled {
+            return;
+        }
         let mut changed = false;
         for src in paths {
             match attachments::copy_file(src, &self.session_id) {
@@ -1184,7 +1238,7 @@ fn build_line_runs(
 impl Render for ComposeBar {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let font_size = self.font_size;
-        let can_send = !self.content.trim().is_empty() && !self.busy;
+        let can_send = !self.content.trim().is_empty() && self.can_send();
         let send_color = if can_send {
             theme().accent
         } else {
@@ -1262,12 +1316,26 @@ impl Render for ComposeBar {
             );
 
         // Right column: Send (top) + Attach (bottom).
-        let right_column = gpui::div()
+        let mut right_column = gpui::div()
             .flex()
             .flex_col()
             .gap(px(4.0))
-            .child(send_button)
-            .child(attach_button);
+            .child(send_button);
+        if self.attachments_enabled {
+            right_column = right_column.child(attach_button);
+        }
+        let lock = self.lock.clone().map(|reason| {
+            gpui::div()
+                .id("compose-lock")
+                .px(px(8.0))
+                .py(px(5.0))
+                .border_b_1()
+                .border_color(with_alpha(theme().attention, 0.35))
+                .bg(with_alpha(theme().attention, 0.07))
+                .text_size(px(font_size - 2.0))
+                .text_color(theme().text_secondary)
+                .child(reason)
+        });
 
         // Attachment cards — one row, wraps. Rendered above the text input when
         // there are attachments. Each card shows filename + ✕ remove button,
@@ -1469,6 +1537,9 @@ impl Render for ComposeBar {
                 }
                 if let Some(error) = attachment_error {
                     input_col = input_col.child(error);
+                }
+                if let Some(lock) = lock {
+                    input_col = input_col.child(lock);
                 }
                 input_col.child(text_area)
             })

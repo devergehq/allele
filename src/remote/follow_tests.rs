@@ -125,6 +125,7 @@ impl Mac {
             host_name: HostName::new(Some(name.into()), || None),
             status_feed: feed.clone(),
             screens: screens.clone(),
+            conversations: Arc::new(crate::remote::conversation::NoConversations),
             viewers: Default::default(),
         };
         let svc = RemoteService::new(
@@ -425,6 +426,7 @@ async fn raw_host(
             host_name: HostName::new(Some("Desk".into()), || None),
             status_feed: feed.clone(),
             screens: Arc::new(crate::remote::screen::NoScreens),
+            conversations: Arc::new(crate::remote::conversation::NoConversations),
             viewers: Default::default(),
         },
     );

@@ -38,7 +38,11 @@ use tracing::{info, warn};
 
 use super::ext;
 use super::hub::Hub;
+use serde::{Deserialize, Serialize};
+
 use super::protocol::{ErrorCode, Request, Response};
+use crate::catch_up::facts::CatchUpFacts;
+use crate::settings::AgentKind;
 
 /// How long the socket thread waits for the foreground thread to answer.
 ///
@@ -64,14 +68,79 @@ pub struct ScreenLookup {
     pub reply: Sender<Option<std::sync::Arc<dyn crate::terminal::mirror::MirrorTerm>>>,
 }
 
-/// A paired machine asking to resize a session's terminal to its window
-/// (DEV-1167). `true` when the session had a terminal to resize. The host's
-/// next local interaction with the session restores its own size.
-pub struct ScreenResize {
-    pub session_id: String,
-    pub columns: u16,
-    pub lines: u16,
-    pub reply: Sender<bool>,
+// ── conversation streams (DEV-1272) ─────────────────────────────────────
+//
+// A paired Mac watching one of this Mac's sessions asks the foreground
+// drain, as a screen stream does with [`ScreenLookup`]. Nothing here calls
+// another Mac: these are this Mac's answers about its own sessions.
+
+/// What the session is doing and wants, as the catch-up parts draw it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConversationStatus {
+    /// Built on the host by `catch_up_facts_for`, the same facts its own
+    /// strip, sidebar row and pop-over draw.
+    pub facts: CatchUpFacts,
+    /// The permission prompt it is waiting on, when it is waiting on one.
+    /// Allow and Deny name it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_id: Option<u64>,
+}
+
+/// How the host dealt with an Allow or Deny.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnswerOutcome {
+    /// Answered on the host.
+    Answered,
+    /// The session is no longer waiting on that prompt: it was answered
+    /// already, or it moved on. Nothing was typed.
+    Stale,
+    /// This Mac has no `control`. Nothing was typed.
+    NeedsControl,
+    /// The session is gone.
+    Gone,
+}
+
+impl AnswerOutcome {
+    /// What the viewing Mac shows, after the host's name. `None` when it
+    /// worked: the next status says so by itself.
+    pub fn complaint(self) -> Option<&'static str> {
+        match self {
+            Self::Answered => None,
+            Self::Stale => Some("had already moved on from that prompt, so nothing was sent"),
+            Self::NeedsControl => Some("hasn't given this Mac control, so it can't answer"),
+            Self::Gone => Some("no longer has this session"),
+        }
+    }
+}
+
+/// What the host knows about a watched session right now.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SessionLook {
+    /// Claude Code's transcript for it, `<session>.jsonl`. `None` when it
+    /// has none to read (no home directory).
+    pub transcript: Option<PathBuf>,
+    pub agent: AgentKind,
+    pub status: ConversationStatus,
+}
+
+/// A question for the foreground thread.
+pub enum ConversationCall {
+    Look {
+        session_id: String,
+        reply: std::sync::mpsc::Sender<Option<SessionLook>>,
+    },
+    Answer {
+        session_id: String,
+        prompt_id: u64,
+        allow: bool,
+        reply: std::sync::mpsc::Sender<AnswerOutcome>,
+    },
+    Prompt {
+        session_id: String,
+        text: String,
+        reply: std::sync::mpsc::Sender<Response>,
+    },
 }
 
 /// File name of the control socket under `<root>/.allele`.

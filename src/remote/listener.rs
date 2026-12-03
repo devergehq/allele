@@ -15,6 +15,7 @@
 //! | -- | -- | -- |
 //! | `hello` | the control stream (one per connection) | `control::serve` (DEV-1161) |
 //! | `pair_hello` | a paired machine re-pairing after losing its list | `pairing::host::serve_hello` |
+//! | `watch_conversation` | a session's conversation (one per watched session) | `conversation::serve` (DEV-1272) |
 //! | anything else | — | the stream is dropped |
 //!
 //! Host-opened streams (screens, DEV-1165) never pass through here.
@@ -44,8 +45,13 @@ pub const SWITCHED_OFF_REASON: &str = "remote connections are off";
 pub const BUSY_REASON: &str = "too many pairing attempts";
 
 /// Streams one trusted connection may have open at once: the control stream,
-/// a re-pairing, and slack. QUIC bounds this too; this bounds the tasks.
-pub const MAX_STREAMS_PER_CONNECTION: usize = 4;
+/// a re-pairing, a conversation per watched session, and slack. QUIC bounds
+/// this too; this bounds the tasks.
+pub const MAX_STREAMS_PER_CONNECTION: usize = 4 + MAX_CONVERSATIONS;
+
+/// Conversations one connection may watch at once (DEV-1272): one per open
+/// remote tab. As many as it may mirror.
+pub const MAX_CONVERSATIONS: usize = super::screen::MAX_ATTACHED;
 
 /// What the gate did with a connection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -188,6 +194,16 @@ async fn serve_stream(
         }
         Ok(Ok(frame @ Frame::PairHello { .. })) => {
             serve_hello(conn, stream, frame, &gate.pairing, &gate.registry).await;
+        }
+        Ok(Ok(Frame::WatchConversation { session_id })) => {
+            super::conversation::serve(
+                conn,
+                stream,
+                session_id,
+                &gate.registry,
+                std::sync::Arc::clone(&gate.control.conversations),
+            )
+            .await;
         }
         Ok(Ok(other)) => {
             tracing::debug!("{} opened a stream with {other:?}; refused", peer.short());

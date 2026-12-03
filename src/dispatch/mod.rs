@@ -74,13 +74,13 @@ pub(crate) fn update_in_main_window<R>(
 pub(crate) fn spawn_control_socket(cx: &mut Context<AppState>) -> Drains {
     let (tx, rx) = std::sync::mpsc::channel();
     let (screens, screens_rx) = std::sync::mpsc::channel();
-    let (resizes, resizes_rx) = std::sync::mpsc::channel();
+    let (conversations, conversations_rx) = std::sync::mpsc::channel();
     server::spawn_listener(tx.clone());
-    spawn_control_loop(rx, screens_rx, resizes_rx, cx);
+    spawn_control_loop(rx, screens_rx, conversations_rx, cx);
     Drains {
         requests: tx,
         screens,
-        resizes,
+        conversations,
     }
 }
 
@@ -90,8 +90,8 @@ pub(crate) struct Drains {
     pub requests: Sender<server::ControlRequest>,
     /// Remote screen streams looking up a session's terminal (DEV-1165).
     pub screens: Sender<server::ScreenLookup>,
-    /// Paired machines fitting a session to their window (DEV-1167).
-    pub resizes: Sender<server::ScreenResize>,
+    /// Paired machines watching a session's conversation (DEV-1272).
+    pub conversations: Sender<server::ConversationCall>,
 }
 
 /// Answer control-socket requests on the GPUI foreground thread.
@@ -102,7 +102,7 @@ pub(crate) struct Drains {
 fn spawn_control_loop(
     rx: Receiver<server::ControlRequest>,
     screens: Receiver<server::ScreenLookup>,
-    resizes: Receiver<server::ScreenResize>,
+    conversations: Receiver<server::ConversationCall>,
     cx: &mut Context<AppState>,
 ) {
     cx.spawn(async move |this, cx| {
@@ -163,19 +163,42 @@ fn spawn_control_loop(
                 let _ = reply.send(found);
             }
 
-            while let Ok(server::ScreenResize {
-                session_id,
-                columns,
-                lines,
-                reply,
-            }) = resizes.try_recv()
-            {
-                let done = this
-                    .update(cx, |state, cx| {
-                        pty::fit_to_remote(state, &session_id, columns, lines, cx)
-                    })
-                    .unwrap_or(false);
-                let _ = reply.send(done);
+            // A paired Mac's conversation view (DEV-1272): what a session
+            // wants now, and its Allow / Deny. Both are quick, so inline.
+            while let Ok(call) = conversations.try_recv() {
+                use server::{AnswerOutcome, ConversationCall};
+                match call {
+                    ConversationCall::Look { session_id, reply } => {
+                        let look = this
+                            .update(cx, |state, cx| {
+                                state.remote_conversation_look(&session_id, cx)
+                            })
+                            .ok()
+                            .flatten();
+                        let _ = reply.send(look);
+                    }
+                    ConversationCall::Answer {
+                        session_id,
+                        prompt_id,
+                        allow,
+                        reply,
+                    } => {
+                        let outcome = this
+                            .update(cx, |state, cx| {
+                                state.answer_remote_permission(&session_id, prompt_id, allow, cx)
+                            })
+                            .unwrap_or(AnswerOutcome::Gone);
+                        let _ = reply.send(outcome);
+                    }
+                    // Waits to see the session start on it: answered later.
+                    ConversationCall::Prompt {
+                        session_id,
+                        text,
+                        reply,
+                    } => {
+                        manage::spawn_person_prompt(session_id, text, reply, this.clone(), cx);
+                    }
+                }
             }
 
             // The `allele.ext/1` stream (DEV-1254). Builds a view only while

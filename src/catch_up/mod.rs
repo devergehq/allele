@@ -80,6 +80,9 @@ pub(crate) struct CatchUpState {
     ticking: bool,
     /// The pop-over opened from a sidebar marker (DEV-1359), if open.
     pub(crate) popover: Option<glance::Popover>,
+    /// Sessions a paired Mac is watching (DEV-1272): when their prompt line
+    /// and change summary were last refreshed for it.
+    pub(crate) remote_refreshed: HashMap<String, crate::remote_conversation::Refreshed>,
 }
 
 impl AppState {

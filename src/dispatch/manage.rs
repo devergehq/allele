@@ -50,16 +50,34 @@ const STARTUP_GRACE: Duration = super::create::PROMPT_CONFIRM_TIMEOUT;
 ///
 /// Returns the session, or the response to send back.
 fn claim<'a>(state: &'a AppState, session_id: &str) -> Result<&'a Session, Response> {
-    let Some(session) = state
+    let session = find(state, session_id)?;
+    managed(session)?;
+    Ok(session)
+}
+
+/// The session `by` may prompt. An agent gets only sessions agents created
+/// ([`claim`]); a person on a paired Mac with `control` gets any (DEV-1272).
+/// Which one applies is fixed by the path the prompt came in on —
+/// `sessions_prompt` is always [`Prompter::Agent`] — never by the request.
+fn session_for<'a>(
+    state: &'a AppState,
+    session_id: &str,
+    by: Prompter,
+) -> Result<&'a Session, Response> {
+    match by {
+        Prompter::Agent => claim(state, session_id),
+        Prompter::Person => find(state, session_id),
+    }
+}
+
+/// Look a session up, whoever started it.
+fn find<'a>(state: &'a AppState, session_id: &str) -> Result<&'a Session, Response> {
+    state
         .projects
         .iter()
         .flat_map(|p| p.sessions.iter())
         .find(|s| s.id == session_id)
-    else {
-        return Err(no_such_session(session_id));
-    };
-    managed(session)?;
-    Ok(session)
+        .ok_or_else(|| no_such_session(session_id))
 }
 
 /// Refuse a session a person started: an agent manages what agents created.
@@ -149,7 +167,34 @@ pub(crate) fn spawn_prompt(
     cx: &mut AsyncApp,
 ) {
     cx.spawn(async move |cx| {
-        let _ = reply.send(prompt_session(session_id, prompt, &this, cx).await);
+        let _ = reply.send(prompt_session(session_id, prompt, Prompter::Agent, &this, cx).await);
+    })
+    .detach();
+}
+
+/// Who is sending a prompt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Prompter {
+    /// An agent, through `sessions_prompt`: only sessions agents created.
+    Agent,
+    /// A person typing in a paired Mac's conversation view (DEV-1272), with
+    /// `control` checked on the stream. Any session, as typing into its
+    /// screen from that Mac already could (DEV-1166); every other check is
+    /// the same, so it is never typed over a prompt or a running turn.
+    Person,
+}
+
+/// A paired Mac's compose box (DEV-1272): the same send-and-confirm as
+/// `sessions_prompt`, for a person rather than an agent.
+pub(crate) fn spawn_person_prompt(
+    session_id: String,
+    prompt: String,
+    reply: std::sync::mpsc::Sender<Response>,
+    this: WeakEntity<AppState>,
+    cx: &mut AsyncApp,
+) {
+    cx.spawn(async move |cx| {
+        let _ = reply.send(prompt_session(session_id, prompt, Prompter::Person, &this, cx).await);
     })
     .detach();
 }
@@ -422,6 +467,7 @@ fn landed(before: Seen, after: Seen) -> bool {
 async fn prompt_session(
     session_id: String,
     prompt: String,
+    by: Prompter,
     this: &WeakEntity<AppState>,
     cx: &mut AsyncApp,
 ) -> Response {
@@ -434,7 +480,7 @@ async fn prompt_session(
     // With bracketed paste already on, `pty::deliver` writes on its first
     // tick rather than after its 10 s wait for the mode.
     let delivered = update_in_main_window(this, cx, |state, _w, cx| {
-        let session = claim(state, &session_id)?;
+        let session = session_for(state, &session_id, by)?;
         let pid = crate::away::live_pid(session, cx);
         let view = session.terminal_view.clone();
         let terminal = Terminal {
@@ -586,6 +632,7 @@ mod tests {
             tool_input_summary: None,
             message: None,
             request: None,
+            prompt_id: 1,
         });
         s
     }
@@ -896,5 +943,90 @@ mod tests {
     fn the_settle_wait_is_short() {
         assert!(INTERRUPT_SETTLE <= Duration::from_secs(15));
         assert!(INTERRUPT_SETTLE > POLL);
+    }
+}
+
+/// Who may prompt which session (DEV-1272): the agent rule is unchanged, and
+/// only the paired-Mac compose path is let past it.
+#[cfg(test)]
+mod prompter_tests {
+    // Named imports, not `super::*`: gpui's glob shadows `#[test]`.
+    use super::{session_for, Prompter};
+    use crate::app_state::fixture::Fixture;
+    use crate::dispatch::protocol::{ErrorCode, Response};
+    use crate::session::{Session, SessionOrigin};
+    use gpui::TestAppContext;
+    use std::time::{Duration, SystemTime};
+
+    fn fixture(cx: &mut TestAppContext) -> Fixture {
+        let mut project =
+            crate::project::Project::new("alpha".into(), std::path::PathBuf::from("/tmp/alpha"));
+        let now = SystemTime::now();
+        for (id, origin) in [
+            ("by-hand", SessionOrigin::Human),
+            (
+                "by-agent",
+                SessionOrigin::Dispatched {
+                    by_session_id: "parent".into(),
+                    by_label: "Dispatcher".into(),
+                    depth: 1,
+                },
+            ),
+        ] {
+            let mut s = Session::suspended_from_persisted(
+                id.into(),
+                id.into(),
+                now,
+                now,
+                Duration::ZERO,
+                None,
+                crate::session::Orchestration::Full,
+            );
+            s.origin = origin;
+            project.sessions.push(s);
+        }
+        Fixture::with_projects(vec![project], cx)
+    }
+
+    fn refusal(r: Result<&Session, Response>) -> Option<ErrorCode> {
+        match r {
+            Ok(_) => None,
+            Err(Response::Error { code, .. }) => Some(code),
+            Err(other) => panic!("refused with {other:?}"),
+        }
+    }
+
+    #[gpui::test]
+    fn the_agent_path_still_refuses_a_session_a_person_started(cx: &mut TestAppContext) {
+        let fx = fixture(cx);
+        fx.update(cx, |state, _w, _cx| {
+            assert_eq!(
+                refusal(session_for(state, "by-hand", Prompter::Agent)),
+                Some(ErrorCode::NotDispatched)
+            );
+            assert_eq!(
+                refusal(session_for(state, "by-agent", Prompter::Agent)),
+                None
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn a_person_on_a_paired_mac_may_prompt_any_session(cx: &mut TestAppContext) {
+        let fx = fixture(cx);
+        fx.update(cx, |state, _w, _cx| {
+            assert_eq!(
+                refusal(session_for(state, "by-hand", Prompter::Person)),
+                None
+            );
+            assert_eq!(
+                refusal(session_for(state, "by-agent", Prompter::Person)),
+                None
+            );
+            assert_eq!(
+                refusal(session_for(state, "nope", Prompter::Person)),
+                Some(ErrorCode::SessionNotFound)
+            );
+        });
     }
 }

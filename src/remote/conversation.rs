@@ -1,0 +1,915 @@
+//! Conversation streams: a paired Mac showing a session's conversation, laid
+//! out for its own window (DEV-1272).
+//!
+//! ```text
+//!   client (viewing Mac)                           host
+//!   ────────────────────                           ────
+//!   opens a stream:
+//!     watch_conversation {session_id}   ───►      trusted? view? (read now)
+//!     resume_from {cursor?}             ───►      session?
+//!                                       ◄───      conversation_refused {…}, end
+//!                                       ◄───    | conversation_open {transcript, agent,
+//!                                                                    started_at_ms, fresh}
+//!                                       ◄───      conversation_status {facts, prompt_id}
+//!                                       ◄───      transcript_lines {lines} …
+//!                                       ◄───      conversation_status … (on change)
+//!                                       ◄───      transcript_reset {…}  (a /clear, a rewrite)
+//!   answer_permission {prompt_id, allow} ───►     control? (read now) still that prompt?
+//!                                       ◄───      permission_answered {prompt_id, outcome}
+//!   send_prompt {text}                  ───►      control? (read now) → type and confirm
+//!                                       ◄───      prompt_sent {result}
+//!   close the stream                    ───►      stops
+//! ```
+//!
+//! **Raw lines cross the link** (decided 3 Dec 2026). The host reads Claude
+//! Code's transcript files a complete line at a time and sends each line as
+//! written; the viewing Mac turns them into events with the same
+//! [`LineFeed`](crate::transcript::LineFeed) a local session uses, so the two
+//! cannot lay a session out differently.
+//!
+//! **Resuming.** Every line carries which file it came from and the byte
+//! position just after it. The viewing Mac keeps the last position per file
+//! ([`TranscriptCursor`]) and sends it back when the link comes up again, so
+//! the host starts exactly after the last line received: no gap, no
+//! duplicate. Byte positions are on disk, so they survive the host
+//! restarting. If the transcript changed underneath (a `/clear` starts a new
+//! file; a file got shorter) the host says so and the view starts again.
+//!
+//! **A line larger than a frame** (images in tool output can run to
+//! megabytes; a frame is at most 1 MiB) is sent in pieces and counted as
+//! received only when its last piece arrives, so a link lost part-way
+//! through resends it whole.
+//!
+//! **Answering** names the prompt (decided 3 Dec 2026). Each permission
+//! prompt the host sees gets a fresh id; Allow or Deny from the viewing Mac
+//! says which id it answers, and the host answers through the same path as
+//! its own buttons only while the session is still waiting on that one.
+//!
+//! **Sending a prompt** runs the host's `sessions_prompt` code: the same
+//! checks (nothing is typed over a waiting prompt or a running turn), the
+//! same paste, the same wait to see the session start on it, so a prompt
+//! arrives once. It comes on this stream rather than as `sessions_prompt`
+//! because that operation is for agents and refuses sessions a person
+//! started; a person on a Mac with `control` may prompt any session, as
+//! typing into its screen from there already could (DEV-1166).
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
+use tokio::io::AsyncWriteExt;
+use tokio::sync::mpsc;
+use tokio::time::{interval, timeout, MissedTickBehavior};
+
+use super::control::{allows, Need};
+use super::registry::PeerRegistry;
+use super::screen::AbortOnDrop;
+use super::transport::{PeerConnection, PeerStream};
+use super::wire::{read_frame_within, write_frame, Frame, MAX_PEER_FRAME};
+use crate::dispatch::protocol::{ErrorCode, Response};
+use crate::errors::{AlleleError, Result};
+use crate::transcript::RawTail;
+
+/// The name a line's file goes by on the wire: empty for the main transcript,
+/// else the subagent file's own name (`agent-<id>.jsonl`).
+pub const MAIN_FILE: &str = "";
+
+/// Most text in one line piece. JSON can escape a byte to six (`\u0001`), so
+/// even a worst-case piece stays well inside [`MAX_PEER_FRAME`].
+pub const PIECE_BYTES: usize = 128 * 1024;
+
+/// Most line text in one `transcript_lines` frame. The same bound as a
+/// piece, for the same reason.
+pub const FRAME_TEXT_BYTES: usize = PIECE_BYTES;
+
+/// Longest line the viewing Mac will put back together. Anything longer is
+/// dropped (and counted as received, so it is not asked for again).
+pub const MAX_LINE_BYTES: usize = 64 * 1024 * 1024;
+
+/// How often the host looks for new lines. A reply shows on the other Mac
+/// within this plus one round trip (the ticket asks for 1 s on a direct link).
+const LINE_POLL: Duration = Duration::from_millis(100);
+
+/// How often the host re-reads what the session wants, in line polls.
+const STATUS_EVERY: u32 = 3;
+
+/// Frames of lines sent per poll before the host looks at requests and the
+/// session again, so a long first load does not hold up an Allow click.
+const FRAMES_PER_POLL: usize = 16;
+
+/// How long the host waits for `resume_from` after `watch_conversation`.
+const RESUME_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How long the host waits for the foreground thread.
+const LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How long the host waits for a prompt to be typed and seen to start. The
+/// foreground gives up at 30 s and answers; this only bounds a lost answer.
+const PROMPT_TIMEOUT: Duration = Duration::from_secs(60);
+
+// ── on the wire ──────────────────────────────────────────────────────────
+
+// Owned by `dispatch::server`, next to `ScreenLookup`: what the foreground
+// drain answers about this Mac's own sessions.
+pub use crate::dispatch::server::{
+    AnswerOutcome, ConversationCall, ConversationStatus, SessionLook,
+};
+
+/// Where the viewing Mac is up to in one transcript.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TranscriptCursor {
+    /// Which transcript: Claude Code's session id, the main file's name.
+    pub transcript: String,
+    /// When the host started sending it (Unix ms). Subagent files last
+    /// written before then are an earlier invocation's and are not sent —
+    /// the same rule the local tailer applies when it is created.
+    pub started_at_ms: u64,
+    /// The position after the last line received, per file ([`MAIN_FILE`]
+    /// or a subagent file's name). A file not listed starts at 0.
+    pub files: BTreeMap<String, u64>,
+}
+
+/// One transcript line, or one piece of a long one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WireLine {
+    /// [`MAIN_FILE`] or a subagent file's name.
+    pub file: String,
+    /// The byte position just after this line in its file. Only meaningful
+    /// on a line's last piece.
+    pub end: u64,
+    pub text: String,
+    /// More of this line follows in the next piece for the same file.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub more: bool,
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+// ── host: reading the transcript ─────────────────────────────────────────
+
+/// What one read found.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Batch {
+    /// New lines (possibly none), in order, long ones already in pieces.
+    Lines(Vec<WireLine>),
+    /// A file is shorter than where it was read to: it was rewritten, and
+    /// the whole transcript must be sent again from the start.
+    Rewritten,
+}
+
+/// The host's reader for one session's transcript: the main file and its
+/// subagent files, each from where the viewing Mac is up to.
+pub struct HostTranscript {
+    id: String,
+    started_at_ms: u64,
+    main: RawTail,
+    subagents_dir: PathBuf,
+    /// Current subagent files by name; `None` for an earlier invocation's,
+    /// which are not sent.
+    subagents: BTreeMap<String, Option<RawTail>>,
+    /// Where the viewing Mac said it was, for subagent files not seen yet.
+    resume: BTreeMap<String, u64>,
+}
+
+impl HostTranscript {
+    /// Read `main` (Claude's `<session>.jsonl`), resuming from `cursor` when
+    /// it is for this transcript. Returns the reader and whether it starts
+    /// afresh (the viewing Mac must clear what it has).
+    pub fn open(main: PathBuf, cursor: Option<&TranscriptCursor>) -> (Self, bool) {
+        let id = main
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default()
+            .to_string();
+        let subagents_dir = main.with_extension("").join("subagents");
+        match cursor.filter(|c| c.transcript == id) {
+            Some(c) => {
+                let at = c.files.get(MAIN_FILE).copied().unwrap_or(0);
+                let mut resume = c.files.clone();
+                resume.remove(MAIN_FILE);
+                (
+                    Self {
+                        id,
+                        started_at_ms: c.started_at_ms,
+                        main: RawTail::from(main, at),
+                        subagents_dir,
+                        subagents: BTreeMap::new(),
+                        resume,
+                    },
+                    false,
+                )
+            }
+            None => (
+                Self {
+                    id,
+                    started_at_ms: now_ms(),
+                    main: RawTail::new(main),
+                    subagents_dir,
+                    subagents: BTreeMap::new(),
+                    resume: BTreeMap::new(),
+                },
+                true,
+            ),
+        }
+    }
+
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub fn started_at_ms(&self) -> u64 {
+        self.started_at_ms
+    }
+
+    /// The same transcript read again from the start (it was rewritten).
+    pub fn restart(&self) -> Self {
+        Self::open(self.main_path(), None).0
+    }
+
+    fn main_path(&self) -> PathBuf {
+        self.subagents_dir
+            .parent()
+            .map(|p| p.with_extension("jsonl"))
+            .unwrap_or_default()
+    }
+
+    /// Notice subagent files that appeared since the last read.
+    fn discover(&mut self) {
+        let Ok(entries) = std::fs::read_dir(&self.subagents_dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() || path.extension().and_then(|s| s.to_str()) != Some("jsonl") {
+                continue;
+            }
+            let Some(name) = path.file_name().and_then(|s| s.to_str()).map(String::from) else {
+                continue;
+            };
+            if self.subagents.contains_key(&name) {
+                continue;
+            }
+            // As the local tailer: a file last written before we started is
+            // a previous invocation's. Unknown mtime counts as current.
+            let current = entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .map(|t| {
+                    t.duration_since(UNIX_EPOCH)
+                        .map(|d| d.as_millis() as u64)
+                        .unwrap_or(0)
+                        > self.started_at_ms
+                })
+                .unwrap_or(true);
+            let tail = current.then(|| {
+                let at = self.resume.get(&name).copied().unwrap_or(0);
+                RawTail::from(path, at)
+            });
+            self.subagents.insert(name, tail);
+        }
+    }
+
+    /// Read what was appended since the last read, up to about `budget`
+    /// bytes, main file first, then each subagent file.
+    pub fn read(&mut self, budget: u64) -> Batch {
+        let mut lines = Vec::new();
+        let main = self.main.read(budget);
+        if main.restarted {
+            return Batch::Rewritten;
+        }
+        let mut taken: u64 = 0;
+        for line in main.lines {
+            taken += line.text.len() as u64;
+            push_pieces(&mut lines, MAIN_FILE, line.end, line.text);
+        }
+        self.discover();
+        for (name, tail) in self.subagents.iter_mut() {
+            let Some(tail) = tail else { continue };
+            if taken >= budget {
+                break;
+            }
+            let read = tail.read(budget - taken);
+            if read.restarted {
+                return Batch::Rewritten;
+            }
+            for line in read.lines {
+                taken += line.text.len() as u64;
+                push_pieces(&mut lines, name, line.end, line.text);
+            }
+        }
+        Batch::Lines(lines)
+    }
+}
+
+/// Add `text` as one line, or as pieces of at most [`PIECE_BYTES`] when it
+/// is longer, cut on character boundaries.
+pub(super) fn push_pieces(out: &mut Vec<WireLine>, file: &str, end: u64, text: String) {
+    if text.len() <= PIECE_BYTES {
+        out.push(WireLine {
+            file: file.to_string(),
+            end,
+            text,
+            more: false,
+        });
+        return;
+    }
+    let mut rest = text.as_str();
+    while !rest.is_empty() {
+        let mut cut = rest.len().min(PIECE_BYTES);
+        while !rest.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        let (piece, tail) = rest.split_at(cut);
+        out.push(WireLine {
+            file: file.to_string(),
+            end: if tail.is_empty() { end } else { 0 },
+            text: piece.to_string(),
+            more: !tail.is_empty(),
+        });
+        rest = tail;
+    }
+}
+
+/// Group lines into frames of at most [`FRAME_TEXT_BYTES`] of text each.
+pub fn frames(lines: Vec<WireLine>) -> Vec<Vec<WireLine>> {
+    let mut out: Vec<Vec<WireLine>> = Vec::new();
+    let mut size = 0usize;
+    for line in lines {
+        let len = line.text.len();
+        match out.last_mut() {
+            Some(frame) if size + len <= FRAME_TEXT_BYTES => {
+                size += len;
+                frame.push(line);
+            }
+            _ => {
+                size = len;
+                out.push(vec![line]);
+            }
+        }
+    }
+    out
+}
+
+// ── viewer: putting lines back together ──────────────────────────────────
+
+/// What the viewing Mac's conversation view should do next.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Feed {
+    /// Start again: forget every line shown so far.
+    Clear,
+    /// One complete line from `file`.
+    Line { file: String, text: String },
+}
+
+/// The viewing Mac's record of where it is up to, and pieces of a line
+/// still arriving. Lives as long as the view, across reconnects.
+#[derive(Debug, Default)]
+pub struct ViewerTranscript {
+    cursor: Option<TranscriptCursor>,
+    partial: HashMap<String, String>,
+    /// A line too long to keep is being skipped until its last piece.
+    skipping: HashMap<String, bool>,
+}
+
+impl ViewerTranscript {
+    /// What to send in `resume_from`.
+    pub fn resume(&self) -> Option<TranscriptCursor> {
+        self.cursor.clone()
+    }
+
+    /// The host opened (or reopened) the stream. A line half-received
+    /// before is sent again whole, so its pieces are dropped.
+    pub fn open(&mut self, transcript: &str, started_at_ms: u64, fresh: bool) -> Vec<Feed> {
+        self.partial.clear();
+        self.skipping.clear();
+        let same = self
+            .cursor
+            .as_ref()
+            .is_some_and(|c| c.transcript == transcript);
+        if fresh || !same {
+            self.cursor = Some(TranscriptCursor {
+                transcript: transcript.to_string(),
+                started_at_ms,
+                files: BTreeMap::new(),
+            });
+            return vec![Feed::Clear];
+        }
+        Vec::new()
+    }
+
+    /// The transcript changed under the host: start again.
+    pub fn reset(&mut self, transcript: &str, started_at_ms: u64) -> Vec<Feed> {
+        self.open(transcript, started_at_ms, true)
+    }
+
+    /// Lines from the host, in order. Returns the complete ones to show.
+    ///
+    /// A line at or before a file's recorded position was already received
+    /// and is dropped: whatever the host sends, a line is shown at most once.
+    pub fn lines(&mut self, lines: Vec<WireLine>) -> Vec<Feed> {
+        let mut out = Vec::new();
+        let Some(cursor) = self.cursor.as_mut() else {
+            return out; // lines before an open: protocol error, ignore
+        };
+        for line in lines {
+            if self.skipping.get(&line.file).copied().unwrap_or(false) {
+                if !line.more {
+                    self.skipping.remove(&line.file);
+                    cursor.files.insert(line.file, line.end);
+                }
+                continue;
+            }
+            let buf = self.partial.entry(line.file.clone()).or_default();
+            if buf.len() + line.text.len() > MAX_LINE_BYTES {
+                tracing::warn!(
+                    "remote: a transcript line over {MAX_LINE_BYTES} bytes was left out"
+                );
+                buf.clear();
+                if line.more {
+                    self.skipping.insert(line.file, true);
+                } else {
+                    cursor.files.insert(line.file, line.end);
+                }
+                continue;
+            }
+            buf.push_str(&line.text);
+            if line.more {
+                continue;
+            }
+            let text = std::mem::take(buf);
+            let seen = cursor.files.get(&line.file).copied().unwrap_or(0);
+            if line.end <= seen {
+                continue; // already shown
+            }
+            cursor.files.insert(line.file.clone(), line.end);
+            out.push(Feed::Line {
+                file: line.file,
+                text,
+            });
+        }
+        out
+    }
+}
+
+// ── host: finding the session ────────────────────────────────────────────
+
+/// The session side of a conversation stream. Production asks the
+/// foreground thread; tests serve sessions from a map.
+#[async_trait]
+pub trait ConversationSource: Send + Sync {
+    /// `Ok(None)` when there is no such session.
+    async fn look(&self, session_id: &str) -> Result<Option<SessionLook>>;
+
+    /// Answer the permission prompt `prompt_id`, if the session is still
+    /// waiting on it.
+    async fn answer(&self, session_id: &str, prompt_id: u64, allow: bool) -> Result<AnswerOutcome>;
+
+    /// Type `text` into the session and submit it, as a person would.
+    async fn prompt(&self, session_id: &str, text: String) -> Result<Response>;
+}
+
+/// No sessions at all (fixtures).
+#[cfg(test)]
+pub struct NoConversations;
+
+#[cfg(test)]
+#[async_trait]
+impl ConversationSource for NoConversations {
+    async fn look(&self, _: &str) -> Result<Option<SessionLook>> {
+        Ok(None)
+    }
+    async fn answer(&self, _: &str, _: u64, _: bool) -> Result<AnswerOutcome> {
+        Ok(AnswerOutcome::Gone)
+    }
+    async fn prompt(&self, _: &str, _: String) -> Result<Response> {
+        Err(AlleleError::Remote("no sessions".into()))
+    }
+}
+
+/// The production [`ConversationSource`]: the foreground drain.
+pub struct ConversationQueue {
+    tx: std::sync::mpsc::Sender<ConversationCall>,
+}
+
+impl ConversationQueue {
+    pub fn new(tx: std::sync::mpsc::Sender<ConversationCall>) -> Self {
+        Self { tx }
+    }
+
+    async fn ask<T: Send + 'static>(
+        &self,
+        wait: Duration,
+        call: impl FnOnce(std::sync::mpsc::Sender<T>) -> ConversationCall + Send + 'static,
+    ) -> Result<T> {
+        let tx = self.tx.clone();
+        let busy = || AlleleError::Remote("the other Mac is busy; try again".into());
+        tokio::task::spawn_blocking(move || {
+            let (reply, answer) = std::sync::mpsc::channel();
+            tx.send(call(reply)).map_err(|_| busy())?;
+            answer.recv_timeout(wait).map_err(|_| busy())
+        })
+        .await
+        .map_err(|_| busy())?
+    }
+}
+
+#[async_trait]
+impl ConversationSource for ConversationQueue {
+    async fn look(&self, session_id: &str) -> Result<Option<SessionLook>> {
+        let session_id = session_id.to_string();
+        self.ask(LOOKUP_TIMEOUT, move |reply| ConversationCall::Look {
+            session_id,
+            reply,
+        })
+        .await
+    }
+
+    async fn answer(&self, session_id: &str, prompt_id: u64, allow: bool) -> Result<AnswerOutcome> {
+        let session_id = session_id.to_string();
+        self.ask(LOOKUP_TIMEOUT, move |reply| ConversationCall::Answer {
+            session_id,
+            prompt_id,
+            allow,
+            reply,
+        })
+        .await
+    }
+
+    async fn prompt(&self, session_id: &str, text: String) -> Result<Response> {
+        let session_id = session_id.to_string();
+        self.ask(PROMPT_TIMEOUT, move |reply| ConversationCall::Prompt {
+            session_id,
+            text,
+            reply,
+        })
+        .await
+    }
+}
+
+// ── host: the stream ─────────────────────────────────────────────────────
+
+/// Serve a conversation stream whose first frame, `watch_conversation
+/// {session_id}`, has been read.
+pub async fn serve(
+    conn: &Arc<dyn PeerConnection>,
+    mut stream: PeerStream,
+    session_id: String,
+    registry: &PeerRegistry,
+    source: Arc<dyn ConversationSource>,
+) {
+    let peer = conn.remote_id();
+    let resume = match timeout(
+        RESUME_TIMEOUT,
+        read_frame_within(&mut stream.recv, MAX_PEER_FRAME),
+    )
+    .await
+    {
+        Ok(Ok(Frame::ResumeFrom { cursor })) => cursor,
+        _ => {
+            tracing::debug!("{} watched a conversation and sent no resume", peer.short());
+            return;
+        }
+    };
+    let viewable = || {
+        registry
+            .permissions(peer)
+            .is_some_and(|p| allows(p, Need::View))
+    };
+    tracing::info!(
+        "remote: {} watch conversation {} {}",
+        peer.short(),
+        session_id,
+        if viewable() {
+            "allowed"
+        } else {
+            "refused: needs view"
+        }
+    );
+    let refuse = |code: ErrorCode, message: &str| Frame::ConversationRefused {
+        code,
+        message: message.to_string(),
+    };
+    if !viewable() {
+        let _ = write_frame(
+            &mut stream.send,
+            &refuse(
+                ErrorCode::PermissionDenied,
+                "seeing a session needs view permission; grant it to this Mac in the other \
+                 Mac's Settings → Machines",
+            ),
+        )
+        .await;
+        let _ = stream.send.shutdown().await;
+        return;
+    }
+    let look = match source.look(&session_id).await {
+        Ok(Some(look)) => look,
+        Ok(None) => {
+            let message = format!("no session with id {session_id}");
+            let _ = write_frame(
+                &mut stream.send,
+                &refuse(ErrorCode::SessionNotFound, &message),
+            )
+            .await;
+            let _ = stream.send.shutdown().await;
+            return;
+        }
+        Err(e) => {
+            let _ = write_frame(
+                &mut stream.send,
+                &refuse(ErrorCode::Internal, &e.to_string()),
+            )
+            .await;
+            let _ = stream.send.shutdown().await;
+            return;
+        }
+    };
+    if let Some(end) = Watch::new(peer, session_id, registry.clone(), source)
+        .run(stream, look, resume)
+        .await
+    {
+        tracing::debug!(
+            "remote: conversation stream to {} ended: {end}",
+            peer.short()
+        );
+    }
+}
+
+struct Watch {
+    peer: super::transport::PeerId,
+    session_id: String,
+    registry: PeerRegistry,
+    source: Arc<dyn ConversationSource>,
+}
+
+impl Watch {
+    fn new(
+        peer: super::transport::PeerId,
+        session_id: String,
+        registry: PeerRegistry,
+        source: Arc<dyn ConversationSource>,
+    ) -> Self {
+        Self {
+            peer,
+            session_id,
+            registry,
+            source,
+        }
+    }
+
+    fn permitted(&self, need: Need) -> bool {
+        self.registry
+            .permissions(self.peer)
+            .is_some_and(|p| allows(p, need))
+    }
+
+    /// Run until the client hangs up, the session ends or `view` goes.
+    /// Returns why it stopped.
+    async fn run(
+        self,
+        stream: PeerStream,
+        look: SessionLook,
+        resume: Option<TranscriptCursor>,
+    ) -> Option<String> {
+        let PeerStream { mut send, recv } = stream;
+        let (mut reader, fresh) = open_transcript(look.transcript.clone(), resume.as_ref());
+        let open = Frame::ConversationOpen {
+            transcript: reader
+                .as_ref()
+                .map(|r| r.id().to_string())
+                .unwrap_or_default(),
+            agent: look.agent,
+            started_at_ms: reader.as_ref().map(|r| r.started_at_ms()).unwrap_or(0),
+            fresh,
+        };
+        write_frame(&mut send, &open).await.ok()?;
+        let mut status = look.status;
+        let mut transcript = look.transcript;
+        write_frame(
+            &mut send,
+            &Frame::ConversationStatus {
+                status: status.clone(),
+            },
+        )
+        .await
+        .ok()?;
+
+        // Requests from the client, read in a task of their own so the
+        // (not cancel-safe) frame read stays out of the select below.
+        let (requests_tx, mut requests) = mpsc::channel::<Frame>(4);
+        let _reader = AbortOnDrop(tokio::spawn(async move {
+            let mut recv = recv;
+            while let Ok(frame) = read_frame_within(&mut recv, MAX_PEER_FRAME).await {
+                if matches!(
+                    frame,
+                    Frame::AnswerPermission { .. } | Frame::SendPrompt { .. }
+                ) && requests_tx.send(frame).await.is_err()
+                {
+                    return;
+                }
+            }
+        }));
+        // A prompt waits seconds to see the session start on it; lines keep
+        // flowing meanwhile, and its answer comes back through here.
+        let (sent_tx, mut sent) = mpsc::channel::<Response>(1);
+        let mut prompting: Option<AbortOnDrop> = None;
+
+        let mut tick = interval(LINE_POLL);
+        tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        let mut polls: u32 = 0;
+        loop {
+            tokio::select! {
+                _ = tick.tick() => {}
+                request = requests.recv() => match request? { // `None`: the client hung up
+                    Frame::AnswerPermission { prompt_id, allow } => {
+                        let outcome = self.answer(prompt_id, allow).await;
+                        write_frame(&mut send, &Frame::PermissionAnswered { prompt_id, outcome })
+                            .await
+                            .ok()?;
+                        // Show the answer's effect at once rather than next poll.
+                        polls = STATUS_EVERY - 1;
+                    }
+                    Frame::SendPrompt { text } => {
+                        if prompting.as_ref().is_some_and(|t| !t.0.is_finished()) {
+                            let busy = Response::Error {
+                                code: ErrorCode::SessionBusy,
+                                message: "a prompt from this Mac is still being sent".into(),
+                            };
+                            write_frame(&mut send, &Frame::PromptSent { result: busy }).await.ok()?;
+                        } else {
+                            prompting = Some(self.prompt(text, sent_tx.clone()));
+                        }
+                    }
+                    _ => {}
+                },
+                Some(result) = sent.recv() => {
+                    write_frame(&mut send, &Frame::PromptSent { result }).await.ok()?;
+                    polls = STATUS_EVERY - 1;
+                }
+            }
+            if !self.permitted(Need::View) {
+                let refused = Frame::ConversationRefused {
+                    code: ErrorCode::PermissionDenied,
+                    message: "this Mac no longer has view permission".into(),
+                };
+                let _ = write_frame(&mut send, &refused).await;
+                return Some("view revoked".into());
+            }
+
+            polls += 1;
+            if polls >= STATUS_EVERY {
+                polls = 0;
+                let look = match self.source.look(&self.session_id).await {
+                    Ok(Some(look)) => look,
+                    Ok(None) => {
+                        let ended = Frame::ConversationRefused {
+                            code: ErrorCode::SessionNotFound,
+                            message: "the session has ended".into(),
+                        };
+                        let _ = write_frame(&mut send, &ended).await;
+                        return Some("session ended".into());
+                    }
+                    // Busy foreground: try again next time.
+                    Err(_) => continue,
+                };
+                if look.transcript != transcript {
+                    // A `/clear`: a new transcript file. Start again on it.
+                    transcript = look.transcript.clone();
+                    reader = open_transcript(transcript.clone(), None).0;
+                    let reset = Frame::TranscriptReset {
+                        transcript: reader
+                            .as_ref()
+                            .map(|r| r.id().to_string())
+                            .unwrap_or_default(),
+                        started_at_ms: reader.as_ref().map(|r| r.started_at_ms()).unwrap_or(0),
+                    };
+                    write_frame(&mut send, &reset).await.ok()?;
+                }
+                if look.status != status {
+                    status = look.status;
+                    write_frame(
+                        &mut send,
+                        &Frame::ConversationStatus {
+                            status: status.clone(),
+                        },
+                    )
+                    .await
+                    .ok()?;
+                }
+            }
+
+            for _ in 0..FRAMES_PER_POLL {
+                let Some(r) = reader.take() else { break };
+                let (r, batch) = tokio::task::spawn_blocking(move || {
+                    let mut r = r;
+                    let batch = r.read(FRAME_TEXT_BYTES as u64);
+                    (r, batch)
+                })
+                .await
+                .ok()?;
+                match batch {
+                    Batch::Rewritten => {
+                        let fresh = r.restart();
+                        let reset = Frame::TranscriptReset {
+                            transcript: fresh.id().to_string(),
+                            started_at_ms: fresh.started_at_ms(),
+                        };
+                        reader = Some(fresh);
+                        write_frame(&mut send, &reset).await.ok()?;
+                    }
+                    Batch::Lines(lines) if lines.is_empty() => {
+                        reader = Some(r);
+                        break;
+                    }
+                    Batch::Lines(lines) => {
+                        reader = Some(r);
+                        for lines in frames(lines) {
+                            write_frame(&mut send, &Frame::TranscriptLines { lines })
+                                .await
+                                .ok()?;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// A prompt from the client: needs `control`, read now. Runs on a task
+    /// of its own, answering on `done`.
+    fn prompt(&self, text: String, done: mpsc::Sender<Response>) -> AbortOnDrop {
+        let permitted = self.permitted(Need::Control);
+        tracing::info!(
+            "remote: {} prompt for {} {}",
+            self.peer.short(),
+            self.session_id,
+            if permitted {
+                "allowed"
+            } else {
+                "refused: needs control"
+            }
+        );
+        let source = Arc::clone(&self.source);
+        let session_id = self.session_id.clone();
+        AbortOnDrop(tokio::spawn(async move {
+            let result = if permitted {
+                source
+                    .prompt(&session_id, text)
+                    .await
+                    .unwrap_or_else(|e| Response::Error {
+                        code: ErrorCode::Internal,
+                        message: e.to_string(),
+                    })
+            } else {
+                Response::Error {
+                    code: ErrorCode::PermissionDenied,
+                    message: "sending a prompt needs control permission".into(),
+                }
+            };
+            let _ = done.send(result).await;
+        }))
+    }
+
+    /// Allow or Deny from the client: needs `control`, read now; the host
+    /// side decides whether it is still that prompt.
+    async fn answer(&self, prompt_id: u64, allow: bool) -> AnswerOutcome {
+        let permitted = self.permitted(Need::Control);
+        let outcome = if permitted {
+            self.source
+                .answer(&self.session_id, prompt_id, allow)
+                .await
+                .unwrap_or(AnswerOutcome::Stale)
+        } else {
+            AnswerOutcome::NeedsControl
+        };
+        tracing::info!(
+            "remote: {} {} prompt {} of {}: {:?}",
+            self.peer.short(),
+            if allow { "allowed" } else { "denied" },
+            prompt_id,
+            self.session_id,
+            outcome
+        );
+        outcome
+    }
+}
+
+fn open_transcript(
+    path: Option<PathBuf>,
+    cursor: Option<&TranscriptCursor>,
+) -> (Option<HostTranscript>, bool) {
+    match path {
+        Some(path) => {
+            let (r, fresh) = HostTranscript::open(path, cursor);
+            (Some(r), fresh)
+        }
+        None => (None, true),
+    }
+}

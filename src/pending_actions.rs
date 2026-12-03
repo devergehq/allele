@@ -105,7 +105,7 @@ impl AppState {
             // A remote tab on screen keeps the keyboard; the local session
             // under it is hidden and must not receive typing (DEV-1167).
             if let Some(tab) = self.remote_tabs.shown() {
-                let fh = tab.view.read(cx).focus_handle.clone();
+                let fh = tab.view.read(cx).focus_target(cx);
                 fh.focus(window, cx);
             } else if let Some(session) = self.active_session() {
                 if let Some(tv) = session.terminal_view.as_ref() {

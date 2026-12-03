@@ -44,6 +44,7 @@ mod reader;
 mod remote;
 mod remote_attention;
 mod remote_browser;
+mod remote_conversation;
 mod remote_sessions;
 mod remote_tab;
 mod render;
@@ -464,14 +465,8 @@ impl AppState {
             // /clear); the transcript tails the *current* Claude conversation.
             //
             // Resolve which agent format the transcript is in, so the tailer
-            // uses the matching normalizing adapter (DEV-32). Defaults to
-            // Claude when the session has no recorded agent.
-            let agent_kind = session
-                .agent_id
-                .as_ref()
-                .and_then(|id| self.user_settings.agents.iter().find(|a| &a.id == id))
-                .map(|a| a.kind)
-                .unwrap_or(crate::settings::AgentKind::Claude);
+            // uses the matching normalizing adapter (DEV-32).
+            let agent_kind = self.agent_kind_of(session);
             (
                 session.id.clone(),
                 session.claude_session_id().to_string(),
@@ -2398,9 +2393,11 @@ fn main() {
                             crate::platform::global().secrets.clone(),
                             &settings_for_window.remote,
                             std::sync::Arc::new(crate::remote::ControlQueue::new(drains.requests)),
+                            std::sync::Arc::new(crate::remote::ScreenQueue::new(drains.screens)),
                             std::sync::Arc::new(
-                                crate::remote::ScreenQueue::new(drains.screens)
-                                    .with_resizes(drains.resizes),
+                                crate::remote::conversation::ConversationQueue::new(
+                                    drains.conversations,
+                                ),
                             ),
                             status_feed.clone(),
                             {

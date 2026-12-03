@@ -49,8 +49,21 @@
 //!     client → host  input { text, paste? }            needs control (DEV-1166)
 //!     host → client  input_refused { code, message }   input dropped, not written
 //!
-//!   resizing (DEV-1167; control stream, needs `control`, attached sessions only)
-//!     client → host  resize { session_id, columns, lines }   no reply
+//!   resizing (DEV-1167; retired by DEV-1272: still read, then ignored)
+//!     client → host  resize { session_id, columns, lines }
+//!
+//!   conversation stream (DEV-1272; CLIENT-opened, one per watched session)
+//!     client → host  watch_conversation { session_id }   first frame; needs view
+//!     client → host  resume_from { cursor? }
+//!     host → client  conversation_refused { code, message }   then the stream ends
+//!                  | conversation_open { transcript, agent, started_at_ms, fresh }
+//!     host → client  conversation_status { status }    on open and on change
+//!     host → client  transcript_lines { lines }        complete lines, or pieces
+//!     host → client  transcript_reset { transcript, started_at_ms }
+//!     client → host  answer_permission { prompt_id, allow }   needs control
+//!     host → client  permission_answered { prompt_id, outcome }
+//!     client → host  send_prompt { text }                     needs control
+//!     host → client  prompt_sent { result: <dispatch Response> }
 //! ```
 //!
 //! `op` and `result` are `crate::dispatch::protocol`'s own types, nested
@@ -221,15 +234,67 @@ pub enum Frame {
     /// `bad_request` (too large) or `session_not_found` (the terminal went).
     InputRefused { code: ErrorCode, message: String },
 
-    /// Client → host, on the control stream: resize this attached session's
-    /// terminal to the client's window ("Fit to this window"). Needs
-    /// `control`. Not answered: the new size arrives as the next snapshot,
-    /// and the host's next local keystroke or click puts its own size back.
+    /// Retired (DEV-1272): "Fit to this window" (DEV-1167) asked the host to
+    /// resize a session's terminal to the client's window. Still decoded, so
+    /// an older Mac sending it does not break the control stream; ignored.
     Resize {
         session_id: String,
         columns: u16,
         lines: u16,
     },
+
+    // ── conversation (DEV-1272; a client-opened stream, needs `view`) ─────
+    /// Client → host, the first frame of a conversation stream: show me
+    /// this session's conversation.
+    WatchConversation { session_id: String },
+    /// Client → host, right after `watch_conversation`: where this Mac is up
+    /// to, from an earlier stream. `None` the first time. Its own frame
+    /// because the first frame of a stream is held to the stranger-sized
+    /// limit, and a cursor naming many subagent files can be larger.
+    ResumeFrom {
+        cursor: Option<crate::remote::conversation::TranscriptCursor>,
+    },
+    /// Host → client: the stream is going ahead. `fresh`: the lines that
+    /// follow start from the beginning, so drop anything shown so far.
+    ConversationOpen {
+        transcript: String,
+        agent: crate::settings::AgentKind,
+        started_at_ms: u64,
+        fresh: bool,
+    },
+    /// Host → client: what the session is doing and wants, on open and
+    /// whenever it changes.
+    ConversationStatus {
+        status: crate::remote::conversation::ConversationStatus,
+    },
+    /// Host → client: transcript lines, in order.
+    TranscriptLines {
+        lines: Vec<crate::remote::conversation::WireLine>,
+    },
+    /// Host → client: the transcript changed under us (a `/clear`, or a
+    /// file was rewritten). Drop everything; lines start again from here.
+    TranscriptReset {
+        transcript: String,
+        started_at_ms: u64,
+    },
+    /// Host → client: no conversation (no `view`, no such session), or it
+    /// stopped. The stream ends.
+    ConversationRefused { code: ErrorCode, message: String },
+    /// Client → host, on a conversation stream: Allow once (`allow`) or Deny
+    /// the permission prompt `prompt_id`. Needs `control`, read now.
+    AnswerPermission { prompt_id: u64, allow: bool },
+    /// Host → client: what happened to that answer.
+    PermissionAnswered {
+        prompt_id: u64,
+        outcome: crate::remote::conversation::AnswerOutcome,
+    },
+    /// Client → host, on a conversation stream: type this prompt into the
+    /// session and submit it. Needs `control`, read now. Refused, with
+    /// nothing typed, while the session is blocked on a prompt or working.
+    SendPrompt { text: String },
+    /// Host → client: how the prompt went — `prompted` once the session has
+    /// visibly started on it, or an error saying why nothing was sent.
+    PromptSent { result: Response },
     // ── status feed (DEV-1162) ────────────────────────────────────────────
     /// Client → host: send me every session, then every change. Sent again
     /// after a gap, it replaces the subscription with a fresh snapshot.

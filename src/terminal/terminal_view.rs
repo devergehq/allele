@@ -23,9 +23,6 @@ pub fn clamp_font_size(size: f32) -> f32 {
 }
 const MIN_COLS: u16 = 20;
 const MIN_ROWS: u16 = 4;
-/// The largest size a paired machine may fit a session to (DEV-1167).
-const MAX_REMOTE_COLS: u16 = 500;
-const MAX_REMOTE_ROWS: u16 = 200;
 /// Milliseconds the desired terminal size must be stable before we commit
 /// the resize to the PTY (sends SIGWINCH). Prevents rapid size oscillation
 /// from cascading through CC's TUI re-render and duplicating scrollback.
@@ -224,10 +221,6 @@ pub struct TerminalView {
     // Resize debounce — record desired size + timestamp, only commit
     // the resize to the PTY once the size has been stable for RESIZE_DEBOUNCE_MS.
     pending_resize: Option<(TermSize, Instant)>,
-    /// The PTY is at a paired machine's size ("Fit to this window",
-    /// DEV-1167), not this view's. The next local keystroke or click, or a
-    /// local resize, puts this view's size back.
-    remote_fit: bool,
     // Bell flash state
     bell_flash_start: Option<Instant>,
     // FPS tracking
@@ -361,7 +354,6 @@ impl TerminalView {
                         right_inset: 0.0,
                         catch_up_open: false,
                         pending_resize: None,
-                        remote_fit: false,
                         bell_flash_start: None,
                         frame_count: 0,
                         last_fps_time: Instant::now(),
@@ -464,7 +456,6 @@ impl TerminalView {
                                 this.last_cols = pending_size.cols;
                                 this.last_rows = pending_size.rows;
                                 this.apply_size(pending_size);
-                                this.remote_fit = false;
                                 this.pending_resize = None;
                                 resize_committed = true;
                             }
@@ -568,7 +559,6 @@ impl TerminalView {
             right_inset: 0.0,
             catch_up_open: false,
             pending_resize: None,
-            remote_fit: false,
             bell_flash_start: None,
             frame_count: 0,
             last_fps_time: Instant::now(),
@@ -1587,45 +1577,6 @@ impl TerminalView {
         terminal.resize(size);
     }
 
-    /// Resize the PTY to a paired machine's window (DEV-1167). This view
-    /// keeps its own size in `last_cols`/`last_rows` and restores it on the
-    /// next local interaction. `false` while there is no terminal.
-    pub fn fit_to_remote(&mut self, columns: u16, lines: u16, cx: &mut Context<Self>) -> bool {
-        if self.terminal.is_none() {
-            return false;
-        }
-        let size = TermSize {
-            cols: columns.clamp(MIN_COLS, MAX_REMOTE_COLS),
-            rows: lines.clamp(MIN_ROWS, MAX_REMOTE_ROWS),
-            cell_width: self.cell_width as u16,
-            cell_height: self.cell_height as u16,
-        };
-        info!(
-            "[RESIZE-DIAG] REMOTE FIT: {}x{} (local {}x{})",
-            size.cols, size.rows, self.last_cols, self.last_rows
-        );
-        self.apply_size(size);
-        self.remote_fit = true;
-        cx.notify();
-        true
-    }
-
-    /// A local keystroke or click on a session a paired machine had fitted
-    /// to its window: this Mac is using it again, so its size comes back.
-    fn restore_local_size(&mut self) {
-        if !std::mem::take(&mut self.remote_fit) {
-            return;
-        }
-        let size = TermSize {
-            cols: self.last_cols,
-            rows: self.last_rows,
-            cell_width: self.cell_width as u16,
-            cell_height: self.cell_height as u16,
-        };
-        info!("[RESIZE-DIAG] LOCAL RESTORE: {}x{}", size.cols, size.rows);
-        self.apply_size(size);
-    }
-
     fn compute_size(width_px: f32, height_px: f32, cell_w: f32, cell_h: f32) -> TermSize {
         let cols = (width_px / cell_w).floor() as u16;
         let rows = (height_px / cell_h).floor() as u16;
@@ -1924,7 +1875,6 @@ impl Render for TerminalView {
         terminal
             .on_key_down(
                 cx.listener(|this: &mut Self, event: &KeyDownEvent, _window, cx| {
-                    this.restore_local_size();
                     this.last_keypress = Instant::now();
                     this.user_typed
                         .store(true, std::sync::atomic::Ordering::Relaxed);
@@ -2136,7 +2086,6 @@ impl Render for TerminalView {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this: &mut Self, event: &MouseDownEvent, window, cx| {
-                    this.restore_local_size();
                     // A press that reaches the grid supersedes any earlier one,
                     // whether or not this one ends up being reported.
                     this.left_press_forwarded = false;

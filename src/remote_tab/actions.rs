@@ -15,12 +15,6 @@ pub enum RemoteTabAction {
     Open { peer: PeerId, session_id: String },
     /// Close the tab: detach. The session keeps running on its host.
     Close(TabKey),
-    /// Resize the host's terminal to this tab's window.
-    FitToWindow {
-        key: TabKey,
-        columns: u16,
-        lines: u16,
-    },
 }
 
 impl From<RemoteTabAction> for PendingAction {
@@ -45,7 +39,7 @@ impl AppState {
                     None => self.open_remote_tab(key.clone(), window, cx),
                 };
                 self.remote_tabs.show(key, self.active);
-                view.read(cx).focus_handle.clone().focus(window, cx);
+                view.read(cx).focus_target(cx).focus(window, cx);
                 *skip_refocus = true;
             }
             RemoteTabAction::Close(key) => {
@@ -59,15 +53,6 @@ impl AppState {
                     *skip_refocus = false;
                 }
             }
-            RemoteTabAction::FitToWindow {
-                key,
-                columns,
-                lines,
-            } => {
-                self.remote
-                    .fit_screen(key.peer, &key.session_id, columns, lines);
-                *skip_refocus = true;
-            }
         }
         cx.notify();
     }
@@ -79,23 +64,33 @@ impl AppState {
         cx: &mut Context<Self>,
     ) -> Entity<RemoteSessionView> {
         let (host_name, label) = self.remote_titles(&key);
-        let screen = self.remote.open_screen(key.peer, &key.session_id);
         let font_size = crate::terminal::clamp_font_size(self.user_settings.font_size);
-        let view =
-            cx.new(|cx| RemoteSessionView::new(screen, host_name, label, font_size, window, cx));
+        // As the local conversation view: a size up from the terminal's,
+        // never below 15 pt.
+        let transcript_font_size = (self.user_settings.font_size + 2.0).max(15.0);
+        let tool_visibility = self.user_settings.tool_visibility.clone();
+        let service = self.remote.clone();
+        let (peer, session_id) = (key.peer, key.session_id.clone());
+        let view = cx.new(|cx| {
+            RemoteSessionView::new(
+                service,
+                peer,
+                session_id,
+                host_name,
+                label,
+                font_size,
+                transcript_font_size,
+                tool_visibility,
+                window,
+                cx,
+            )
+        });
         let event_key = key.clone();
         cx.subscribe(
             &view,
             move |this: &mut Self, _view, event: &RemoteTabEvent, cx: &mut Context<Self>| {
                 let action = match event {
                     RemoteTabEvent::Close => RemoteTabAction::Close(event_key.clone()),
-                    RemoteTabEvent::FitToWindow { columns, lines } => {
-                        RemoteTabAction::FitToWindow {
-                            key: event_key.clone(),
-                            columns: *columns,
-                            lines: *lines,
-                        }
-                    }
                 };
                 this.pending_action = Some(action.into());
                 cx.notify();
@@ -163,8 +158,8 @@ impl AppState {
             let key = tab.key.clone();
             let view = tab.view.clone();
             let (host, label) = self.remote_titles(&key);
-            let can_fit = self.remote_can_control(key.peer);
-            view.update(cx, |v, _| v.set_titles(&host, &label, can_fit));
+            let can_control = self.remote_can_control(key.peer);
+            view.update(cx, |v, cx| v.set_titles(&host, &label, can_control, cx));
         }
     }
 }
@@ -218,6 +213,14 @@ mod tests {
             (state.remote_tabs.shown_key().cloned(), host)
         });
         assert_eq!(host, "Desk", "the tab is marked with its host's name");
+        let showing = fx.update(cx, |state, _w, cx| {
+            state.remote_tabs.shown().unwrap().view.read(cx).showing()
+        });
+        assert_eq!(
+            showing,
+            super::super::Showing::Conversation,
+            "a remote tab opens on the conversation, not the screen (DEV-1272)"
+        );
         assert_eq!(
             shown,
             Some(TabKey {

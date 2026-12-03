@@ -334,6 +334,7 @@ mod tests {
             tool_input_summary: None,
             message: None,
             request: None,
+            prompt_id: 1,
         });
         s.status = SessionStatus::Running;
         assert_eq!(entries_from_projects(&projects)[0].attention, None);

@@ -1,0 +1,408 @@
+//! A remote session's conversation held open in a tab (DEV-1272): the client
+//! side that keeps one host session's conversation streaming for as long as
+//! its tab exists.
+//!
+//! ```text
+//!   no link ──► Unreachable ◄────────────── link dropped
+//!      │ link up                                 ▲
+//!      ▼                                         │
+//!   Connecting ──watch──► Live ──stream ended──► (link still up?)
+//!      │ refused                                 │ yes
+//!      ▼                                         ▼
+//!   Unavailable(msg) / Unsupported ◄─────────────┘
+//!      └── retried every RETRY, and at once on a new link
+//! ```
+//!
+//! Everything received stays: a dropped link keeps the conversation on
+//! screen, and the next stream resumes from the last line received
+//! ([`ViewerTranscript`]). Lines are handed to the view as [`Feed`]s, in
+//! order, through [`RemoteConversation::take_feed`]; the view lays them out
+//! with the same code a local session uses.
+//!
+//! Dropping a [`RemoteConversation`] closes the stream. It never touches the
+//! session.
+
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use tokio::io::AsyncWriteExt;
+use tokio::sync::{mpsc, watch};
+use tokio::time::{sleep, timeout};
+
+use super::conversation::{AnswerOutcome, ConversationStatus, Feed, ViewerTranscript};
+use super::follow::ScreenLink;
+use super::screen::AbortOnDrop;
+use super::wire::{read_frame_within, write_frame, Frame, MAX_PEER_FRAME};
+use crate::dispatch::protocol::Response;
+use crate::errors::{AlleleError, Result};
+use crate::settings::AgentKind;
+
+/// How long to wait before watching again after the host refused or ended
+/// the stream while the connection stayed up.
+const RETRY: Duration = Duration::from_secs(3);
+
+/// After a stream ends, how long to wait for the link to drop too before
+/// deciding the host ended it on purpose. A dying connection ends its
+/// streams a moment before the follower notices.
+const SETTLE: Duration = Duration::from_millis(500);
+
+/// How long opening a stream may take.
+const OPEN_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How long to wait for the host's first answer. An Allele from before
+/// DEV-1272 closes the stream at once, so this only bounds a stuck host.
+const FIRST_ANSWER: Duration = Duration::from_secs(10);
+
+/// What a remote conversation tab is showing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ConversationPhase {
+    /// Asking the host for the conversation.
+    Connecting,
+    /// Streaming.
+    Live,
+    /// No connection to the host; showing what was received.
+    Unreachable,
+    /// Connected, but the host would not show this session, or stopped: its
+    /// message. Retried.
+    Unavailable(String),
+    /// The host's Allele is older than conversation streams. Its screen
+    /// still works.
+    Unsupported,
+}
+
+#[derive(Default)]
+struct Shared {
+    phase: Option<ConversationPhase>,
+    transcript: ViewerTranscript,
+    agent: Option<AgentKind>,
+    status: Option<ConversationStatus>,
+    /// Lines and clears not yet taken by the view, in order.
+    feed: Vec<Feed>,
+    /// Answers to this tab's Allow / Deny clicks, not yet taken.
+    answers: Vec<(u64, AnswerOutcome)>,
+    /// Answers to this tab's prompts, not yet taken.
+    prompts: Vec<Response>,
+    /// Where an `answer_permission` goes while a stream is open.
+    outbox: Option<mpsc::Sender<Frame>>,
+}
+
+/// One host session's conversation, kept streaming while this lives.
+pub struct RemoteConversation {
+    shared: Arc<Mutex<Shared>>,
+    ticks: watch::Receiver<u64>,
+    links: watch::Receiver<Option<Arc<ScreenLink>>>,
+    _task: AbortOnDrop,
+}
+
+impl RemoteConversation {
+    /// Stream `session_id`'s conversation over whatever link `links` holds,
+    /// now and after every reconnect. `links` is
+    /// [`HostFeeds::screen_link`](super::follow::HostFeeds::screen_link).
+    pub fn open(
+        rt: &tokio::runtime::Handle,
+        links: watch::Receiver<Option<Arc<ScreenLink>>>,
+        session_id: &str,
+    ) -> Self {
+        let shared = Arc::new(Mutex::new(Shared {
+            phase: Some(ConversationPhase::Connecting),
+            ..Default::default()
+        }));
+        let (tick_tx, ticks) = watch::channel(0u64);
+        let current = links.clone();
+        let task = rt.spawn(run(
+            links,
+            session_id.to_string(),
+            Arc::clone(&shared),
+            tick_tx,
+        ));
+        Self {
+            shared,
+            ticks,
+            links: current,
+            _task: AbortOnDrop(task),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Shared> {
+        self.shared.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn phase(&self) -> ConversationPhase {
+        self.lock()
+            .phase
+            .clone()
+            .unwrap_or(ConversationPhase::Connecting)
+    }
+
+    /// Which agent wrote the transcript, once the host has said.
+    pub fn agent(&self) -> Option<AgentKind> {
+        self.lock().agent
+    }
+
+    /// What the session is doing and wants, as last received.
+    pub fn status(&self) -> Option<ConversationStatus> {
+        self.lock().status.clone()
+    }
+
+    /// Lines and clears received since the last call, in order.
+    pub fn take_feed(&self) -> Vec<Feed> {
+        std::mem::take(&mut self.lock().feed)
+    }
+
+    /// The host's answers to Allow / Deny since the last call.
+    pub fn take_answers(&self) -> Vec<(u64, AnswerOutcome)> {
+        std::mem::take(&mut self.lock().answers)
+    }
+
+    /// The host's answers to prompts sent since the last call.
+    pub fn take_prompt_results(&self) -> Vec<Response> {
+        std::mem::take(&mut self.lock().prompts)
+    }
+
+    /// Send a prompt. The host types it only if this Mac has `control` and
+    /// the session is free to take one; its answer arrives through
+    /// [`Self::take_prompt_results`]. `Err` when nothing left this Mac.
+    pub fn send_prompt(&self, text: &str) -> Result<()> {
+        self.send(Frame::SendPrompt {
+            text: text.to_string(),
+        })
+    }
+
+    fn send(&self, frame: Frame) -> Result<()> {
+        let outbox = self.lock().outbox.clone();
+        let outbox =
+            outbox.ok_or_else(|| AlleleError::Remote("not connected to the other Mac".into()))?;
+        outbox
+            .try_send(frame)
+            .map_err(|_| AlleleError::Remote("the link to the other Mac isn't keeping up".into()))
+    }
+
+    /// Ticks on everything received and every phase change.
+    pub fn ticks(&self) -> watch::Receiver<u64> {
+        self.ticks.clone()
+    }
+
+    /// Direct or relayed, and the RTT, right now.
+    pub fn path(&self) -> Option<super::transport::PathInfo> {
+        self.links.borrow().as_ref().and_then(|link| link.path())
+    }
+
+    /// Allow once (`allow`) or Deny the permission prompt `prompt_id`. The
+    /// host answers only if the session is still waiting on that prompt.
+    /// `Err` when nothing left this Mac.
+    pub fn answer(&self, prompt_id: u64, allow: bool) -> Result<()> {
+        self.send(Frame::AnswerPermission { prompt_id, allow })
+    }
+}
+
+fn tick(ticks: &watch::Sender<u64>) {
+    ticks.send_modify(|n| *n = n.wrapping_add(1));
+}
+
+fn update(shared: &Mutex<Shared>, ticks: &watch::Sender<u64>, f: impl FnOnce(&mut Shared)) {
+    f(&mut shared.lock().unwrap_or_else(PoisonError::into_inner));
+    tick(ticks);
+}
+
+fn set_phase(shared: &Mutex<Shared>, ticks: &watch::Sender<u64>, phase: ConversationPhase) {
+    let mut s = shared.lock().unwrap_or_else(PoisonError::into_inner);
+    if s.phase.as_ref() != Some(&phase) {
+        s.phase = Some(phase);
+        drop(s);
+        tick(ticks);
+    }
+}
+
+/// How one stream on one link ended.
+enum Ended {
+    /// A different link (or none) is current: start over on it.
+    LinkChanged,
+    /// The host refused, or ended the stream while the link stayed up.
+    Host(ConversationPhase),
+}
+
+async fn run(
+    mut links: watch::Receiver<Option<Arc<ScreenLink>>>,
+    session_id: String,
+    shared: Arc<Mutex<Shared>>,
+    ticks: watch::Sender<u64>,
+) {
+    loop {
+        let link = links.borrow_and_update().clone();
+        let Some(link) = link else {
+            set_phase(&shared, &ticks, ConversationPhase::Unreachable);
+            if links.changed().await.is_err() {
+                return;
+            }
+            continue;
+        };
+        let ended = watch_once(&link, &session_id, &shared, &ticks, &mut links).await;
+        shared.lock().unwrap_or_else(PoisonError::into_inner).outbox = None;
+        match ended {
+            Ended::LinkChanged => {}
+            Ended::Host(phase) => {
+                set_phase(&shared, &ticks, phase);
+                tokio::select! {
+                    _ = sleep(RETRY) => {}
+                    changed = links.changed() => if changed.is_err() { return },
+                }
+            }
+        }
+    }
+}
+
+async fn watch_once(
+    link: &Arc<ScreenLink>,
+    session_id: &str,
+    shared: &Arc<Mutex<Shared>>,
+    ticks: &watch::Sender<u64>,
+    links: &mut watch::Receiver<Option<Arc<ScreenLink>>>,
+) -> Ended {
+    // A refusal stays on screen while a retry is in flight.
+    let shown = shared
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .phase
+        .clone();
+    if !matches!(
+        shown,
+        Some(ConversationPhase::Unavailable(_) | ConversationPhase::Unsupported)
+    ) {
+        set_phase(shared, ticks, ConversationPhase::Connecting);
+    }
+    let conn = link.connection();
+    let stream = tokio::select! {
+        opened = timeout(OPEN_TIMEOUT, conn.open_stream()) => match opened {
+            Ok(Ok(stream)) => stream,
+            Ok(Err(e)) => return Ended::Host(ConversationPhase::Unavailable(e.to_string())),
+            Err(_) => return Ended::Host(ConversationPhase::Unavailable(
+                "the other Mac didn't answer in time".into(),
+            )),
+        },
+        _ = links.changed() => return Ended::LinkChanged,
+    };
+    let super::transport::PeerStream { mut send, recv } = stream;
+    let resume = shared
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .transcript
+        .resume();
+    let hello = [
+        Frame::WatchConversation {
+            session_id: session_id.to_string(),
+        },
+        Frame::ResumeFrom { cursor: resume },
+    ];
+    for frame in &hello {
+        if write_frame(&mut send, frame).await.is_err() {
+            return settle(links, false).await;
+        }
+    }
+
+    // Frames are read by a task of their own and forwarded, so waiting for
+    // "a frame or a click to send" never cancels a half-read frame.
+    let (frames_tx, mut frames) = mpsc::channel::<Frame>(16);
+    let _reader = AbortOnDrop(tokio::spawn(async move {
+        let mut recv = recv;
+        while let Ok(frame) = read_frame_within(&mut recv, MAX_PEER_FRAME).await {
+            if frames_tx.send(frame).await.is_err() {
+                return;
+            }
+        }
+    }));
+    let (out_tx, mut out) = mpsc::channel::<Frame>(8);
+
+    // The host's first answer: open, or refused. An Allele from before this
+    // stream existed just closes it.
+    let first = tokio::select! {
+        first = timeout(FIRST_ANSWER, frames.recv()) => first,
+        _ = links.changed() => return Ended::LinkChanged,
+    };
+    let opened = match first {
+        Ok(Some(frame)) => frame,
+        Ok(None) => return settle(links, false).await,
+        Err(_) => {
+            return Ended::Host(ConversationPhase::Unavailable(
+                "the other Mac didn't answer in time".into(),
+            ))
+        }
+    };
+    if let Some(ended) = apply(opened, shared, ticks) {
+        return ended;
+    }
+    shared.lock().unwrap_or_else(PoisonError::into_inner).outbox = Some(out_tx);
+
+    loop {
+        tokio::select! {
+            frame = frames.recv() => match frame {
+                Some(frame) => {
+                    if let Some(ended) = apply(frame, shared, ticks) {
+                        let _ = send.shutdown().await;
+                        return ended;
+                    }
+                }
+                None => return settle(links, true).await,
+            },
+            Some(frame) = out.recv() => {
+                if write_frame(&mut send, &frame).await.is_err() {
+                    return settle(links, true).await;
+                }
+            }
+            _ = links.changed() => return Ended::LinkChanged,
+        }
+    }
+}
+
+/// Fold one frame from the host into what the view sees. `Some` when the
+/// stream is over.
+fn apply(frame: Frame, shared: &Mutex<Shared>, ticks: &watch::Sender<u64>) -> Option<Ended> {
+    match frame {
+        Frame::ConversationOpen {
+            transcript,
+            agent,
+            started_at_ms,
+            fresh,
+        } => update(shared, ticks, |s| {
+            let feed = s.transcript.open(&transcript, started_at_ms, fresh);
+            s.feed.extend(feed);
+            s.agent = Some(agent);
+            s.phase = Some(ConversationPhase::Live);
+        }),
+        Frame::ConversationStatus { status } => update(shared, ticks, |s| s.status = Some(status)),
+        Frame::TranscriptLines { lines } => update(shared, ticks, |s| {
+            let feed = s.transcript.lines(lines);
+            s.feed.extend(feed);
+        }),
+        Frame::TranscriptReset {
+            transcript,
+            started_at_ms,
+        } => update(shared, ticks, |s| {
+            let feed = s.transcript.reset(&transcript, started_at_ms);
+            s.feed.extend(feed);
+        }),
+        Frame::PermissionAnswered { prompt_id, outcome } => {
+            update(shared, ticks, |s| s.answers.push((prompt_id, outcome)))
+        }
+        Frame::PromptSent { result } => update(shared, ticks, |s| s.prompts.push(result)),
+        Frame::ConversationRefused { message, .. } => {
+            return Some(Ended::Host(ConversationPhase::Unavailable(message)))
+        }
+        other => tracing::debug!("remote: unexpected frame on a conversation stream: {other:?}"),
+    }
+    None
+}
+
+/// The stream ended. If the link follows within [`SETTLE`], the connection
+/// died; otherwise the host ended it. `opened`: it had been going, so the
+/// host stopped it; otherwise the host never understood the request, which
+/// is an Allele from before conversation streams.
+async fn settle(links: &mut watch::Receiver<Option<Arc<ScreenLink>>>, opened: bool) -> Ended {
+    tokio::select! {
+        _ = links.changed() => Ended::LinkChanged,
+        _ = sleep(SETTLE) => Ended::Host(if opened {
+            ConversationPhase::Unavailable("the other Mac stopped showing this session".into())
+        } else {
+            ConversationPhase::Unsupported
+        }),
+    }
+}

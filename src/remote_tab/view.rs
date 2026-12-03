@@ -1,27 +1,39 @@
 //! The view inside a remote tab: a header naming the session and its host,
-//! then the host's grid at the host's size.
+//! then the session's conversation laid out for this window (DEV-1272), or
+//! on request the host's screen at the host's size (DEV-1167).
 //!
 //! ```text
-//!   ┌ ▭ fix the build · on Desk ·  Live · direct · 4 ms  [Fit to this window] [×] ┐
-//!   │ ┌───────── host grid, host columns × host rows ─────────┐            │
-//!   │ │                                                       │ letterbox  │
-//!   │ └───────────────────────────────────────────────────────┘            │
-//!   └──────────────────────────────────────────────────────────────────────┘
+//!   ┌ ▭ fix the build · on Desk · Live · direct · 4 ms        [Show its screen] [×] ┐
+//!   │  the conversation, wrapped to this window (`ConversationPane`)               │
+//!   └──────────────────────────────────────────────────────────────────────────────┘
+//!
+//!   ┌ ▭ fix the build · on Desk · Live · direct · 4 ms  [Show the conversation] [×] ┐
+//!   │ ┌───────── host grid, host columns × host rows ─────────┐                    │
+//!   │ │                                                       │ letterbox          │
+//!   │ └───────────────────────────────────────────────────────┘                    │
+//!   └──────────────────────────────────────────────────────────────────────────────┘
 //! ```
 //!
-//! A window smaller than the host grid scrolls it (both axes; the grid is
-//! never reflowed). The wheel pans the grid first and only scrolls into the
-//! host's history once the top edge is in view, so neither gesture hides the
-//! other.
+//! **Nothing here changes the host's terminal size.** "Fit to this window"
+//! is gone (DEV-1272): the conversation is laid out here, so a mismatch in
+//! size no longer needs fixing, and the fit blanked both Macs.
+//!
+//! The screen is opened only when asked for, and kept while the tab lives so
+//! switching back is instant. A window smaller than the host grid scrolls it
+//! (both axes; the grid is never reflowed). The wheel pans the grid first and
+//! only scrolls into the host's history once the top edge is in view, so
+//! neither gesture hides the other.
 
 use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 
+use super::conversation::{ConversationEvent, ConversationPane};
 use crate::icon::{icon, name as icons};
+use crate::remote::conversation_client::ConversationPhase;
 use crate::remote::transport::{PathInfo, PathKind};
-use crate::remote::{RemoteScreen, ScreenPhase};
+use crate::remote::{PeerId, RemoteScreen, RemoteService, ScreenPhase};
 use crate::terminal::grid_source::{GridSource, GridView as _};
 use crate::terminal::keymap::{self, AppAction, KeymapConfig};
 use crate::terminal::TerminalGridElement;
@@ -39,15 +51,25 @@ const PATH_POLL: std::time::Duration = std::time::Duration::from_millis(500);
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RemoteTabEvent {
     Close,
-    /// Resize the host's terminal to this window: `columns × lines`.
-    FitToWindow {
-        columns: u16,
-        lines: u16,
-    },
+}
+
+/// What the tab is showing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Showing {
+    /// The conversation, laid out here (the default).
+    Conversation,
+    /// The host's screen, at the host's size.
+    Screen,
 }
 
 pub struct RemoteSessionView {
-    screen: RemoteScreen,
+    service: RemoteService,
+    peer: PeerId,
+    session_id: String,
+    showing: Showing,
+    conversation: Entity<ConversationPane>,
+    /// The mirror, once asked for.
+    screen: Option<RemoteScreen>,
     host_name: SharedString,
     label: SharedString,
     pub focus_handle: FocusHandle,
@@ -57,16 +79,16 @@ pub struct RemoteSessionView {
     cell_height: f32,
     /// Sub-line wheel travel not yet turned into a scrollback line.
     wheel_px: f32,
-    /// Whether the host said this Mac holds `control`: may type and resize.
-    /// The host checks again on every keystroke.
-    can_fit: bool,
+    /// Whether the host said this Mac holds `control`: may type, send and
+    /// answer. The host checks again every time.
+    can_control: bool,
     keymap: KeymapConfig,
     /// "View only" and other input problems, shown under the header until
     /// the next accepted keystroke or the notice times out.
     notice: Option<(SharedString, std::time::Instant)>,
     /// The link's path as last read: `direct · 4 ms`, `via relay · 900 ms`.
     path: Option<PathInfo>,
-    _redraw: Task<()>,
+    _redraw: Option<Task<()>>,
     _path_poll: Task<()>,
 }
 
@@ -83,32 +105,38 @@ fn mono() -> Font {
 }
 
 impl RemoteSessionView {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
-        screen: RemoteScreen,
+        service: RemoteService,
+        peer: PeerId,
+        session_id: String,
         host_name: String,
         label: String,
         font_size: f32,
+        transcript_font_size: f32,
+        tool_visibility: std::collections::HashMap<String, bool>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let (w, h) = TerminalGridElement::measure_cell(window, &mono(), px(font_size));
-        let mut ticks = screen.ticks();
-        // Redraw on every frame the host sends and every phase change. The
-        // channel is tokio's, which any executor can await; its wakes come
-        // from the service's runtime threads. GPUI's test scheduler rejects
-        // wakes from foreign threads, so handler tests run without it.
-        let redraw = if cfg!(test) {
-            Task::ready(())
-        } else {
-            cx.spawn(async move |this, cx| {
-                while ticks.changed().await.is_ok() {
-                    if this.update(cx, |_, cx| cx.notify()).is_err() {
-                        break;
-                    }
-                }
-            })
-        };
-        // Same reason as above for skipping it under test: a forever timer.
+        let remote = service.open_conversation(peer, &session_id);
+        let conversation = cx.new(|cx| {
+            ConversationPane::new(
+                remote,
+                host_name.clone(),
+                transcript_font_size,
+                tool_visibility,
+                cx,
+            )
+        });
+        cx.subscribe(
+            &conversation,
+            |this: &mut Self, _pane, event: &ConversationEvent, cx| match event {
+                ConversationEvent::ShowScreen => this.show(Showing::Screen, cx),
+            },
+        )
+        .detach();
+        // Skipped under test: a forever timer.
         let path_poll = if cfg!(test) {
             Task::ready(())
         } else {
@@ -119,9 +147,14 @@ impl RemoteSessionView {
                 }
             })
         };
-        let path = screen.path();
+        let path = conversation.read(cx).path();
         Self {
-            screen,
+            service,
+            peer,
+            session_id,
+            showing: Showing::Conversation,
+            conversation,
+            screen: None,
             host_name: host_name.into(),
             label: label.into(),
             focus_handle: cx.focus_handle(),
@@ -130,18 +163,61 @@ impl RemoteSessionView {
             cell_width: f32::from(w),
             cell_height: f32::from(h),
             wheel_px: 0.0,
-            can_fit: false,
+            can_control: false,
             keymap: KeymapConfig::default(),
             notice: None,
             path,
-            _redraw: redraw,
+            _redraw: None,
             _path_poll: path_poll,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn showing(&self) -> Showing {
+        self.showing
+    }
+
+    /// Switch between the conversation and the screen. The screen is opened
+    /// (attached) the first time it is shown, and kept.
+    pub fn show(&mut self, showing: Showing, cx: &mut Context<Self>) {
+        if showing == Showing::Screen && self.screen.is_none() {
+            let screen = self.service.open_screen(self.peer, &self.session_id);
+            let mut ticks = screen.ticks();
+            // Redraw on every frame the host sends and every phase change.
+            // The channel is tokio's, which any executor can await; its wakes
+            // come from the service's runtime threads. GPUI's test scheduler
+            // rejects wakes from foreign threads, so tests run without it.
+            if !cfg!(test) {
+                self._redraw = Some(cx.spawn(async move |this, cx| {
+                    while ticks.changed().await.is_ok() {
+                        if this.update(cx, |_, cx| cx.notify()).is_err() {
+                            break;
+                        }
+                    }
+                }));
+            }
+            self.screen = Some(screen);
+        }
+        self.showing = showing;
+        self.refresh_path(cx);
+        cx.notify();
+    }
+
+    /// Where the keyboard goes when the tab is shown: the compose box, or
+    /// the screen (typing into it).
+    pub fn focus_target(&self, cx: &App) -> FocusHandle {
+        match self.showing {
+            Showing::Conversation => self.conversation.read(cx).compose_focus(cx),
+            Showing::Screen => self.focus_handle.clone(),
         }
     }
 
     /// Re-read the link's path; redraw only if what it says changed.
     fn refresh_path(&mut self, cx: &mut Context<Self>) {
-        let now = self.screen.path();
+        let now = match (&self.showing, &self.screen) {
+            (Showing::Screen, Some(screen)) => screen.path(),
+            _ => self.conversation.read(cx).path(),
+        };
         if path_text(now) != path_text(self.path) {
             cx.notify();
         }
@@ -150,27 +226,27 @@ impl RemoteSessionView {
 
     /// Keep the header in step with the host's feed (a rename, a re-pair
     /// under a new name) and with this peer's permissions.
-    pub fn set_titles(&mut self, host_name: &str, label: &str, can_fit: bool) {
+    pub fn set_titles(
+        &mut self,
+        host_name: &str,
+        label: &str,
+        can_control: bool,
+        cx: &mut Context<Self>,
+    ) {
         if self.host_name.as_ref() != host_name {
             self.host_name = host_name.to_string().into();
         }
         if self.label.as_ref() != label {
             self.label = label.to_string().into();
         }
-        self.can_fit = can_fit;
+        self.can_control = can_control;
+        self.conversation
+            .update(cx, |pane, _| pane.set_titles(host_name, can_control));
     }
 
     #[cfg(test)]
     pub fn host_name(&self) -> &str {
         &self.host_name
-    }
-
-    /// How many host columns and lines fit in the grid's viewport now.
-    fn window_size(&self) -> Option<(u16, u16)> {
-        let bounds = self.scroll.bounds();
-        let columns = (f32::from(bounds.size.width) / self.cell_width).floor();
-        let lines = (f32::from(bounds.size.height) / self.cell_height).floor();
-        (columns >= 2.0 && lines >= 1.0).then_some((columns as u16, lines as u16))
     }
 
     fn show_notice(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
@@ -182,6 +258,19 @@ impl RemoteSessionView {
         })
         .detach();
         cx.notify();
+    }
+
+    /// Hand something to the screen, if one is open.
+    fn to_screen(
+        &self,
+        f: impl FnOnce(&RemoteScreen) -> crate::errors::Result<()>,
+    ) -> crate::errors::Result<()> {
+        match &self.screen {
+            Some(screen) => f(screen),
+            None => Err(crate::errors::AlleleError::Remote(
+                "the screen isn't open".into(),
+            )),
+        }
     }
 
     fn send(&mut self, sent: crate::errors::Result<()>, cx: &mut Context<Self>) {
@@ -196,22 +285,30 @@ impl RemoteSessionView {
     fn on_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         let key = event.keystroke.key.as_str();
         let mods = &event.keystroke.modifiers;
+        // Only the screen takes typing; the conversation has its compose box.
+        if self.showing != Showing::Screen || self.screen.is_none() {
+            if mods.platform && keymap::app_action(key, mods) == Some(AppAction::CloseSession) {
+                cx.emit(RemoteTabEvent::Close);
+                cx.stop_propagation();
+            }
+            return;
+        };
         if mods.platform {
             match keymap::app_action(key, mods) {
                 Some(AppAction::CloseSession) => cx.emit(RemoteTabEvent::Close),
                 Some(AppAction::Paste) if self.may_type(cx) => {
                     if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
-                        let sent = self.screen.send_paste(&text);
+                        let sent = self.to_screen(|s| s.send_paste(&text));
                         self.send(sent, cx);
                     }
                 }
                 // No selection in a mirror: Cmd+C is Ctrl+C, as locally.
                 Some(AppAction::Copy) if self.may_type(cx) => {
-                    let sent = self.screen.send_input(&[0x03]);
+                    let sent = self.to_screen(|s| s.send_input(&[0x03]));
                     self.send(sent, cx);
                 }
                 Some(AppAction::SendBytes(bytes)) if self.may_type(cx) => {
-                    let sent = self.screen.send_input(bytes);
+                    let sent = self.to_screen(|s| s.send_input(bytes));
                     self.send(sent, cx);
                 }
                 // Other shortcuts act on this Mac, never on the host.
@@ -226,7 +323,7 @@ impl RemoteSessionView {
         };
         cx.stop_propagation();
         if self.may_type(cx) {
-            let sent = self.screen.send_input(&bytes);
+            let sent = self.to_screen(|s| s.send_input(&bytes));
             self.send(sent, cx);
         }
     }
@@ -234,14 +331,14 @@ impl RemoteSessionView {
     /// False, with the view-only notice, when the host's hello said this Mac
     /// has no `control`. The host would refuse anyway; this says so at once.
     fn may_type(&mut self, cx: &mut Context<Self>) -> bool {
-        if !self.can_fit {
+        if !self.can_control {
             let text = format!(
                 "View only — {} hasn't given this Mac control of its sessions",
                 self.host_name
             );
             self.show_notice(text, cx);
         }
-        self.can_fit
+        self.can_control
     }
 
     /// Wheel up pans until the grid's top edge is in view, then scrolls the
@@ -268,63 +365,91 @@ impl RemoteSessionView {
         if delta == 0 {
             return;
         }
+        let Some(screen) = self.screen.as_ref() else {
+            return;
+        };
         let at_top = f32::from(self.scroll.offset().y) >= 0.0;
-        let in_history = self
-            .screen
+        let in_history = screen
             .grid()
             .map(|g| g.lock().display_offset() > 0)
             .unwrap_or(false);
         let into_history = (delta > 0 && at_top) || (delta < 0 && in_history);
         if into_history {
-            self.screen.scroll_display(delta);
+            screen.scroll_display(delta);
             cx.stop_propagation();
             cx.notify();
         }
     }
 
-    fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let phase = self.screen.phase();
-        let (phase_text, phase_color) = match &phase {
-            ScreenPhase::Attaching => ("Connecting…", theme().text_faint),
-            ScreenPhase::Live if !self.can_fit => ("Live · view only", theme().success),
-            ScreenPhase::Live => ("Live", theme().success),
-            ScreenPhase::Unreachable => ("Unreachable", theme().warning),
-            ScreenPhase::Unavailable(_) => ("Unavailable", theme().warning),
+    /// The header's phase word and colour, for whichever view is shown.
+    fn phase_text(&self, cx: &App) -> (&'static str, Hsla) {
+        let live = |view_only: bool| {
+            if view_only {
+                ("Live · view only", theme().success)
+            } else {
+                ("Live", theme().success)
+            }
         };
-        let can_fit = self.can_fit && phase == ScreenPhase::Live;
-        let fit = div()
-            .id("remote-fit")
+        match (&self.showing, &self.screen) {
+            (Showing::Screen, Some(screen)) => match screen.phase() {
+                ScreenPhase::Attaching => ("Connecting…", theme().text_faint),
+                ScreenPhase::Live => live(!self.can_control),
+                ScreenPhase::Unreachable => ("Unreachable", theme().warning),
+                ScreenPhase::Unavailable(_) => ("Unavailable", theme().warning),
+            },
+            _ => match self.conversation.read(cx).phase() {
+                ConversationPhase::Connecting => ("Connecting…", theme().text_faint),
+                ConversationPhase::Live => live(!self.can_control),
+                ConversationPhase::Unreachable => ("Unreachable", theme().warning),
+                ConversationPhase::Unavailable(_) | ConversationPhase::Unsupported => {
+                    ("Unavailable", theme().warning)
+                }
+            },
+        }
+    }
+
+    fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let (phase_text, phase_color) = self.phase_text(cx);
+        let (switch_label, switch_to, switch_tip): (&str, Showing, SharedString) =
+            match self.showing {
+                Showing::Conversation => (
+                    "Show its screen",
+                    Showing::Screen,
+                    format!(
+                        "Show the terminal on {} as it is there, at its size",
+                        self.host_name
+                    )
+                    .into(),
+                ),
+                Showing::Screen => (
+                    "Show the conversation",
+                    Showing::Conversation,
+                    "Show the conversation, laid out for this window".into(),
+                ),
+            };
+        let switch = div()
+            .id("remote-switch")
             .px(px(8.0))
             .py(px(3.0))
             .rounded(px(4.0))
             .text_size(px(11.0))
             .border_1()
             .border_color(theme().border_default)
-            .when(can_fit, |d| {
-                d.text_color(theme().text_secondary)
-                    .cursor_pointer()
-                    .hover(|s| s.bg(theme().bg_hover))
-                    .on_click(cx.listener(|this, _, _window, cx| {
-                        if let Some((columns, lines)) = this.window_size() {
-                            cx.emit(RemoteTabEvent::FitToWindow { columns, lines });
-                        }
-                    }))
+            .text_color(theme().text_secondary)
+            .cursor_pointer()
+            .hover(|s| s.bg(theme().bg_hover))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.show(switch_to, cx);
+                let target = this.focus_target(cx);
+                target.focus(window, cx);
+            }))
+            .tooltip(move |_window, cx| {
+                cx.new(|_| crate::SimpleTooltip {
+                    text: switch_tip.clone(),
+                })
+                .into()
             })
-            .when(!can_fit, |d| d.text_color(theme().text_ghost))
-            .tooltip({
-                let text: SharedString = if self.can_fit {
-                    "Resize the session on the other Mac to this window. Using it there puts it back."
-                        .into()
-                } else {
-                    "View only: resizing and typing need control of the other Mac's sessions"
-                        .into()
-                };
-                move |_window, cx| {
-                    cx.new(|_| crate::SimpleTooltip { text: text.clone() })
-                        .into()
-                }
-            })
-            .child("Fit to this window");
+            .child(switch_label);
         let close = div()
             .id("remote-close")
             .p(px(4.0))
@@ -376,7 +501,7 @@ impl RemoteSessionView {
             )
             .children(self.render_path())
             .child(div().flex_1())
-            .child(fit)
+            .child(switch)
             .child(close)
     }
 
@@ -413,9 +538,10 @@ impl RemoteSessionView {
 
     /// Over the last frame: why it is not live. Nothing while live.
     fn render_overlay(&self) -> Option<AnyElement> {
-        let (title, detail): (SharedString, SharedString) = match self.screen.phase() {
+        let screen = self.screen.as_ref()?;
+        let (title, detail): (SharedString, SharedString) = match screen.phase() {
             ScreenPhase::Live => return None,
-            ScreenPhase::Attaching if self.screen.grid().is_none() => (
+            ScreenPhase::Attaching if screen.grid().is_none() => (
                 format!("Connecting to {}…", self.host_name).into(),
                 "".into(),
             ),
@@ -474,8 +600,31 @@ impl Focusable for RemoteSessionView {
 
 impl Render for RemoteSessionView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let live = self.screen.phase() == ScreenPhase::Live;
-        if let Some(refusal) = self.screen.take_refusal() {
+        let root = div()
+            .id("remote-session")
+            .track_focus(&self.focus_handle)
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(theme().bg_base)
+            .on_key_down(
+                cx.listener(|this, event: &KeyDownEvent, _window, cx| this.on_key(event, cx)),
+            )
+            .child(self.render_header(cx));
+        if self.showing == Showing::Conversation {
+            return root.child(
+                div()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .child(self.conversation.clone()),
+            );
+        }
+
+        let live = self
+            .screen
+            .as_ref()
+            .is_some_and(|s| s.phase() == ScreenPhase::Live);
+        if let Some(refusal) = self.screen.as_ref().and_then(|s| s.take_refusal()) {
             self.show_notice(
                 format!("{} refused the input: {refusal}", self.host_name),
                 cx,
@@ -494,7 +643,7 @@ impl Render for RemoteSessionView {
                     .text_color(theme().text_secondary)
                     .child(text.clone())
             });
-        let grid = self.screen.grid().map(|grid| {
+        let grid = self.screen.as_ref().and_then(|s| s.grid()).map(|grid| {
             let source: Arc<dyn GridSource> = grid;
             div().flex_shrink_0().bg(theme().bg_base).child(
                 TerminalGridElement::new(
@@ -527,27 +676,15 @@ impl Render for RemoteSessionView {
                     }))
                     .children(grid),
             );
-        div()
-            .id("remote-session")
-            .track_focus(&self.focus_handle)
-            .size_full()
-            .flex()
-            .flex_col()
-            .bg(theme().bg_base)
-            .on_key_down(
-                cx.listener(|this, event: &KeyDownEvent, _window, cx| this.on_key(event, cx)),
-            )
-            .child(self.render_header(cx))
-            .children(notice)
-            .child(
-                div()
-                    .flex_1()
-                    .min_h(px(0.0))
-                    .relative()
-                    .flex()
-                    .flex_col()
-                    .child(body)
-                    .children(self.render_overlay()),
-            )
+        root.children(notice).child(
+            div()
+                .flex_1()
+                .min_h(px(0.0))
+                .relative()
+                .flex()
+                .flex_col()
+                .child(body)
+                .children(self.render_overlay()),
+        )
     }
 }

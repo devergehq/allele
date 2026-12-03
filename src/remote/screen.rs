@@ -56,7 +56,7 @@ use super::transport::{PeerConnection, PeerId, PeerStream};
 use super::viewers::Viewers;
 use super::wire::{self, read_frame, read_frame_within, write_frame, Frame, MAX_PEER_FRAME};
 use crate::dispatch::protocol::ErrorCode;
-use crate::dispatch::server::{ScreenLookup, ScreenResize};
+use crate::dispatch::server::ScreenLookup;
 use crate::errors::{AlleleError, Result};
 use crate::terminal::keymap::paste_bytes;
 use crate::terminal::mirror::{
@@ -121,31 +121,17 @@ pub trait ScreenSource: Send + Sync {
     /// starting, suspended); `Err` when the host could not tell, which is
     /// worth retrying.
     async fn find(&self, session_id: &str) -> Result<Option<Arc<dyn MirrorTerm>>>;
-
-    /// Resize a session's terminal to a paired machine's window (DEV-1167).
-    /// `Ok(false)` when there is no such terminal. The host's next local
-    /// interaction restores its own size; that is the host UI's business.
-    async fn resize(&self, _session_id: &str, _columns: u16, _lines: u16) -> Result<bool> {
-        Ok(false)
-    }
 }
 
 /// The production [`ScreenSource`]: the same foreground drain `control.sock`
 /// uses, which looks the session up in `AppState`.
 pub struct ScreenQueue {
     tx: std_mpsc::Sender<ScreenLookup>,
-    resizes: Option<std_mpsc::Sender<ScreenResize>>,
 }
 
 impl ScreenQueue {
     pub fn new(tx: std_mpsc::Sender<ScreenLookup>) -> Self {
-        Self { tx, resizes: None }
-    }
-
-    /// Also serve "Fit to this window" (DEV-1167) through the same drain.
-    pub fn with_resizes(mut self, resizes: std_mpsc::Sender<ScreenResize>) -> Self {
-        self.resizes = Some(resizes);
-        self
+        Self { tx }
     }
 }
 
@@ -159,27 +145,6 @@ impl ScreenSource for ScreenQueue {
             let (reply, answer) = std_mpsc::channel();
             tx.send(ScreenLookup { session_id, reply })
                 .map_err(|_| busy())?;
-            answer.recv_timeout(LOOKUP_TIMEOUT).map_err(|_| busy())
-        })
-        .await
-        .map_err(|_| busy())?
-    }
-
-    async fn resize(&self, session_id: &str, columns: u16, lines: u16) -> Result<bool> {
-        let Some(tx) = self.resizes.clone() else {
-            return Ok(false);
-        };
-        let session_id = session_id.to_string();
-        let busy = || AlleleError::Remote("the other Mac is busy; try again".into());
-        tokio::task::spawn_blocking(move || {
-            let (reply, answer) = std_mpsc::channel();
-            tx.send(ScreenResize {
-                session_id,
-                columns,
-                lines,
-                reply,
-            })
-            .map_err(|_| busy())?;
             answer.recv_timeout(LOOKUP_TIMEOUT).map_err(|_| busy())
         })
         .await
@@ -262,50 +227,19 @@ impl Attachments {
             Frame::Detach { session_id } => {
                 self.live.remove(&session_id);
             }
-            Frame::Resize {
-                session_id,
-                columns,
-                lines,
-            } => self.resize(session_id, columns, lines),
+            // "Fit to this window" is gone (DEV-1272): a remote view never
+            // changes the size of a session's terminal here. An older Mac
+            // may still send it; it is ignored.
+            Frame::Resize { session_id, .. } => {
+                tracing::info!(
+                    "remote: {} resize {} ignored: no longer supported",
+                    self.conn.remote_id().short(),
+                    session_id
+                );
+            }
             _ => {}
         }
         Handled::Continue
-    }
-
-    /// "Fit to this window" (DEV-1167): needs `control`, read now, and the
-    /// session must be attached on this stream, so a peer can only resize
-    /// what it is looking at. Run off the read loop; there is no reply.
-    fn resize(&mut self, session_id: String, columns: u16, lines: u16) {
-        let peer = self.conn.remote_id();
-        let permitted = self
-            .registry
-            .permissions(peer)
-            .is_some_and(|p| allows(p, Need::Control));
-        let attached = self
-            .live
-            .get(&session_id)
-            .is_some_and(|task| !task.0.is_finished());
-        tracing::info!(
-            "remote: {} resize {} to {}x{} {}",
-            peer.short(),
-            session_id,
-            columns,
-            lines,
-            match (permitted, attached) {
-                (true, true) => "allowed",
-                (false, _) => "refused: needs control",
-                (true, false) => "refused: not attached",
-            }
-        );
-        if !(permitted && attached) {
-            return;
-        }
-        let source = Arc::clone(&self.source);
-        tokio::spawn(async move {
-            if let Err(e) = source.resize(&session_id, columns, lines).await {
-                tracing::debug!("remote: resize of {session_id} failed: {e}");
-            }
-        });
     }
 
     async fn attach(&mut self, attach_id: u64, session_id: String) -> Handled {
