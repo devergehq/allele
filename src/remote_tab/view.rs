@@ -612,10 +612,15 @@ impl Render for RemoteSessionView {
             )
             .child(self.render_header(cx));
         if self.showing == Showing::Conversation {
+            // A flex column, so the pane stretches to a width it knows; as a
+            // block child its compose box shrank to its own text in a narrow
+            // window.
             return root.child(
                 div()
                     .flex_1()
                     .min_h(px(0.0))
+                    .flex()
+                    .flex_col()
                     .child(self.conversation.clone()),
             );
         }

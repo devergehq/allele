@@ -559,7 +559,8 @@ impl Render for ConversationPane {
 
         div()
             .id("remote-conversation")
-            .size_full()
+            .flex_1()
+            .min_h(px(0.0))
             .flex()
             .flex_col()
             .bg(theme().bg_base)
