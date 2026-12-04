@@ -13,6 +13,8 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+## [0.10.0] - 2026-12-04
+
 ### Added
 - **A session waiting on you can be answered from the sidebar (DEV-1359).** A row under a session blocked on a permission shows what it wants, with Allow once and Deny; one that only its terminal can answer gets a button that opens it. Clicking a session's attention marker opens a pop-over with your last prompt, what changed and what it wants now.
 - **A session on another Mac shows its conversation, laid out for this window (DEV-1272).** Opening it from the Machines sidebar shows the conversation wrapped to your window, with its last prompt, what changed and what it wants now; you can answer a permission prompt and, with control, send it a prompt. "Show its screen" still shows the terminal as it is there. "Fit to this window" is gone: nothing here changes the size of the other Mac's terminal.
@@ -690,7 +692,8 @@ merge batch. Core proof-of-concept complete and runnable.
   browser with merge/delete actions.
 - Per-session drawer terminal panel and auto-naming of sessions from the first prompt.
 
-[Unreleased]: https://github.com/devergehq/allele/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/devergehq/allele/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/devergehq/allele/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/devergehq/allele/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/devergehq/allele/compare/v0.7.2...v0.8.0
 [0.7.2]: https://github.com/devergehq/allele/compare/v0.7.1...v0.7.2
