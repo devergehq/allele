@@ -111,8 +111,6 @@ type Typed = Arc<Mutex<Vec<Vec<u8>>>>;
 struct Screens {
     terms: Mutex<HashMap<String, HostTerm>>,
     typed: Typed,
-    /// Every "Fit to this window" that reached the host (DEV-1167).
-    resized: Mutex<Vec<(String, u16, u16)>>,
 }
 
 #[async_trait]
@@ -137,19 +135,6 @@ impl ScreenSource for Screens {
             Arc::new(SharedTerm::new(term, Some(HISTORY)).with_input(Box::new(sink)))
                 as Arc<dyn MirrorTerm>
         }))
-    }
-
-    async fn resize(&self, session_id: &str, columns: u16, lines: u16) -> Result<bool> {
-        let Some(term) = self.terms.lock().unwrap().get(session_id).cloned() else {
-            return Ok(false);
-        };
-        term.lock()
-            .resize(TermSize::new(columns as usize, lines as usize));
-        self.resized
-            .lock()
-            .unwrap()
-            .push((session_id.to_string(), columns, lines));
-        Ok(true)
     }
 }
 
@@ -193,6 +178,7 @@ impl Host {
             host_name: HostName::new(Some("Studio".into()), || None),
             screens: screens.clone(),
             status_feed: crate::status_feed::StatusFeed::new(),
+            conversations: Arc::new(crate::remote::conversation::NoConversations),
             viewers: viewers.clone(),
         };
         let gate = Gate::new(
@@ -906,79 +892,49 @@ async fn the_host_lists_an_attached_machine_until_it_detaches() {
     assert_ne!(host.viewers.version(), version);
 }
 
-// ── Fit to this window (DEV-1167) ───────────────────────────────────────
+// ── no resize from another Mac (DEV-1272) ──────────────────────────────
 
-fn resize(session_id: &str, columns: u16, lines: u16) -> Frame {
-    Frame::Resize {
-        session_id: session_id.into(),
-        columns,
-        lines,
-    }
-}
-
-/// A `resize` has no reply; give the host time to have acted on one.
-async fn settle() {
-    sleep(Duration::from_millis(200)).await;
-}
-
+/// "Fit to this window" is gone. An older Allele may still send `resize`;
+/// it is read and ignored, and the host's terminal keeps its size.
 #[tokio::test]
-async fn fit_to_window_resizes_an_attached_session_and_the_mirror_follows() {
+async fn a_resize_from_another_mac_is_ignored_and_the_host_keeps_its_size() {
     let net = MemNet::new();
     let host = Host::start(&net);
     let (_laptop, conn, mut control) = host.peer(&net, CONTROL).await;
     let client = ScreenClient::new(Arc::clone(&conn));
     let attachment = client.attach(&mut control.send, "s-1").await.unwrap();
 
-    write_frame(&mut control.send, &resize("s-1", 100, 30))
-        .await
-        .unwrap();
-    let grid = attachment.grid();
-    eventually("the mirror at the new size", || {
-        use crate::terminal::grid_source::GridView as _;
-        let g = grid.lock();
-        g.columns() == 100 && g.screen_lines() == 30
-    })
-    .await;
-    assert_eq!(
-        *host.screens.resized.lock().unwrap(),
-        vec![("s-1".to_string(), 100, 30)]
-    );
-}
+    let resize = Frame::Resize {
+        session_id: "s-1".into(),
+        columns: 100,
+        lines: 30,
+    };
+    write_frame(&mut control.send, &resize).await.unwrap();
+    sleep(Duration::from_millis(200)).await;
 
-#[tokio::test]
-async fn fit_to_window_needs_control() {
-    let net = MemNet::new();
-    let host = Host::start(&net);
-    let (_laptop, conn, mut control) = host.peer(&net, VIEW).await;
-    let client = ScreenClient::new(Arc::clone(&conn));
-    let _attachment = client.attach(&mut control.send, "s-1").await.unwrap();
-
-    write_frame(&mut control.send, &resize("s-1", 100, 30))
-        .await
-        .unwrap();
-    settle().await;
-    assert!(host.screens.resized.lock().unwrap().is_empty());
     assert_eq!(
         host.term.lock().columns(),
         COLUMNS,
-        "the host keeps its size"
+        "the host keeps its width"
     );
-}
-
-#[tokio::test]
-async fn fit_to_window_ignores_a_session_not_attached_on_this_stream() {
-    let net = MemNet::new();
-    let host = Host::start(&net);
-    let (_laptop, _conn, mut control) = host.peer(&net, CONTROL).await;
-
-    write_frame(&mut control.send, &resize("s-1", 100, 30))
-        .await
-        .unwrap();
-    settle().await;
-    assert!(
-        host.screens.resized.lock().unwrap().is_empty(),
-        "a peer may only resize what it is looking at"
-    );
+    assert_eq!(host.term.lock().screen_lines(), LINES, "and its height");
+    {
+        use crate::terminal::grid_source::GridView as _;
+        let grid = attachment.grid();
+        let g = grid.lock();
+        assert_eq!((g.columns(), g.screen_lines()), (COLUMNS, LINES));
+    }
+    // The stream carries on: requests are still answered.
+    let list = Frame::Request {
+        id: 7,
+        op: Request::SessionsList,
+    };
+    write_frame(&mut control.send, &list).await.unwrap();
+    loop {
+        if let Frame::Response { id: 7, .. } = read(&mut control).await {
+            break;
+        }
+    }
 }
 
 // ── echo latency (DEV-1242) ──────────────────────────────────────────────

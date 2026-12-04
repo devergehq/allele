@@ -15,6 +15,7 @@
 //!   - Render walks the document blocks and produces styled GPUI elements
 
 use crate::theme::{theme, with_alpha};
+use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use similar::{ChangeTag, TextDiff};
 
@@ -107,6 +108,11 @@ pub struct RichView {
     search_open: bool,
     search_matches: Vec<usize>,
     search_pos: usize,
+    /// Draw the compose bar under the feed. Off where the parent draws its
+    /// own below other parts (the remote conversation view, DEV-1272).
+    compose_visible: bool,
+    /// What an empty conversation says, when it is not waiting on a reply.
+    empty_message: SharedString,
 }
 
 /// A navigable category selected from the navigation strip (DEV-75).
@@ -188,7 +194,21 @@ impl RichView {
             search_open: false,
             search_matches: Vec::new(),
             search_pos: 0,
+            compose_visible: true,
+            empty_message: "Send a message to start.".into(),
         }
+    }
+
+    /// Leave the compose bar out: the parent draws one of its own.
+    pub fn without_compose(mut self) -> Self {
+        self.compose_visible = false;
+        self
+    }
+
+    /// What an empty conversation says instead of "Send a message to start."
+    pub fn with_empty_message(mut self, message: impl Into<SharedString>) -> Self {
+        self.empty_message = message.into();
+        self
     }
 
     /// Scroll the virtual list to the block with the given stable seq (BlockId).
@@ -531,10 +551,10 @@ impl Render for RichView {
 
         // Empty state — show placeholder instead of the virtual list.
         if self.document.block_count() == 0 {
-            let message = if busy {
-                "Waiting for response..."
+            let message: SharedString = if busy {
+                "Waiting for response...".into()
             } else {
-                "Send a message to start."
+                self.empty_message.clone()
             };
             return div()
                 .track_focus(&self.focus_handle)
@@ -551,7 +571,7 @@ impl Render for RichView {
                             .child(message),
                     ),
                 )
-                .child(self.compose_bar.clone());
+                .when(self.compose_visible, |d| d.child(self.compose_bar.clone()));
         }
 
         // DEV-76: baseline the "since last viewed" tracker on the first render
@@ -599,7 +619,7 @@ impl Render for RichView {
                     .child(feed_list)
                     .child(scrollbar),
             )
-            .child(self.compose_bar.clone())
+            .when(self.compose_visible, |d| d.child(self.compose_bar.clone()))
     }
 }
 

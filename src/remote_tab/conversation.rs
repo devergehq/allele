@@ -1,0 +1,707 @@
+//! The conversation inside a remote tab (DEV-1272, R2-8 / R2-9): a session
+//! on another Mac, laid out for this window.
+//!
+//! ```text
+//!   The conversation, laid out for this window. The terminal stays on Studio.
+//!   ↳ You asked  …                                         2h 14m ago
+//!   ┌ the conversation (RichView), scrolls ──────────────────────────┐
+//!   └────────────────────────────────────────────────────────────────┘
+//!   WHAT CHANGED SINCE YOU LOOKED                  +181 −6 · not committed
+//!   🔒 Wants to run a command   cargo test …   [Allow once] [Deny] Answer on its screen
+//!   [ compose box — locked, saying why, while it can't send ]
+//! ```
+//!
+//! The conversation is drawn by the same [`RichView`] a local session uses,
+//! fed by the same per-line code ([`LineFeeds`]) from the raw lines the host
+//! sends, so it wraps to this window and re-wraps as it resizes. Nothing here
+//! changes the size of the session's terminal on the host.
+//!
+//! The parts around it are DEV-1353's, drawn from the host's own
+//! [`CatchUpFacts`](crate::catch_up::facts::CatchUpFacts).
+
+use std::time::{Duration, Instant, SystemTime};
+
+use gpui::prelude::FluentBuilder as _;
+use gpui::*;
+
+use crate::catch_up::facts::WantsNow;
+use crate::catch_up::{gather, parts};
+use crate::dispatch::protocol::{ErrorCode, Response};
+use crate::remote::conversation::Feed;
+use crate::remote::conversation_client::{ConversationPhase, RemoteConversation};
+use crate::rich::column::framed;
+use crate::rich::compose_bar::{ComposeBar, ComposeBarEvent};
+use crate::rich::RichView;
+use crate::settings::AgentKind;
+use crate::theme::{theme, with_alpha};
+use crate::transcript::{LineFeeds, TranscriptEvent};
+
+/// How long a notice (a refused click, a prompt that did not go) stays up.
+const NOTICE_FOR: Duration = Duration::from_secs(8);
+
+/// Why the compose box cannot send right now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lock {
+    /// This Mac has `view` but not `control`.
+    ViewOnly,
+    /// No live stream to the host.
+    NotConnected,
+    /// A prompt from here is on its way.
+    Sending,
+    /// Waiting on a permission or something only its terminal can answer:
+    /// a prompt typed now would land on that.
+    Blocked,
+    /// Its turn is still running (Patrick, 3 Dec 2026: refuse rather than
+    /// queue).
+    Working,
+}
+
+impl Lock {
+    pub fn text(self, host: &str) -> String {
+        match self {
+            Lock::ViewOnly => {
+                format!("View only. {host} hasn't given this Mac control of its sessions.")
+            }
+            Lock::NotConnected => format!("Not connected to {host}. You can send once it's back."),
+            Lock::Sending => "Sending…".into(),
+            Lock::Blocked => {
+                "It's waiting on you above. Answer that before sending a prompt.".into()
+            }
+            Lock::Working => "It's working. You can send when it finishes.".into(),
+        }
+    }
+}
+
+/// Whether, and why not, the compose box may send. `wants` is what the
+/// session last said it wants (`None` before the host has said).
+pub fn compose_lock(
+    can_control: bool,
+    live: bool,
+    sending: bool,
+    wants: Option<&WantsNow>,
+) -> Option<Lock> {
+    if !can_control {
+        return Some(Lock::ViewOnly);
+    }
+    if !live {
+        return Some(Lock::NotConnected);
+    }
+    if sending {
+        return Some(Lock::Sending);
+    }
+    match wants? {
+        WantsNow::Permission { .. } | WantsNow::TerminalOnly { .. } => Some(Lock::Blocked),
+        WantsNow::Working { .. } => Some(Lock::Working),
+        WantsNow::Nothing { .. } | WantsNow::Interrupted { .. } => None,
+    }
+}
+
+/// What a prompt's answer from the host means for this Mac: `None` when it
+/// went, else what to say. `host` leads.
+pub fn prompt_complaint(host: &str, result: &Response) -> Option<String> {
+    match result {
+        Response::Prompted { .. } => None,
+        Response::Error {
+            code: ErrorCode::PermissionDenied,
+            ..
+        } => Some(format!(
+            "{host} hasn't given this Mac control, so the prompt wasn't sent."
+        )),
+        Response::Error {
+            code: ErrorCode::SessionAwaitingPerson,
+            ..
+        } => Some(format!(
+            "{host} is waiting on you for something else, so the prompt wasn't typed."
+        )),
+        Response::Error {
+            code: ErrorCode::SessionBusy,
+            ..
+        } => Some(format!(
+            "{host}'s session is busy, so the prompt wasn't typed. Try again when it finishes."
+        )),
+        Response::Error {
+            code: ErrorCode::PromptDeliveryUnconfirmed,
+            ..
+        } => Some(format!(
+            "The prompt was typed on {host}, but it hasn't started on it yet. It is most likely \
+             waiting in the input box there."
+        )),
+        Response::Error { message, .. } => {
+            Some(format!("{host} didn't take the prompt: {message}"))
+        }
+        _ => None,
+    }
+}
+
+/// What the pane asks the tab to do.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ConversationEvent {
+    /// "Answer on its screen" / "Open its terminal": show the mirror.
+    ShowScreen,
+}
+
+pub struct ConversationPane {
+    conversation: RemoteConversation,
+    host_name: SharedString,
+    font_size: f32,
+    tool_visibility: std::collections::HashMap<String, bool>,
+    rich: Entity<RichView>,
+    feeds: Option<LineFeeds>,
+    compose: Entity<ComposeBar>,
+    /// The host said, in its hello, that this Mac holds `control`.
+    can_control: bool,
+    /// The text of a prompt on its way, put back if it does not go.
+    sending: Option<String>,
+    notice: Option<(SharedString, Instant)>,
+    _redraw: Task<()>,
+    _clock: Task<()>,
+}
+
+impl EventEmitter<ConversationEvent> for ConversationPane {}
+
+impl ConversationPane {
+    pub fn new(
+        conversation: RemoteConversation,
+        host_name: String,
+        font_size: f32,
+        tool_visibility: std::collections::HashMap<String, bool>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let compose = cx.new(|cx| {
+            // Attachment storage is keyed by session; nothing is ever stored
+            // under this one, attachments being off.
+            let mut bar = ComposeBar::new(cx, font_size, String::new()).without_attachments();
+            bar.set_placeholder(format!(
+                "Message the session on {host_name}…   (⌘⏎ to send)"
+            ));
+            bar
+        });
+        cx.subscribe(
+            &compose,
+            |this: &mut Self, _bar, event: &ComposeBarEvent, cx| match event {
+                ComposeBarEvent::Submit { text, .. } => this.send_prompt(text.clone(), cx),
+            },
+        )
+        .detach();
+
+        let mut ticks = conversation.ticks();
+        // Everything the host sends, and every phase change, is taken in as
+        // it arrives, not when the pane is next drawn: a hidden tab keeps
+        // up too. Skipped under test, like the mirror's: its wakes come
+        // from the service's runtime threads.
+        let redraw = if cfg!(test) {
+            Task::ready(())
+        } else {
+            cx.spawn(async move |this, cx| {
+                while ticks.changed().await.is_ok() {
+                    if this.update(cx, |v, cx| v.take_in(cx)).is_err() {
+                        break;
+                    }
+                }
+            })
+        };
+        // "3m 40s so far" while it works.
+        let clock = if cfg!(test) {
+            Task::ready(())
+        } else {
+            cx.spawn(async move |this, cx| loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                let working = this.update(cx, |v, cx| {
+                    let working = v
+                        .conversation
+                        .status()
+                        .is_some_and(|s| matches!(s.facts.wants, WantsNow::Working { .. }));
+                    if working {
+                        cx.notify();
+                    }
+                });
+                if working.is_err() {
+                    break;
+                }
+            })
+        };
+        let rich = Self::new_rich(
+            &host_name,
+            font_size,
+            &tool_visibility,
+            AgentKind::Claude,
+            cx,
+        );
+        Self {
+            conversation,
+            host_name: host_name.into(),
+            font_size,
+            tool_visibility,
+            rich,
+            feeds: None,
+            compose,
+            can_control: false,
+            sending: None,
+            notice: None,
+            _redraw: redraw,
+            _clock: clock,
+        }
+    }
+
+    fn new_rich(
+        host_name: &str,
+        font_size: f32,
+        tool_visibility: &std::collections::HashMap<String, bool>,
+        agent: AgentKind,
+        cx: &mut Context<Self>,
+    ) -> Entity<RichView> {
+        let empty =
+            format!("Nothing in this conversation yet. It shows here as {host_name} writes it.");
+        let visibility = tool_visibility.clone();
+        cx.new(|cx| {
+            // The id scopes attachment storage, unused without a compose bar.
+            RichView::new(cx, String::new(), font_size, visibility, agent)
+                .without_compose()
+                .with_empty_message(empty)
+        })
+    }
+
+    pub fn set_titles(&mut self, host_name: &str, can_control: bool) {
+        if self.host_name.as_ref() != host_name {
+            self.host_name = host_name.to_string().into();
+        }
+        self.can_control = can_control;
+    }
+
+    pub fn phase(&self) -> ConversationPhase {
+        self.conversation.phase()
+    }
+
+    pub fn path(&self) -> Option<crate::remote::transport::PathInfo> {
+        self.conversation.path()
+    }
+
+    pub fn compose_focus(&self, cx: &App) -> FocusHandle {
+        self.compose.read(cx).focus_handle(cx)
+    }
+
+    fn show_notice(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.notice = Some((text.into(), Instant::now()));
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(NOTICE_FOR).await;
+            let _ = this.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Take in what the host sent: lines into the conversation, answers to
+    /// clicks and prompts as notices.
+    pub fn take_in(&mut self, cx: &mut Context<Self>) {
+        let feed = self.conversation.take_feed();
+        if !feed.is_empty() {
+            self.apply(feed, cx);
+        }
+        for (_, outcome) in self.conversation.take_answers() {
+            if let Some(complaint) = outcome.complaint() {
+                self.show_notice(format!("{} {complaint}.", self.host_name), cx);
+            }
+        }
+        for result in self.conversation.take_prompt_results() {
+            let text = self.sending.take();
+            if let Some(complaint) = prompt_complaint(&self.host_name, &result) {
+                // Not typed there (or not seen to start): give the words back.
+                let unconfirmed = matches!(
+                    result,
+                    Response::Error {
+                        code: ErrorCode::PromptDeliveryUnconfirmed,
+                        ..
+                    }
+                );
+                if let (Some(text), false) = (text, unconfirmed) {
+                    self.compose.update(cx, |bar, cx| bar.restore(&text, cx));
+                }
+                self.show_notice(complaint, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn apply(&mut self, feed: Vec<Feed>, cx: &mut Context<Self>) {
+        let agent = self.conversation.agent().unwrap_or(AgentKind::Claude);
+        let mut events: Vec<TranscriptEvent> = Vec::new();
+        for item in feed {
+            match item {
+                Feed::Clear => {
+                    // Flush what came before the clear into the old view; it
+                    // is about to be replaced anyway.
+                    events.clear();
+                    self.feeds = Some(LineFeeds::new(agent));
+                    self.rich = Self::new_rich(
+                        &self.host_name,
+                        self.font_size,
+                        &self.tool_visibility,
+                        agent,
+                        cx,
+                    );
+                }
+                Feed::Line { file, text } => {
+                    let feeds = self.feeds.get_or_insert_with(|| LineFeeds::new(agent));
+                    events.extend(feeds.apply(&file, &text));
+                }
+            }
+        }
+        if events.is_empty() {
+            return;
+        }
+        self.rich.update(cx, |rv, cx| {
+            for event in events {
+                match event {
+                    TranscriptEvent::Rich(event) => rv.apply_event(event, cx),
+                    TranscriptEvent::UserPrompt(text) => rv.push_user_prompt(text, cx),
+                }
+            }
+        });
+    }
+
+    fn lock(&self) -> Option<Lock> {
+        let status = self.conversation.status();
+        compose_lock(
+            self.can_control,
+            self.conversation.phase() == ConversationPhase::Live,
+            self.sending.is_some(),
+            status.as_ref().map(|s| &s.facts.wants),
+        )
+    }
+
+    fn send_prompt(&mut self, text: String, cx: &mut Context<Self>) {
+        // The box refuses to submit while locked; this is the last word.
+        if self.lock().is_some() {
+            self.compose.update(cx, |bar, cx| bar.restore(&text, cx));
+            return;
+        }
+        match self.conversation.send_prompt(&text) {
+            Ok(()) => self.sending = Some(text),
+            Err(e) => {
+                self.compose.update(cx, |bar, cx| bar.restore(&text, cx));
+                self.show_notice(format!("Not sent: {e}."), cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn answer(&mut self, allow: bool, cx: &mut Context<Self>) {
+        let Some(prompt_id) = self.conversation.status().and_then(|s| s.prompt_id) else {
+            return;
+        };
+        if !self.can_control {
+            let text = format!(
+                "View only. {} hasn't given this Mac control, so it can't answer.",
+                self.host_name
+            );
+            self.show_notice(text, cx);
+            return;
+        }
+        if let Err(e) = self.conversation.answer(prompt_id, allow) {
+            self.show_notice(format!("Not sent: {e}."), cx);
+        }
+    }
+
+    fn actions(&self, cx: &mut Context<Self>) -> parts::WantsActions {
+        let weak = cx.entity().downgrade();
+        let (w1, w2) = (weak.clone(), weak.clone());
+        parts::WantsActions {
+            allow_once: std::rc::Rc::new(move |_w, cx| {
+                let _ = w1.update(cx, |this, cx| this.answer(true, cx));
+            }),
+            deny: std::rc::Rc::new(move |_w, cx| {
+                let _ = w2.update(cx, |this, cx| this.answer(false, cx));
+            }),
+            open_terminal: std::rc::Rc::new(move |_w, cx| {
+                let _ = weak.update(cx, |_, cx| cx.emit(ConversationEvent::ShowScreen));
+            }),
+        }
+    }
+
+    /// Over the conversation, when the stream is not live: why, keeping
+    /// what arrived on screen.
+    fn render_banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let host = &self.host_name;
+        let (text, show_screen): (String, bool) = match self.conversation.phase() {
+            ConversationPhase::Live => return None,
+            ConversationPhase::Connecting => (format!("Connecting to {host}…"), false),
+            ConversationPhase::Unreachable => (
+                format!("{host} is unreachable. Showing what arrived; it carries on by itself when it's back."),
+                false,
+            ),
+            ConversationPhase::Unavailable(message) => {
+                (format!("{host} isn't showing this conversation: {message}"), true)
+            }
+            ConversationPhase::Unsupported => (
+                format!(
+                    "Allele on {host} is too old to show the conversation here. Update Allele on {host}; its screen still works."
+                ),
+                true,
+            ),
+        };
+        Some(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .px(px(12.0))
+                .py(px(5.0))
+                .bg(theme().tint_warning_soft)
+                .text_size(px(12.0))
+                .text_color(theme().text_secondary)
+                .child(div().flex_1().min_w(px(0.0)).child(text))
+                .when(show_screen, |d| {
+                    d.child(
+                        div()
+                            .id("conversation-banner-screen")
+                            .flex_shrink_0()
+                            .cursor_pointer()
+                            .text_color(theme().info)
+                            .hover(|s| s.underline())
+                            .child("Show its screen")
+                            .on_click(
+                                cx.listener(|_, _, _, cx| cx.emit(ConversationEvent::ShowScreen)),
+                            ),
+                    )
+                })
+                .into_any_element(),
+        )
+    }
+}
+
+impl Render for ConversationPane {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let now = gather::epoch_secs(SystemTime::now());
+        let status = self.conversation.status();
+        let lock = self.lock();
+        let lock_text = lock.map(|l| SharedString::from(l.text(&self.host_name)));
+        self.compose
+            .update(cx, |bar, cx| bar.set_lock(lock_text, cx));
+        let font_size = self.font_size;
+
+        let caption = div()
+            .text_size(px(11.5))
+            .text_color(theme().text_faint)
+            .child(format!(
+                "The conversation, laid out for this window. The terminal stays on {}.",
+                self.host_name
+            ));
+        let mut top = div().flex().flex_col().gap(px(6.0)).child(caption);
+        if let Some(prompt) = status.as_ref().and_then(|s| s.facts.prompt.as_ref()) {
+            top = top.child(parts::prompt_line(prompt, now));
+        }
+
+        let mut bottom = div().flex().flex_col().gap(px(8.0));
+        let mut has_bottom = false;
+        if let Some(status) = &status {
+            let working = matches!(status.facts.wants, WantsNow::Working { .. });
+            if let Some(summary) = status
+                .facts
+                .changes
+                .as_ref()
+                .and_then(|c| parts::change_summary(c, working))
+            {
+                bottom = bottom.child(summary);
+                has_bottom = true;
+            }
+            // Finished wants nothing, and says so by leaving the row out,
+            // as the pop-over does.
+            if !matches!(status.facts.wants, WantsNow::Nothing { .. }) {
+                let actions = self.actions(cx);
+                let live = self.conversation.phase() == ConversationPhase::Live;
+                // View only, or not connected: the row reads, but offers only
+                // the screen, which works either way.
+                let actions = if self.can_control && live {
+                    actions
+                } else {
+                    parts::WantsActions {
+                        allow_once: std::rc::Rc::new(|_, _| {}),
+                        deny: std::rc::Rc::new(|_, _| {}),
+                        open_terminal: actions.open_terminal,
+                    }
+                };
+                let answerable = self.can_control && live;
+                let row =
+                    if answerable || !matches!(status.facts.wants, WantsNow::Permission { .. }) {
+                        parts::wants_now_row_fit(
+                            &status.facts.wants,
+                            now,
+                            Some(&actions),
+                            parts::RowFit::OTHER_MAC,
+                        )
+                    } else {
+                        parts::wants_now_row_fit(
+                            &status.facts.wants,
+                            now,
+                            None,
+                            parts::RowFit::OTHER_MAC,
+                        )
+                    };
+                bottom = bottom.child(row);
+                has_bottom = true;
+            }
+        }
+
+        let notice = self
+            .notice
+            .as_ref()
+            .filter(|(_, at)| at.elapsed() < NOTICE_FOR)
+            .map(|(text, _)| {
+                div()
+                    .px(px(12.0))
+                    .py(px(4.0))
+                    .bg(with_alpha(theme().attention, 0.10))
+                    .text_size(px(12.0))
+                    .text_color(theme().text_secondary)
+                    .child(text.clone())
+            });
+
+        div()
+            .id("remote-conversation")
+            .flex_1()
+            .min_h(px(0.0))
+            .flex()
+            .flex_col()
+            .bg(theme().bg_base)
+            .children(self.render_banner(cx))
+            .children(notice)
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .px(px(12.0))
+                    .pt(px(10.0))
+                    .pb(px(4.0))
+                    .child(framed(font_size, top)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .overflow_hidden()
+                    .child(self.rich.clone()),
+            )
+            .when(has_bottom, |d| {
+                d.child(
+                    div()
+                        .flex_shrink_0()
+                        .px(px(12.0))
+                        .pt(px(6.0))
+                        .pb(px(8.0))
+                        .border_t_1()
+                        .border_color(theme().border_subtle)
+                        .child(framed(font_size, bottom)),
+                )
+            })
+            .child(self.compose.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // Named imports, not `super::*`: gpui's glob shadows `#[test]`.
+    use super::{compose_lock, prompt_complaint, Lock};
+    use crate::catch_up::facts::{TerminalAsk, WantsNow};
+    use crate::dispatch::protocol::{ErrorCode, Response};
+
+    fn permission() -> WantsNow {
+        WantsNow::Permission {
+            tool: "Bash".into(),
+            purpose: "run a command".into(),
+            target: Some("cargo test".into()),
+        }
+    }
+
+    #[test]
+    fn a_view_only_mac_cannot_send() {
+        let nothing = WantsNow::Nothing { finished_at: None };
+        assert_eq!(
+            compose_lock(false, true, false, Some(&nothing)),
+            Some(Lock::ViewOnly)
+        );
+        assert!(Lock::ViewOnly.text("Studio").contains("View only"));
+    }
+
+    #[test]
+    fn compose_is_refused_while_blocked_on_a_permission() {
+        assert_eq!(
+            compose_lock(true, true, false, Some(&permission())),
+            Some(Lock::Blocked)
+        );
+    }
+
+    #[test]
+    fn compose_is_refused_while_blocked_on_a_menu() {
+        let menu = WantsNow::TerminalOnly {
+            ask: TerminalAsk::Plan,
+        };
+        assert_eq!(
+            compose_lock(true, true, false, Some(&menu)),
+            Some(Lock::Blocked)
+        );
+    }
+
+    #[test]
+    fn compose_is_refused_while_it_works_with_patricks_wording() {
+        let working = WantsNow::Working {
+            activity: None,
+            since: 0,
+        };
+        assert_eq!(
+            compose_lock(true, true, false, Some(&working)),
+            Some(Lock::Working)
+        );
+        assert_eq!(
+            Lock::Working.text("Studio"),
+            "It's working. You can send when it finishes."
+        );
+    }
+
+    #[test]
+    fn a_finished_or_interrupted_session_takes_a_prompt() {
+        let finished = WantsNow::Nothing { finished_at: None };
+        let interrupted = WantsNow::Interrupted { quit_at: None };
+        assert_eq!(compose_lock(true, true, false, Some(&finished)), None);
+        assert_eq!(compose_lock(true, true, false, Some(&interrupted)), None);
+    }
+
+    #[test]
+    fn nothing_is_sent_while_disconnected_or_already_sending() {
+        let finished = WantsNow::Nothing { finished_at: None };
+        assert_eq!(
+            compose_lock(true, false, false, Some(&finished)),
+            Some(Lock::NotConnected)
+        );
+        assert_eq!(
+            compose_lock(true, true, true, Some(&finished)),
+            Some(Lock::Sending)
+        );
+    }
+
+    #[test]
+    fn before_the_host_says_what_it_wants_the_box_is_open() {
+        // The host refuses anything it cannot take, so a box that opens a
+        // moment early costs nothing.
+        assert_eq!(compose_lock(true, true, false, None), None);
+    }
+
+    #[test]
+    fn a_prompt_that_went_says_nothing() {
+        let ok = Response::Prompted {
+            session: crate::dispatch::protocol::InterruptedSession {
+                session_id: "s".into(),
+                name: "n".into(),
+                was_state: crate::dispatch::protocol::SessionState::ResponseReady,
+                now_state: crate::dispatch::protocol::SessionState::Running,
+            },
+        };
+        assert_eq!(prompt_complaint("Studio", &ok), None);
+        let refused = Response::Error {
+            code: ErrorCode::PermissionDenied,
+            message: "x".into(),
+        };
+        assert!(prompt_complaint("Studio", &refused)
+            .unwrap()
+            .contains("hasn't given this Mac control"));
+    }
+}

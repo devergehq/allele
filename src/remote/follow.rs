@@ -92,15 +92,15 @@ impl ScreenLink {
         Some(pending)
     }
 
-    /// Queue a frame for the control stream; false once it has ended or the
-    /// queue is full.
-    pub fn try_send(&self, frame: Frame) -> bool {
-        self.outbox.try_send(frame).is_ok()
-    }
-
     /// Direct or relayed, and the RTT, right now.
     pub fn path(&self) -> Option<PathInfo> {
         self.conn.path()
+    }
+
+    /// The connection this control stream rides, for a stream of its own
+    /// (a conversation, DEV-1272).
+    pub fn connection(&self) -> Arc<dyn PeerConnection> {
+        Arc::clone(&self.conn)
     }
 }
 

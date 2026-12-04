@@ -66,13 +66,97 @@ pub fn expected_session_jsonl(cwd: &Path, session_id: &str) -> Option<PathBuf> {
     )
 }
 
-/// State for one watched JSONL file (main or subagent).
-struct TailedFile {
+/// One complete line read from a transcript file, and the byte position just
+/// after it (its `\n`). That position is where the next read starts, so it
+/// is also what a paired Mac sends back to resume without a gap or a
+/// duplicate (DEV-1272).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RawLine {
+    pub end: u64,
+    /// The line without its `\n` (or `\r\n`).
+    pub text: String,
+}
+
+/// What one read of a transcript file found.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct RawRead {
+    /// The file is shorter than where the last read stopped: it was
+    /// rewritten. Reading restarted from byte 0, and `lines` are from there.
+    pub restarted: bool,
+    pub lines: Vec<RawLine>,
+}
+
+/// Reads one append-only transcript file a complete line at a time.
+///
+/// Only complete lines are returned. A line still being written stays on
+/// disk until its `\n` arrives and is read whole next time, so the position
+/// never stops part-way through a line.
+#[derive(Debug)]
+pub struct RawTail {
     path: PathBuf,
-    /// Byte offset of the next unread byte.
+    /// Byte position of the next unread line.
     offset: u64,
-    /// Buffer for a partial last line (incomplete write).
-    leftover: String,
+}
+
+impl RawTail {
+    pub fn new(path: PathBuf) -> Self {
+        Self::from(path, 0)
+    }
+
+    /// Start reading at `offset`, the end of a line already read.
+    pub fn from(path: PathBuf, offset: u64) -> Self {
+        Self { path, offset }
+    }
+
+    /// Read the complete lines appended since the last read, up to about
+    /// `budget` bytes of them (at least one line, however long, so a huge
+    /// line is never stuck). A missing file reads as nothing yet.
+    pub fn read(&mut self, budget: u64) -> RawRead {
+        let mut out = RawRead::default();
+        let Ok(mut file) = File::open(&self.path) else {
+            return out;
+        };
+        let Ok(size) = file.metadata().map(|m| m.len()) else {
+            return out;
+        };
+        if size < self.offset {
+            self.offset = 0;
+            out.restarted = true;
+        }
+        if size == self.offset || file.seek(SeekFrom::Start(self.offset)).is_err() {
+            return out;
+        }
+        let mut reader = BufReader::new(file);
+        let mut taken = 0u64;
+        let mut buf = Vec::new();
+        while taken < budget {
+            buf.clear();
+            let Ok(read) = reader.read_until(b'\n', &mut buf) else {
+                break;
+            };
+            if read == 0 || buf.last() != Some(&b'\n') {
+                // End of file, or a line still being written: leave it.
+                break;
+            }
+            self.offset += read as u64;
+            taken += read as u64;
+            let body = &buf[..buf.len() - 1];
+            let body = body.strip_suffix(b"\r").unwrap_or(body);
+            out.lines.push(RawLine {
+                end: self.offset,
+                text: String::from_utf8_lossy(body).into_owned(),
+            });
+        }
+        out
+    }
+}
+
+/// Turns one transcript file's lines into what the conversation view shows.
+///
+/// The one place a line becomes events: the local tailer feeds it lines it
+/// reads from disk, and a paired Mac's conversation view (DEV-1272) feeds it
+/// the raw lines the host sent, so both lay a session out the same way.
+pub struct LineFeed {
     /// Per-file normalizing adapter, chosen by agent kind (DEV-32) — keeps
     /// per-file init/session state, just as the concrete parser did.
     adapter: Box<dyn NormalizingAdapter>,
@@ -89,17 +173,19 @@ struct TailedFile {
     emit_live: bool,
 }
 
-impl TailedFile {
-    fn new(path: PathBuf, source: EventSource, emit_live: bool, kind: AgentKind) -> Self {
+impl LineFeed {
+    pub fn new(source: EventSource, emit_live: bool, kind: AgentKind) -> Self {
         Self {
-            path,
-            offset: 0,
-            leftover: String::new(),
             adapter: normalizer_for(kind),
             kind,
             source,
             emit_live,
         }
+    }
+
+    /// The file was rewritten: forget what the adapter learned from it.
+    pub fn restart(&mut self) {
+        self.adapter = normalizer_for(self.kind);
     }
 
     /// Agent id to stamp on emitted events, or `None` for the main transcript.
@@ -110,57 +196,7 @@ impl TailedFile {
         }
     }
 
-    /// Read newly-appended bytes, split into lines, ingest every line into the
-    /// ledger, and return the events to render (empty when `emit_live` is off).
-    fn read_new(&mut self, ledger: &mut SessionLedger) -> Vec<TranscriptEvent> {
-        let mut out = Vec::new();
-        let mut file = match File::open(&self.path) {
-            Ok(f) => f,
-            Err(_) => return out,
-        };
-        // Handle rotation/truncation: if the file is now shorter than
-        // our last offset, reset to 0 and start over.
-        let size = match file.metadata().map(|m| m.len()) {
-            Ok(s) => s,
-            Err(_) => return out,
-        };
-        if size < self.offset {
-            self.offset = 0;
-            self.leftover.clear();
-            self.adapter = normalizer_for(self.kind);
-        }
-        if size == self.offset {
-            return out;
-        }
-        if file.seek(SeekFrom::Start(self.offset)).is_err() {
-            return out;
-        }
-        let mut reader = BufReader::new(file);
-        let mut line = std::mem::take(&mut self.leftover);
-        loop {
-            let prev_len = line.len();
-            let read = match reader.read_line(&mut line) {
-                Ok(n) => n,
-                Err(_) => break,
-            };
-            if read == 0 {
-                break;
-            }
-            if line.ends_with('\n') {
-                let complete = line[..line.len() - 1].trim_end_matches('\r');
-                self.offset += (line.len() - prev_len) as u64;
-                self.process_line(complete, ledger, &mut out);
-                line.clear();
-            } else {
-                // Incomplete tail — put it back and stop.
-                self.leftover = line;
-                return out;
-            }
-        }
-        out
-    }
-
-    fn process_line(
+    pub fn process_line(
         &mut self,
         line: &str,
         ledger: &mut SessionLedger,
@@ -200,6 +236,88 @@ impl TailedFile {
             }
             out.push(TranscriptEvent::Rich(event));
         }
+    }
+}
+
+/// The subagent id in an `agent-<id>.jsonl` file name.
+pub fn subagent_id(file_name: &str) -> String {
+    file_name
+        .strip_suffix(".jsonl")
+        .unwrap_or(file_name)
+        .strip_prefix("agent-")
+        .unwrap_or("unknown")
+        .to_string()
+}
+
+/// Lines from another Mac's transcript, turned into events by the same
+/// [`LineFeed`] a local tailer uses (DEV-1272). `file` names which file a line
+/// came from: empty for the main transcript, else the subagent file's name.
+pub struct LineFeeds {
+    kind: AgentKind,
+    ledger: SessionLedger,
+    feeds: HashMap<String, LineFeed>,
+}
+
+impl LineFeeds {
+    pub fn new(kind: AgentKind) -> Self {
+        Self {
+            kind,
+            ledger: SessionLedger::new(),
+            feeds: HashMap::new(),
+        }
+    }
+
+    /// The events one complete line makes, exactly as a local session's.
+    pub fn apply(&mut self, file: &str, line: &str) -> Vec<TranscriptEvent> {
+        let kind = self.kind;
+        let feed = self.feeds.entry(file.to_string()).or_insert_with(|| {
+            let source = if file.is_empty() {
+                EventSource::Main
+            } else {
+                // Only current subagent files are sent at all; the host
+                // keeps an earlier invocation's to itself, as a local tailer
+                // keeps them out of the view.
+                EventSource::Subagent {
+                    agent_id: subagent_id(file),
+                    historical: false,
+                }
+            };
+            LineFeed::new(source, true, kind)
+        });
+        let mut out = Vec::new();
+        feed.process_line(line, &mut self.ledger, &mut out);
+        out
+    }
+}
+
+/// State for one watched JSONL file (main or subagent).
+struct TailedFile {
+    tail: RawTail,
+    feed: LineFeed,
+}
+
+impl TailedFile {
+    fn new(path: PathBuf, source: EventSource, emit_live: bool, kind: AgentKind) -> Self {
+        Self {
+            tail: RawTail::new(path),
+            feed: LineFeed::new(source, emit_live, kind),
+        }
+    }
+
+    /// Read newly-appended lines, ingest every one into the ledger, and
+    /// return the events to render (empty when `emit_live` is off).
+    fn read_new(&mut self, ledger: &mut SessionLedger) -> Vec<TranscriptEvent> {
+        let mut out = Vec::new();
+        let read = self.tail.read(u64::MAX);
+        // Handle rotation/truncation: the file is now shorter than our last
+        // offset, so it was read again from 0 with a fresh adapter.
+        if read.restarted {
+            self.feed.restart();
+        }
+        for line in read.lines {
+            self.feed.process_line(&line.text, ledger, &mut out);
+        }
+        out
     }
 }
 
@@ -342,12 +460,8 @@ impl TranscriptTailer {
                         .map(|t| t > self.created_at)
                         .unwrap_or(true);
 
-                    let agent_id = path
-                        .file_stem()
-                        .and_then(|s| s.to_str())
-                        .and_then(|stem| stem.strip_prefix("agent-"))
-                        .unwrap_or("unknown")
-                        .to_string();
+                    let agent_id =
+                        subagent_id(path.file_name().and_then(|s| s.to_str()).unwrap_or(""));
                     let source = EventSource::Subagent {
                         agent_id,
                         historical: !is_current,
@@ -369,7 +483,7 @@ impl TranscriptTailer {
 
     #[allow(dead_code)]
     pub fn main_path(&self) -> &Path {
-        &self.main.path
+        &self.main.tail.path
     }
 }
 

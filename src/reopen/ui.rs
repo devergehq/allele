@@ -1169,6 +1169,7 @@ mod tests {
                     tool_input_summary: None,
                     message: Some("Claude is waiting for your input".into()),
                     request: None,
+                    prompt_id: 1,
                 });
         });
         let quit = quit_record(&fx, cx);

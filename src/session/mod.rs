@@ -270,6 +270,27 @@ pub struct AttentionContext {
     /// `None` when the tool's input was not seen. The catch-up strip draws
     /// its permission row from this (DEV-1353).
     pub request: Option<crate::rich::permissions::PermissionRequest>,
+    /// Names this one prompt (DEV-1272). A fresh number every time the
+    /// session starts waiting, so a paired Mac's Allow or Deny can say which
+    /// prompt it answers, and the host can refuse a click on one that has
+    /// since gone. See [`next_prompt_id`].
+    pub prompt_id: u64,
+}
+
+/// A number no earlier prompt in this run of Allele had, and almost surely
+/// none in an earlier run either: the count starts from a random point, so a
+/// click sent to a host that has since restarted does not match a new
+/// prompt that happens to share its place in the count.
+pub fn next_prompt_id() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::OnceLock;
+    static NEXT: OnceLock<AtomicU64> = OnceLock::new();
+    NEXT.get_or_init(|| {
+        // 52 random bits: room to count up for ever, and still exact as a
+        // JSON number on any reader.
+        AtomicU64::new((uuid::Uuid::new_v4().as_u64_pair().0 >> 12).max(1))
+    })
+    .fetch_add(1, Ordering::Relaxed)
 }
 
 impl AttentionContext {
@@ -1565,6 +1586,7 @@ mod tests {
             tool_input_summary: Some("rm -rf build".into()),
             message: Some("Claude needs your permission to use Bash".into()),
             request: None,
+            prompt_id: 1,
         });
         s
     }
@@ -1794,6 +1816,7 @@ mod tests {
             tool_input_summary: None,
             message: m.map(str::to_string),
             request: None,
+            prompt_id: 1,
         };
         assert_eq!(
             ctx(Some("Claude is waiting for your input")).informative_message(),

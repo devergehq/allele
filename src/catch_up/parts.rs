@@ -268,6 +268,10 @@ pub struct RowFit {
     /// Put the buttons on their own line under the text, for a frame too
     /// narrow to hold both side by side (a narrow sidebar).
     pub stacked: bool,
+    /// Drawn on the other Mac (DEV-1272, R2-8 / R2-9): the terminal is that
+    /// Mac's, so the buttons say "Answer on its screen" and "Open its
+    /// terminal", and open the screen view.
+    pub other_mac: bool,
 }
 
 impl RowFit {
@@ -276,12 +280,21 @@ impl RowFit {
         answer_in_terminal: true,
         full_target: false,
         stacked: false,
+        other_mac: false,
     };
     /// The pop-over beside the sidebar.
     pub const POPOVER: RowFit = RowFit {
         answer_in_terminal: true,
         full_target: true,
         stacked: false,
+        other_mac: false,
+    };
+    /// The remote window on the other Mac (DEV-1272).
+    pub const OTHER_MAC: RowFit = RowFit {
+        answer_in_terminal: true,
+        full_target: false,
+        stacked: false,
+        other_mac: true,
     };
 
     /// The row under a session in the sidebar: no "Answer in terminal", and
@@ -291,6 +304,7 @@ impl RowFit {
             answer_in_terminal: false,
             full_target: false,
             stacked,
+            other_mac: false,
         }
     }
 }
@@ -392,7 +406,11 @@ pub fn wants_now_row_fit(
                 if fit.answer_in_terminal {
                     group = group.child(button(
                         "catch-up-answer-in-terminal",
-                        "Answer in terminal",
+                        if fit.other_mac {
+                            "Answer on its screen"
+                        } else {
+                            "Answer in terminal"
+                        },
                         t.info,
                         None,
                         actions.open_terminal.clone(),
@@ -403,7 +421,11 @@ pub fn wants_now_row_fit(
             WantsNow::TerminalOnly { .. } => {
                 buttons = Some(div().flex().flex_shrink_0().child(button(
                     "catch-up-open-terminal",
-                    "Open the terminal",
+                    if fit.other_mac {
+                        "Open its terminal"
+                    } else {
+                        "Open the terminal"
+                    },
                     t.text_on_accent,
                     Some(t.accent),
                     actions.open_terminal.clone(),

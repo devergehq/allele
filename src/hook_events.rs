@@ -287,6 +287,7 @@ impl AppState {
                 tool_input_summary: tool_summary,
                 message,
                 request,
+                prompt_id: session::next_prompt_id(),
             });
         }
 

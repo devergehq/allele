@@ -252,13 +252,15 @@ impl RemoteService {
     ///
     /// `dispatch` answers paired machines' requests — in the app, the same
     /// queue `control.sock` feeds. `screens` finds a session's terminal for
-    /// a screen stream (DEV-1165). `computer_name` is this Mac's name, looked
-    /// up only when a peer first needs it.
+    /// a screen stream (DEV-1165); `conversations` answers a conversation
+    /// stream (DEV-1272). `computer_name` is this Mac's name, looked up only
+    /// when a peer first needs it.
     pub(crate) fn production(
         secrets: Arc<dyn SecretStore>,
         settings: &RemoteSettings,
         dispatch: Arc<dyn RemoteDispatch>,
         screens: Arc<dyn ScreenSource>,
+        conversations: Arc<dyn super::conversation::ConversationSource>,
         status_feed: StatusFeed,
         computer_name: impl Fn() -> Option<String> + Send + Sync + 'static,
     ) -> Self {
@@ -266,6 +268,7 @@ impl RemoteService {
             dispatch,
             host_name: HostName::new(settings.machine_name.clone(), computer_name),
             screens,
+            conversations,
             status_feed,
             viewers: Default::default(),
         };
@@ -391,23 +394,23 @@ impl RemoteService {
     /// Mirror one of `peer`'s sessions for a tab (DEV-1167). It attaches over
     /// the peer's control stream whenever one is up, reattaching after each
     /// reconnect, until the returned screen is dropped.
-    /// Resize one of `peer`'s sessions to this Mac's window ("Fit to this
-    /// window", DEV-1167). Best effort: the host checks `control` and that
-    /// the session is attached on this stream; the new size arrives as the
-    /// next snapshot. `false` when there is no control stream to send it on.
-    pub fn fit_screen(&self, peer: PeerId, session_id: &str, columns: u16, lines: u16) -> bool {
-        let link = self.inner.feeds.screen_link(peer).borrow().clone();
-        link.is_some_and(|link| {
-            link.try_send(super::wire::Frame::Resize {
-                session_id: session_id.to_string(),
-                columns,
-                lines,
-            })
-        })
-    }
-
     pub fn open_screen(&self, peer: PeerId, session_id: &str) -> super::viewer::RemoteScreen {
         super::viewer::RemoteScreen::open(
+            &self.inner.rt,
+            self.inner.feeds.screen_link(peer),
+            session_id,
+        )
+    }
+
+    /// Show one of `peer`'s sessions as a conversation (DEV-1272). It opens
+    /// a conversation stream on whatever connection is up, resuming after
+    /// each reconnect from the last line received, until dropped.
+    pub fn open_conversation(
+        &self,
+        peer: PeerId,
+        session_id: &str,
+    ) -> super::conversation_client::RemoteConversation {
+        super::conversation_client::RemoteConversation::open(
             &self.inner.rt,
             self.inner.feeds.screen_link(peer),
             session_id,

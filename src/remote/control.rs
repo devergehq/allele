@@ -245,6 +245,8 @@ pub struct ControlContext {
     pub status_feed: StatusFeed,
     /// Finds a session's terminal for `attach` (DEV-1165).
     pub screens: Arc<dyn ScreenSource>,
+    /// What a conversation stream shows and answers (DEV-1272).
+    pub conversations: Arc<dyn super::conversation::ConversationSource>,
     /// Who is attached to which session, for the host's tab chip (DEV-1166).
     pub viewers: super::viewers::Viewers,
 }
@@ -258,6 +260,7 @@ impl ControlContext {
             host_name: HostName::new(None, || None),
             status_feed: StatusFeed::new(),
             screens: Arc::new(super::screen::NoScreens),
+            conversations: Arc::new(super::conversation::NoConversations),
             viewers: Default::default(),
         }
     }

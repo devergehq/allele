@@ -2,8 +2,12 @@
 //! Machines sidebar or the attention bar, shown in the main area like a local
 //! session and marked with its host's name.
 //!
-//! **The host's size is authoritative.** The tab draws the host's grid at the
-//! host's size: a smaller window scrolls it, a larger one letterboxes it.
+//! **The conversation is the default (DEV-1272).** A tab shows the session's
+//! conversation, laid out for this window, with the catch-up parts around it
+//! and a compose box under the `control` grant. The host's screen, at the
+//! host's size, is one click away ("Show its screen"), for anything only the
+//! terminal can show. Nothing a tab does changes the size of the host's
+//! terminal.
 //!
 //! **Which tab is on screen.** Every place that selects a local session sets
 //! `AppState.active`; there are many. Rather than teach each to hide a remote
@@ -12,11 +16,13 @@
 //! the already-active local row changes nothing, so that one path hides the
 //! tab explicitly ([`RemoteTabs::hide`]).
 //!
-//! **Lifetime.** A tab stays attached while it is open, shown or not, so going
-//! back to it is instant. Closing it drops its [`RemoteScreen`], which closes
-//! the screen stream (a detach). The host session is never touched.
+//! **Lifetime.** A tab keeps its conversation streaming while it is open,
+//! shown or not, so going back to it is instant; its screen, once opened,
+//! likewise. Closing it drops both, which closes their streams. The host
+//! session is never touched.
 
 mod actions;
+mod conversation;
 mod view;
 
 use gpui::Entity;
@@ -25,6 +31,8 @@ use crate::actions::SessionCursor;
 use crate::remote::PeerId;
 
 pub use actions::RemoteTabAction;
+#[cfg(test)]
+pub use view::Showing;
 pub use view::{RemoteSessionView, RemoteTabEvent};
 
 /// Which remote session a tab shows.
