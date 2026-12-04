@@ -1074,13 +1074,29 @@ impl Session {
         self.status = new;
     }
 
-    /// The user answered a permission prompt from the UI (Allow or Reject):
-    /// the session goes back to work and the prompt's context is dropped.
+    /// The user answered a permission prompt from Allele's own buttons, and
+    /// the prompt's context is dropped either way.
+    ///
+    /// - **Allow** (`allowed == true`): Claude carries on with the tool, so
+    ///   the session is [`SessionStatus::Running`] until its next hook.
+    /// - **Deny** (`allowed == false`): Claude Code takes the Esc as "No",
+    ///   ends the turn and waits at its prompt for you to say what to do
+    ///   instead. That is [`SessionStatus::ResponseReady`] — the same status
+    ///   a turn stopped by the user gets (DEV-432). It has to be set here:
+    ///   after an Esc denial Claude Code fires no Stop hook, so nothing would
+    ///   move a session marked Running ever again (DEV-1453). Not
+    ///   `AwaitingInput`: that means "blocked on a question", and the
+    ///   question is gone — the attention bar would offer Allow for a prompt
+    ///   that no longer exists.
     ///
     /// Routed through [`Session::set_status`] so the state timestamp restarts
     /// at the answer and runtime accounting sees the transition (DEV-1244).
-    pub fn resolve_permission_prompt(&mut self) {
-        self.set_status(SessionStatus::Running);
+    pub fn resolve_permission_prompt(&mut self, allowed: bool) {
+        self.set_status(if allowed {
+            SessionStatus::Running
+        } else {
+            SessionStatus::ResponseReady
+        });
         self.attention_context = None;
     }
 
@@ -1510,7 +1526,7 @@ mod tests {
         let blocked_since = s.status_since;
 
         let before = SystemTime::now();
-        s.resolve_permission_prompt();
+        s.resolve_permission_prompt(true);
 
         assert_eq!(s.status, SessionStatus::Running);
         assert!(s.attention_context.is_none());
@@ -1528,7 +1544,7 @@ mod tests {
         s.set_status(SessionStatus::AwaitingInput);
         s.active_since = Some(SystemTime::now() - Duration::from_secs(30));
 
-        s.resolve_permission_prompt();
+        s.resolve_permission_prompt(true);
 
         assert!(
             s.active_since.is_some(),
@@ -1536,6 +1552,103 @@ mod tests {
         );
         assert!(s.active_runtime() >= Duration::from_secs(30));
         assert_eq!(s.active_accumulated, Duration::ZERO, "no spurious bank");
+    }
+
+    /// A session blocked on a permission prompt, as the Notification hook
+    /// leaves it: ⚠ with the prompt's context attached.
+    fn blocked_on_permission() -> Session {
+        let mut s = sample("s");
+        s.set_status(SessionStatus::AwaitingInput);
+        s.attention_context = Some(super::AttentionContext {
+            kind: AttentionKind::Permission,
+            tool_name: Some("Bash".into()),
+            tool_input_summary: Some("rm -rf build".into()),
+            message: Some("Claude needs your permission to use Bash".into()),
+            request: None,
+        });
+        s
+    }
+
+    // DEV-1453: Deny used to mark the session Running for good. Claude Code
+    // ends the turn on an Esc denial and fires no Stop hook, so the session
+    // has to be put where a finished turn goes: waiting on you.
+    #[test]
+    fn deny_leaves_the_session_waiting_on_you() {
+        let mut s = blocked_on_permission();
+        s.resolve_permission_prompt(false);
+        assert_eq!(s.status, SessionStatus::ResponseReady);
+        assert!(s.attention_context.is_none(), "the question is gone");
+    }
+
+    #[test]
+    fn allow_leaves_the_session_running() {
+        let mut s = blocked_on_permission();
+        s.resolve_permission_prompt(true);
+        assert_eq!(s.status, SessionStatus::Running);
+        assert!(s.attention_context.is_none());
+    }
+
+    #[test]
+    fn deny_restarts_the_state_age_and_keeps_runtime_counting() {
+        use std::time::Duration;
+        let mut s = blocked_on_permission();
+        s.status_since = SystemTime::now() - Duration::from_secs(60);
+        s.active_since = Some(SystemTime::now() - Duration::from_secs(30));
+
+        let before = SystemTime::now();
+        s.resolve_permission_prompt(false);
+
+        assert!(s.status_since >= before, "age restarts at the denial");
+        assert!(s.active_since.is_some(), "an open session keeps counting");
+        assert!(s.active_runtime() >= Duration::from_secs(30));
+        assert_eq!(s.active_accumulated, Duration::ZERO, "no spurious bank");
+    }
+
+    #[test]
+    fn deny_ends_the_turn_and_the_next_prompt_starts_a_new_one() {
+        let mut s = blocked_on_permission();
+        let turn = s.turn;
+        s.resolve_permission_prompt(false);
+        assert_eq!(s.turn, turn, "denying ends this turn, it starts no other");
+        // You type what to do instead: UserPromptSubmit → Running.
+        s.set_status(SessionStatus::Running);
+        assert_eq!(s.turn, turn + 1);
+    }
+
+    #[test]
+    fn allow_continues_the_turn_that_asked() {
+        let mut s = blocked_on_permission();
+        let turn = s.turn;
+        s.resolve_permission_prompt(true);
+        assert_eq!(s.turn, turn);
+    }
+
+    // What the rest of the app makes of each answer. The attention bar lists
+    // only AwaitingInput; the quit banner counts every open session and the
+    // quit record keeps working (mid-task) sessions apart from finished ones.
+    #[test]
+    fn after_deny_the_session_is_open_and_not_working() {
+        let mut s = blocked_on_permission();
+        s.resolve_permission_prompt(false);
+        assert!(crate::reopen::counts_as_running(s.status), "quit banner");
+        assert!(
+            !crate::reopen::was_mid_task(s.status),
+            "not working: it must not come back \"Interrupted by quit\""
+        );
+        assert_ne!(
+            s.status,
+            SessionStatus::AwaitingInput,
+            "no Allow button for a prompt that is gone"
+        );
+        assert!(s.status.is_active(), "still a session you can type into");
+    }
+
+    #[test]
+    fn after_allow_the_session_is_working() {
+        let mut s = blocked_on_permission();
+        s.resolve_permission_prompt(true);
+        assert!(crate::reopen::counts_as_running(s.status));
+        assert!(crate::reopen::was_mid_task(s.status));
     }
 
     #[test]
