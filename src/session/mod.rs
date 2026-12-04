@@ -1586,6 +1586,7 @@ mod tests {
             tool_input_summary: Some("rm -rf build".into()),
             message: Some("Claude needs your permission to use Bash".into()),
             request: None,
+            prompt_id: 1,
         });
         s
     }
