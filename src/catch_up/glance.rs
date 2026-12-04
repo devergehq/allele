@@ -649,6 +649,44 @@ mod tests {
     }
 
     #[gpui::test]
+    fn deny_from_the_row_or_pop_over_leaves_the_session_ready_for_you(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let fx = fixture(
+            vec![session(
+                "blocked",
+                SessionStatus::AwaitingInput,
+                Some(AttentionKind::Permission),
+            )],
+            cx,
+        );
+        fx.update(cx, |state, w, cx| {
+            state.answer_from_glance("blocked", false, w, cx)
+        });
+        let status = fx.update(cx, |state, _w, _cx| state.projects[0].sessions[0].status);
+        // Claude sends no Stop after a denial, so this is final (DEV-1453).
+        assert_eq!(status, SessionStatus::ResponseReady);
+        assert!(!row_shown(&fx, 0, cx));
+    }
+
+    #[gpui::test]
+    fn allow_from_the_row_or_pop_over_leaves_the_session_running(cx: &mut gpui::TestAppContext) {
+        let fx = fixture(
+            vec![session(
+                "blocked",
+                SessionStatus::AwaitingInput,
+                Some(AttentionKind::Permission),
+            )],
+            cx,
+        );
+        fx.update(cx, |state, w, cx| {
+            state.answer_from_glance("blocked", true, w, cx)
+        });
+        let status = fx.update(cx, |state, _w, _cx| state.projects[0].sessions[0].status);
+        assert_eq!(status, SessionStatus::Running);
+    }
+
+    #[gpui::test]
     fn a_click_after_it_was_answered_elsewhere_does_nothing(cx: &mut gpui::TestAppContext) {
         let fx = fixture(
             vec![session("done", SessionStatus::ResponseReady, None)],

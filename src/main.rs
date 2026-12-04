@@ -439,7 +439,7 @@ impl AppState {
                     b"\x1b".as_slice()
                 });
             }
-            session.resolve_permission_prompt();
+            session.resolve_permission_prompt(allow);
         }
         cx.notify();
     }
