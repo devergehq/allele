@@ -3,6 +3,7 @@ mod actions;
 mod agent_guide;
 mod agents;
 mod app_state;
+mod archive_retention;
 mod assets;
 mod attention_bar;
 mod away;
@@ -1826,32 +1827,12 @@ fn main() {
             .iter()
             .map(|p| (p.name.clone(), p.source_path.clone()))
             .collect();
-        let project_paths_for_prune: Vec<PathBuf> = loaded_settings
-            .projects
-            .iter()
-            .map(|p| p.source_path.clone())
-            .collect();
         let rebuildable = loaded_settings.session_cleanup_paths.clone();
         std::thread::spawn(move || {
             match clone::sweep_orphans(&referenced, &project_sources, &rebuildable) {
                 Ok(0) => {}
                 Ok(n) => info!("Orphan sweep trashed {n} unreferenced clone(s)"),
                 Err(e) => warn!("Orphan sweep failed: {e}"),
-            }
-            match clone::purge_trash_older_than_days(clone::TRASH_TTL_DAYS) {
-                Ok(0) => {}
-                Ok(n) => info!("Trash purge removed {n} expired entry/entries"),
-                Err(e) => warn!("Trash purge failed: {e}"),
-            }
-            // Prune archive refs older than the trash TTL so they don't
-            // accumulate indefinitely in canonical repos.
-            for source_path in &project_paths_for_prune {
-                if let Err(e) = git::prune_archive_refs(source_path, clone::TRASH_TTL_DAYS) {
-                    warn!(
-                        "prune_archive_refs failed for {}: {e}",
-                        source_path.display()
-                    );
-                }
             }
         });
 
@@ -2281,6 +2262,11 @@ fn main() {
                             })
                             .detach();
                     }
+
+                    // Archive retention (DEV-1472): sweep expired archives —
+                    // ref, Archives row and trash entry — at launch, then
+                    // hourly. Runs against this AppState once it exists.
+                    archive_retention::spawn(cx);
 
                     let status_feed = status_feed::StatusFeed::seeded(&projects);
 

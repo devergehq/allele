@@ -10,10 +10,7 @@ use crate::errors::AlleleError;
 use crate::git;
 
 pub mod archive_trash;
-
-/// Number of days a trashed clone may sit before being purged on startup.
-/// Single source of truth — do not scatter copies of this value.
-pub const TRASH_TTL_DAYS: u64 = 14;
+pub mod trash;
 
 /// Absolute path to the workspaces root (`~/.allele/workspaces`) — the parent
 /// directory of every session clone. Single source of truth for the base that
@@ -559,53 +556,6 @@ pub fn strip_rebuildable(entry: &Path, rebuildable: &[String]) {
         "strip_rebuildable: cleared rebuildable paths from {}",
         entry.display()
     );
-}
-
-/// Delete trash entries older than `ttl_days`. Returns the number of entries
-/// actually purged. Errors on individual entries are logged and swallowed —
-/// one corrupt directory shouldn't stop the sweep.
-pub fn purge_trash_older_than_days(ttl_days: u64) -> crate::errors::Result<usize> {
-    let trash_dir = trash_base()?;
-    if !trash_dir.exists() {
-        return Ok(0);
-    }
-
-    let ttl = Duration::from_secs(ttl_days * 24 * 60 * 60);
-    let now = SystemTime::now();
-    let mut purged = 0usize;
-
-    for entry in fs::read_dir(&trash_dir)? {
-        let Ok(entry) = entry else {
-            continue;
-        };
-        let path = entry.path();
-
-        let Ok(meta) = entry.metadata() else {
-            continue;
-        };
-        let Ok(modified) = meta.modified() else {
-            continue;
-        };
-
-        let age = now.duration_since(modified).unwrap_or(Duration::ZERO);
-        if age < ttl {
-            continue;
-        }
-
-        if path.is_dir() {
-            if let Err(e) = remove_tree_paced(&path) {
-                warn!("Failed to purge trash entry {}: {e}", path.display());
-                continue;
-            }
-        } else if let Err(e) = fs::remove_file(&path) {
-            warn!("Failed to purge trash file {}: {e}", path.display());
-            continue;
-        }
-
-        purged += 1;
-    }
-
-    Ok(purged)
 }
 
 /// Walk `~/.allele/workspaces/<project>/*` and move any clone not

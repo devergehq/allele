@@ -260,7 +260,7 @@ pub fn workspaces_root() -> Option<PathBuf> {
     allele_dir().map(|d| d.join("workspaces"))
 }
 
-/// `<root>/.allele/trash` — where discarded clones wait out `TRASH_TTL_DAYS`.
+/// `<root>/.allele/trash` — where discarded clones wait out `archive_retention_days`.
 pub fn trash_root() -> Option<PathBuf> {
     allele_dir().map(|d| d.join("trash"))
 }

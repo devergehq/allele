@@ -16,13 +16,12 @@
 //!   clone, rooted at canonical's HEAD at clone time. Lives in the clone's
 //!   own `.git/` until archived back.
 //! - `refs/allele/archive/<session-id>` — session work fetched back into
-//!   canonical on discard. Pruned after [`TRASH_TTL_DAYS`] to match the
-//!   trash bin TTL.
+//!   canonical on discard. Deleted with its Archives row and trash entry
+//!   after `archive_retention_days` (see `crate::archive_retention`).
 //!
 
 use std::path::Path;
 use std::process::Command;
-use std::time::{SystemTime, UNIX_EPOCH};
 use tracing::warn;
 
 use crate::errors::AlleleError;
@@ -1060,63 +1059,6 @@ pub fn delete_ref(repo: &Path, ref_name: &str) -> crate::errors::Result<()> {
     Ok(())
 }
 
-/// Prune `refs/allele/archive/*` refs whose committer date is older than
-/// `ttl_days`. Returns the number of refs pruned.
-///
-/// Matches the trash bin TTL so archived session work is preserved for
-/// the same window as the trash. Intended to be called once at startup
-/// alongside [`crate::clone::purge_trash_older_than_days`].
-pub fn prune_archive_refs(canonical: &Path, ttl_days: u64) -> crate::errors::Result<usize> {
-    if !is_git_repo(canonical) {
-        return Err(AlleleError::Git(format!(
-            "prune_archive_refs: not a git repo: {}",
-            canonical.display()
-        )));
-    }
-
-    // List archive refs with committer dates as unix timestamps.
-    // Tab separator to avoid space-parsing issues in ref names.
-    let mut cmd = git_cmd(Some(canonical));
-    cmd.arg("for-each-ref")
-        .arg("--format=%(refname)%09%(committerdate:unix)")
-        .arg("refs/allele/archive/");
-    let listing =
-        run_git_stdout(cmd, "for-each-ref (prune)").map_err(|e| AlleleError::Git(e.to_string()))?;
-
-    if listing.is_empty() {
-        return Ok(0);
-    }
-
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let ttl_secs = ttl_days * 24 * 60 * 60;
-
-    let mut pruned = 0usize;
-    for line in listing.lines() {
-        let Some((ref_name, ts_str)) = line.split_once('\t') else {
-            continue;
-        };
-        let Ok(ts) = ts_str.trim().parse::<u64>() else {
-            continue;
-        };
-
-        if now.saturating_sub(ts) < ttl_secs {
-            continue;
-        }
-
-        // Expired — delete the ref.
-        if let Err(e) = delete_ref(canonical, ref_name) {
-            warn!("prune_archive_refs: failed to delete {ref_name}: {e}");
-            continue;
-        }
-        pruned += 1;
-    }
-
-    Ok(pruned)
-}
-
 // --- Archive browsing -----------------------------------------------------
 
 /// An archived session ref in canonical, ready to browse or restore.
@@ -2074,13 +2016,6 @@ mod tests {
         run_git_stdout(cmd, "rev-parse HEAD (test)").expect("head")
     }
 
-    /// Get the tree hash of a commit.
-    fn tree_of(repo: &Path, commit: &str) -> String {
-        let mut cmd = git_cmd(Some(repo));
-        cmd.arg("rev-parse").arg(format!("{commit}^{{tree}}"));
-        run_git_stdout(cmd, "rev-parse tree (test)").expect("tree")
-    }
-
     /// Read a ref's target hash, or None if the ref doesn't exist.
     fn resolve_ref(repo: &Path, ref_name: &str) -> Option<String> {
         let mut cmd = git_cmd(Some(repo));
@@ -2825,64 +2760,6 @@ mod tests {
 
         delete_ref(&path, "refs/test/del01").unwrap();
         assert!(resolve_ref(&path, "refs/test/del01").is_none());
-    }
-
-    #[test]
-    fn prune_archive_refs_keeps_recent_entries() {
-        let (_dir, path) = make_canonical("hello");
-        // Create an archive ref pointing at HEAD, with a "now" timestamp.
-        let head = head_commit(&path);
-        let mut cmd = git_cmd(Some(&path));
-        cmd.arg("update-ref")
-            .arg(archive_ref_name("recent01"))
-            .arg(&head);
-        run_git(cmd, "update-ref archive (test)").unwrap();
-
-        // Pruning with 14-day TTL should keep this one (committer date is now).
-        let pruned = prune_archive_refs(&path, 14).unwrap();
-        assert_eq!(pruned, 0);
-        assert!(resolve_ref(&path, &archive_ref_name("recent01")).is_some());
-    }
-
-    #[test]
-    fn prune_archive_refs_deletes_expired_entries() {
-        let (_dir, path) = make_canonical("hello");
-
-        // Create a commit with a backdated committer date (30 days ago).
-        let past = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_secs()
-            - (30 * 24 * 60 * 60);
-        let head_tree = tree_of(&path, "HEAD");
-
-        let mut cmd = git_cmd(Some(&path));
-        cmd.env("GIT_COMMITTER_DATE", format!("{past} +0000"));
-        cmd.env("GIT_AUTHOR_DATE", format!("{past} +0000"));
-        cmd.arg("commit-tree")
-            .arg(&head_tree)
-            .arg("-m")
-            .arg("backdated");
-        let backdated_commit = run_git_stdout(cmd, "commit-tree backdated (test)").unwrap();
-
-        let mut cmd = git_cmd(Some(&path));
-        cmd.arg("update-ref")
-            .arg(archive_ref_name("old01"))
-            .arg(&backdated_commit);
-        run_git(cmd, "update-ref old archive (test)").unwrap();
-
-        // Also create a fresh one that should survive pruning.
-        let head = head_commit(&path);
-        let mut cmd = git_cmd(Some(&path));
-        cmd.arg("update-ref")
-            .arg(archive_ref_name("fresh01"))
-            .arg(&head);
-        run_git(cmd, "update-ref fresh archive (test)").unwrap();
-
-        let pruned = prune_archive_refs(&path, 14).unwrap();
-        assert_eq!(pruned, 1);
-        assert!(resolve_ref(&path, &archive_ref_name("old01")).is_none());
-        assert!(resolve_ref(&path, &archive_ref_name("fresh01")).is_some());
     }
 
     // --- Phase G: tests for B–F additions --------------------------------

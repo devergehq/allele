@@ -331,12 +331,11 @@ with variants for the real failure categories: `Io`, `Json`, `Git`,
 `Clone`, `Agent`, `Config`, `State`, `PlatformUnsupported`, `Other`.
 
 **Adoption status** (as of the re-decomposition phase 17 landing):
-- ✅ `clone::*` — all 7 public fns (`create_session_clone`, `create_clone`,
-  `delete_clone`, `trash_base`, `trash_clone`, `purge_trash_older_than_days`,
-  `sweep_orphans`)
-- ✅ `git::*` public fns — 11 of them (`pull`, `git_init`, `create_session_branch`,
+- ✅ `clone::*` — all 6 public fns (`create_session_clone`, `create_clone`,
+  `delete_clone`, `trash_base`, `trash_clone`, `sweep_orphans`)
+- ✅ `git::*` public fns — 10 of them (`pull`, `git_init`, `create_session_branch`,
   `fetch_session_branch`, `auto_commit_if_dirty`, `archive_session`,
-  `delete_ref`, `prune_archive_refs`, `list_archive_refs`,
+  `delete_ref`, `list_archive_refs`,
   `rename_session_branch`, `rename_current_branch`)
 - ⏳ `git::run_git` / `run_git_stdout` internal helpers remain on
   `anyhow::Result` — bridged at each public call site via
@@ -930,8 +929,7 @@ Known work not yet landed, in rough priority order:
   it worth doing before someone loses an afternoon to it. Candidates: the
   `Render` impl, the macOS app menu, and the startup task wiring.
 - Adopt `AlleleError` in the remaining `git::*` functions
-  (`auto_commit_if_dirty`, `delete_ref`, `list_archive_refs`,
-  `prune_archive_refs`, etc.)
+  (`auto_commit_if_dirty`, `delete_ref`, `list_archive_refs`, etc.)
 - Extend repositories: `ScratchPadRepository`, `ArchivesRepository`
 - `unwrap()` audit in `session_ops.rs` + `pending_actions.rs`
   (started; see `docs/unwrap-audit.md` if present)
