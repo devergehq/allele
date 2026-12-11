@@ -19,6 +19,10 @@ Changes on `master` awaiting the next tagged release.
 
 ### Changed
 - **Delete archive and Delete all archives now also delete the session's copy in `~/.allele/trash` (DEV-1473).** The removal runs in the background; if it fails, the archive is still deleted and the copy waits for the usual trash expiry.
+- **Archives now expire as a whole, on one clock (DEV-1472).** A new setting, *Keep archives for* (Settings → Sessions, or `archive_retention_days`, default 14), decides when an archived session is deleted: its archive ref, its row in the Archives list and its copy in `~/.allele/trash` go together. Allele checks at launch and then hourly, so a long-running app no longer lets the trash grow to hundreds of GB, and trash entries no archive owns go at the same age, dated by the time in their name rather than their folder's modified time.
+
+### Fixed
+- The Archives list no longer keeps rows for archives whose ref was already pruned at startup (DEV-1472).
 
 ## [0.10.0] - 2026-12-04
 

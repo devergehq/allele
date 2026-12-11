@@ -303,6 +303,13 @@ pub struct Settings {
     #[serde(default = "default_true")]
     pub usage_counting_enabled: bool,
 
+    /// Days an archived session is kept (DEV-1472). After this, its archive
+    /// ref, its row in the Archives list and its trash entry are deleted
+    /// together; trash entries with no archive go at the same age. Values
+    /// below 1 are read as 1. Default: 14.
+    #[serde(default = "default_archive_retention_days")]
+    pub archive_retention_days: u64,
+
     /// When true, the sidebar shows only sessions with a live agent attached
     /// (see `SessionStatus::is_active`) and hides any project left with
     /// nothing to show. Suspended/Done sessions are hidden, not deleted —
@@ -450,6 +457,10 @@ fn default_true() -> bool {
     true
 }
 
+fn default_archive_retention_days() -> u64 {
+    crate::archive_retention::DEFAULT_RETENTION_DAYS
+}
+
 /// Default list of stale runtime files to purge from a fresh session clone.
 /// Paths deleted from each new session clone before the session starts.
 ///
@@ -577,6 +588,7 @@ impl Default for Settings {
             promote_attention_sessions: true,
             keep_awake_while_working: true,
             usage_counting_enabled: true,
+            archive_retention_days: default_archive_retention_days(),
             sidebar_active_only: false,
             attention_bar_collapsed: false,
             sidebar_collapsed_projects: BTreeSet::new(),

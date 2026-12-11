@@ -434,7 +434,15 @@ reads these directories through symlinks and won't overwrite them.
 
 **Delete archive / Delete all archives** delete the archive ref, then remove
 that session's `~/.allele/trash/<project>-<id8>-*` entry off the UI thread.
-An entry that cannot be removed is logged and left for the TTL purge; an
+An entry that cannot be removed is logged and left for the retention sweep; an
 archive whose ref could not be deleted keeps its trash entry.
+
+**Archive retention (DEV-1472).** At launch and then hourly, each archive older
+than `archive_retention_days` (default 14, also in Settings → Sessions) is
+deleted as a whole: its `refs/allele/archive/<id>` ref, its Archives row and its
+trash entry. Trash entries no archive owns are deleted at the same age, dated by
+the unix timestamp in their name. The git and file work runs off the UI thread;
+the rows are removed on it, through `AppState`. An archive whose ref cannot be
+deleted keeps its row and trash entry and is retried next sweep.
 
 (Plain **close** / **suspend** keep the clone and do **not** run `shutdown`.)

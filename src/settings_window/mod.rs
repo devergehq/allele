@@ -122,6 +122,10 @@ impl Section {
                 "power",
                 "workspace",
                 "clone",
+                "archive",
+                "retention",
+                "trash",
+                "days",
             ],
             Section::Agents => &[
                 "agent",
@@ -262,6 +266,7 @@ impl SettingsWindowState {
                 settings.promote_attention_sessions,
                 settings.keep_awake_while_working,
                 settings.usage_counting_enabled,
+                settings.archive_retention_days,
             ),
             editor: EditorSection::new(
                 cx,

@@ -115,6 +115,11 @@ pub(crate) const SETTINGS: &[SettingDoc] = &[
         "bool",
         "Prevent idle system sleep while any session is running or awaiting input. The display still sleeps.",
     ),
+    doc(
+        "archive_retention_days",
+        "integer",
+        "Days an archived session is kept. After this its `refs/allele/archive/<id>` ref, its Archives row and its `~/.allele/trash` entry are deleted together; trash entries with no archive go at the same age. Checked at launch and hourly, and at once when changed. Default 14; values below 1 mean 1. Also in Settings → Sessions.",
+    ),
     // Integrations
     doc(
         "browser_integration_enabled",
@@ -393,7 +398,7 @@ pub(crate) fn render(paths: &GuidePaths) -> String {
     let private: &[(&str, &str)] = &[
         ("state.json", "**Allele's private state** (sessions, workspaces, history). It is rewritten constantly while Allele runs; an edit is either lost or corrupts every session. Never touch it, or its `.bak` copies."),
         ("workspaces/", "Session workspaces (APFS clones). Discard a session from the app or with `allele_sessions_discard`; never `rm` one."),
-        ("trash/", "Discarded workspaces awaiting cleanup."),
+        ("trash/", "Discarded workspaces; each is deleted with its archive after `archive_retention_days`."),
         ("peers.json", "Paired machines."),
         ("decisions.json", "Questions sessions posted for the developer, and the answers. Use the `allele_decisions_*` tools below, not this file."),
         ("sync-ledger.json", "Session-sync bookkeeping."),

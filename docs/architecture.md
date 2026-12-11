@@ -81,7 +81,7 @@ Native macOS widgets for free, but: (1) Swift-Rust FFI is a permanent maintenanc
 │  │  │ - session branches (allele/session/<id>)  │   │ │
 │  │  │ - archive refs (refs/allele/archive/<id>) │   │ │
 │  │  │ - auto-commit on discard                  │   │ │
-│  │  │ - periodic archive ref pruning            │   │ │
+│  │  │ - archive retention (ref + row + trash)   │   │ │
 │  │  └──────────────────────────────────────────┘   │ │
 │  │                                                  │ │
 │  │  ┌──────────────────────────────────────────┐   │ │
@@ -160,7 +160,7 @@ Uses the macOS `clonefile(2)` syscall directly via `libc` FFI — near-instant, 
 
 ### Trash System
 
-Clones are not deleted immediately. On close/discard they're moved to `~/.allele/trash/` with a timestamped name preserving project provenance. A 14-day TTL auto-purge runs on app startup. Orphan sweep catches any clones not referenced by a persisted session.
+Clones are not deleted immediately. On close/discard they're moved to `~/.allele/trash/` with a timestamped name preserving project provenance. At launch and hourly, an archive older than `archive_retention_days` (default 14) is deleted with its trash entry, and trash entries with no archive go at the same age, dated by the timestamp in their name (see `src/archive_retention.rs`). Orphan sweep catches any clones not referenced by a persisted session.
 
 ---
 
@@ -218,7 +218,7 @@ Allele manages git branches and refs to preserve session work across the clone l
 4. **Session discard** → auto-commit any dirty state → `git fetch` session branch into canonical as archive ref → trash clone
 5. **Archive restore** → user clicks "Restore" in archive browser → the session is re-created as a suspended session from the archive ref
 6. **Archive delete** → user clicks "Delete" → `git update-ref -d` removes the ref
-7. **Archive pruning** → on startup, refs older than `TRASH_TTL_DAYS` (14d) are deleted
+7. **Archive retention** → at launch and hourly, an archive older than `archive_retention_days` (default 14) loses its ref, its Archives row and its trash entry together
 
 ### Why Shell Out
 

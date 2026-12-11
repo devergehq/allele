@@ -195,6 +195,11 @@ pub(crate) fn side_effect_actions(old: &Settings, new: &Settings) -> Vec<Setting
             new.usage_counting_enabled,
         ));
     }
+    if old.archive_retention_days != new.archive_retention_days {
+        actions.push(SettingsAction::UpdateArchiveRetentionDays(
+            new.archive_retention_days,
+        ));
+    }
     if old.browser_integration_enabled != new.browser_integration_enabled {
         actions.push(SettingsAction::UpdateBrowserIntegration(
             new.browser_integration_enabled,
@@ -310,6 +315,7 @@ impl AppState {
             font_size: old.font_size,
             keep_awake_while_working: old.keep_awake_while_working,
             usage_counting_enabled: old.usage_counting_enabled,
+            archive_retention_days: old.archive_retention_days,
             browser_integration_enabled: old.browser_integration_enabled,
             base_infra_enabled: old.base_infra_enabled,
             remote: old.remote.clone(),

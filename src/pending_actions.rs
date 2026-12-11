@@ -1399,6 +1399,15 @@ impl AppState {
                 self.mark_settings_dirty();
                 self.sample_usage();
             }
+            SettingsAction::UpdateArchiveRetentionDays(days) => {
+                *skip_refocus = true;
+                let days = days.max(1);
+                if self.user_settings.archive_retention_days != days {
+                    self.user_settings.archive_retention_days = days;
+                    self.mark_settings_dirty();
+                    self.sweep_archives_now(cx);
+                }
+            }
             SettingsAction::UpdateFontSize(size) => {
                 *skip_refocus = true;
                 let new_size = clamp_font_size(size);
@@ -2000,6 +2009,11 @@ mod tests {
                 "UpdatePromoteAttentionSessions",
                 SettingsAction::UpdatePromoteAttentionSessions(true),
                 |s: &Settings| s.promote_attention_sessions,
+            ),
+            (
+                "UpdateArchiveRetentionDays",
+                SettingsAction::UpdateArchiveRetentionDays(30),
+                |s: &Settings| s.archive_retention_days == 30,
             ),
             (
                 "UpdateFontSize",

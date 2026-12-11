@@ -1,10 +1,12 @@
 //! Sessions settings section — clone cleanup paths, session-creation toggles,
-//! keep-awake (DEV-1156), and the local tab-usage counters (DEV-1265).
+//! keep-awake (DEV-1156), the local tab-usage counters (DEV-1265), and how
+//! long archived sessions are kept (DEV-1472).
 
 use gpui::*;
 
-use super::widgets::{card, input_frame, section_note, section_title, toggle_switch};
+use super::widgets::{card, input_frame, labeled_row, section_note, section_title, toggle_switch};
 use super::SettingsWindowState;
+use crate::archive_retention::MAX_RETENTION_DAYS_IN_UI;
 use crate::icon::{icon, name as icons};
 use crate::text_input::{TextInput, TextInputEvent};
 use crate::theme::theme;
@@ -18,6 +20,7 @@ pub(super) struct SessionsSection {
     promote_attention_sessions: bool,
     keep_awake_while_working: bool,
     usage_counting_enabled: bool,
+    archive_retention_days: u64,
 }
 
 impl SessionsSection {
@@ -28,6 +31,7 @@ impl SessionsSection {
         promote_attention_sessions: bool,
         keep_awake_while_working: bool,
         usage_counting_enabled: bool,
+        archive_retention_days: u64,
     ) -> Self {
         let draft_input =
             cx.new(|cx| TextInput::new(cx, "", "Add a path (e.g. tmp/pids/server.pid)"));
@@ -47,7 +51,34 @@ impl SessionsSection {
             promote_attention_sessions,
             keep_awake_while_working,
             usage_counting_enabled,
+            archive_retention_days: archive_retention_days.max(1),
         }
+    }
+
+    /// Step the retention by `delta` days, within 1 and the larger of the
+    /// UI maximum and a hand-edited value, and push it to the app.
+    fn adjust_retention(
+        &mut self,
+        delta: i64,
+        app: &WeakEntity<AppState>,
+        cx: &mut Context<SettingsWindowState>,
+    ) {
+        let upper = MAX_RETENTION_DAYS_IN_UI.max(self.archive_retention_days);
+        let next = self
+            .archive_retention_days
+            .saturating_add_signed(delta)
+            .clamp(1, upper);
+        if next == self.archive_retention_days {
+            return;
+        }
+        self.archive_retention_days = next;
+        app.update(cx, |state: &mut AppState, cx| {
+            state.pending_action =
+                Some(crate::SettingsAction::UpdateArchiveRetentionDays(next).into());
+            cx.notify();
+        })
+        .ok();
+        cx.notify();
     }
 
     fn push_cleanup_paths(
@@ -278,6 +309,77 @@ impl SessionsSection {
                     .child("Count time spent on each tab (stays on this Mac)"),
             );
 
+        let days = self.archive_retention_days;
+        let retention_upper = MAX_RETENTION_DAYS_IN_UI.max(days);
+        let stepper_button = |id: &'static str, label: &'static str, enabled: bool| {
+            let base = div()
+                .id(SharedString::from(id))
+                .w(px(28.0))
+                .h(px(24.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(6.0))
+                .border_1()
+                .border_color(theme().border_default)
+                .bg(theme().bg_sunken)
+                .text_size(px(14.0))
+                .text_color(if enabled {
+                    theme().text_primary
+                } else {
+                    theme().text_dim
+                })
+                .child(label);
+            if enabled {
+                base.cursor_pointer().hover(|s| s.bg(theme().bg_raised))
+            } else {
+                base.hover(|s| s)
+            }
+        };
+        let retention_minus = stepper_button("archive-retention-minus", "−", days > 1)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _event, _window, cx| {
+                    cx.stop_propagation();
+                    this.sessions.adjust_retention(-1, &this.app, cx);
+                }),
+            );
+        let retention_plus = stepper_button("archive-retention-plus", "+", days < retention_upper)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _event, _window, cx| {
+                    cx.stop_propagation();
+                    this.sessions.adjust_retention(1, &this.app, cx);
+                }),
+            );
+        let retention_readout = div()
+            .min_w(px(64.0))
+            .h(px(24.0))
+            .px(px(6.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(6.0))
+            .bg(theme().bg_surface)
+            .text_size(px(12.0))
+            .text_color(theme().text_primary)
+            .child(if days == 1 {
+                "1 day".to_string()
+            } else {
+                format!("{days} days")
+            });
+        let retention_row = labeled_row(
+            "Keep archives for",
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .child(retention_minus)
+                .child(retention_readout)
+                .child(retention_plus),
+        );
+
         let add_button = div()
             .id("cleanup-add")
             .cursor_pointer()
@@ -336,6 +438,13 @@ impl SessionsSection {
                 "Tab usage counts seconds each tab, the Changes panel and the \
                      Scratch Pad are visible while Allele is focused. Totals are \
                      in ~/.allele/tab-usage.json and are never sent anywhere.",
+            ))
+            .child(card().child(retention_row))
+            .child(section_note(
+                "Discarded sessions are kept as archives you can restore. After \
+                     this many days each archive is deleted for good, together \
+                     with its copy in ~/.allele/trash. Checked at launch and \
+                     hourly.",
             ))
             .child(section_note(
                 "Cleanup paths — deleted from each new session clone. \

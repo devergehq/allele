@@ -361,6 +361,9 @@ pub enum SettingsAction {
     /// Toggle the local tab-usage counters (DEV-1265). Takes effect at once:
     /// the handler samples, so no time after the toggle is credited.
     UpdateUsageCounting(bool),
+    /// Set `archive_retention_days` (DEV-1472) and sweep at once, so a
+    /// shorter period applies now rather than at the next hourly sweep.
+    UpdateArchiveRetentionDays(u64),
     /// Replace the global terminal font size and persist. Emitted by the
     /// Settings window, by Cmd+=/Cmd+- (as a clamped new value), and by
     /// Cmd+0 (reset to DEFAULT_FONT_SIZE). The handler clamps again,

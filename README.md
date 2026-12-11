@@ -72,7 +72,7 @@ If that's not you, you're probably better served by tmux, iTerm2 split panes, or
 ### Workspaces
 - Instant APFS `clonefile(2)` COW clones — zero disk cost until modified
 - Auto-trust in `~/.claude.json` at clone creation
-- Trash system with 14-day TTL auto-purge (no instant deletion)
+- Archive retention: an archive, its ref and its trash copy are deleted together after `archive_retention_days` (default 14), checked at launch and hourly
 - Orphan sweep for leaked clones on startup
 - Dirty-state confirmation before cloning
 

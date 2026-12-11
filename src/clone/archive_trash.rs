@@ -125,7 +125,7 @@ pub fn remove_session_trash(project_name: &str, session_ids: &[String]) -> usize
 /// deleting inside the same entry at the same moment, so an entry that is
 /// already gone counts as removed, and a walk that lost a race is retried
 /// once.
-fn remove_entry(entry: &Path) -> std::io::Result<()> {
+pub(super) fn remove_entry(entry: &Path) -> std::io::Result<()> {
     let first = match std::fs::symlink_metadata(entry) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(e),
