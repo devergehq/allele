@@ -27,6 +27,9 @@ use tracing::warn;
 
 use crate::errors::AlleleError;
 
+mod archive_check;
+pub use archive_check::{archive_covers_worktree, archive_session_complete, paths_held_by_git};
+
 pub mod snapshot;
 
 /// Build a `git` command with the standard Allele environment — inline

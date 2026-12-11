@@ -102,6 +102,16 @@ pub struct ProjectSettings {
     /// DEV-485.
     #[serde(default)]
     pub path_prepend: Vec<String>,
+
+    // --- workspace cleanup ---------------------------------------------------
+    /// Extra paths, relative to a session's clone, that this project adds to
+    /// the global `session_cleanup_paths` (e.g. a 13 GB `build/`). They are
+    /// removed at the same points as the global list: right after cloning,
+    /// and from the trash entry when a discarded workspace moves to trash.
+    /// Restore never reads from trash, so stripping rebuildable output there
+    /// costs nothing (DEV-1473). See [`ProjectSettings::cleanup_paths`].
+    #[serde(default)]
+    pub session_cleanup_paths: Vec<String>,
 }
 
 impl ProjectSettings {
@@ -109,6 +119,27 @@ impl ProjectSettings {
     pub fn resolved_remote(&self) -> &str {
         self.remote.as_deref().unwrap_or("origin")
     }
+
+    /// The cleanup list for this project's sessions: the `global`
+    /// `session_cleanup_paths` followed by this project's own, trimmed, with
+    /// blanks and duplicates dropped. Global entries keep their order and come
+    /// first, so adding a project list never reorders what already ran.
+    pub fn cleanup_paths(&self, global: &[String]) -> Vec<String> {
+        merge_cleanup_paths(global, &self.session_cleanup_paths)
+    }
+}
+
+/// Merge two cleanup lists (DEV-1473). See [`ProjectSettings::cleanup_paths`].
+pub fn merge_cleanup_paths(global: &[String], project: &[String]) -> Vec<String> {
+    let mut merged: Vec<String> = Vec::with_capacity(global.len() + project.len());
+    for raw in global.iter().chain(project) {
+        let path = raw.trim().trim_end_matches('/');
+        if path.is_empty() || merged.iter().any(|p| p == path) {
+            continue;
+        }
+        merged.push(path.to_string());
+    }
+    merged
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1323,6 +1354,67 @@ mod tests {
         let back: ProjectSettings = serde_json::from_str(&json).expect("should deserialize");
         assert_eq!(back.env, original.env);
         assert_eq!(back.path_prepend, original.path_prepend);
+    }
+
+    // --- DEV-1473: per-project cleanup paths -----------------------------------
+
+    fn strings(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn legacy_project_settings_have_no_project_cleanup_paths() {
+        let p: ProjectSettings = serde_json::from_str("{}").expect("should deserialize");
+        assert!(p.session_cleanup_paths.is_empty());
+        // With nothing of its own, a project gets exactly the global list.
+        let global = default_session_cleanup_paths();
+        assert_eq!(p.cleanup_paths(&global), global);
+    }
+
+    #[test]
+    fn project_cleanup_paths_round_trip_inside_a_saved_project() {
+        let json = r#"{ "id": "p1", "name": "porch", "source_path": "/src/porch",
+                        "settings": { "session_cleanup_paths": ["build", "dist"] } }"#;
+        let saved: ProjectSave = serde_json::from_str(json).expect("should deserialize");
+        assert_eq!(
+            saved.settings.session_cleanup_paths,
+            strings(&["build", "dist"])
+        );
+        let back: ProjectSave =
+            serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap();
+        assert_eq!(
+            back.settings.session_cleanup_paths,
+            saved.settings.session_cleanup_paths
+        );
+    }
+
+    #[test]
+    fn project_cleanup_paths_follow_the_global_list() {
+        let global = strings(&[".next", "target"]);
+        let project = ProjectSettings {
+            session_cleanup_paths: strings(&["build", "out/cache"]),
+            ..Default::default()
+        };
+        assert_eq!(
+            project.cleanup_paths(&global),
+            strings(&[".next", "target", "build", "out/cache"])
+        );
+    }
+
+    #[test]
+    fn merged_cleanup_paths_drop_duplicates_blanks_and_trailing_slashes() {
+        let merged = merge_cleanup_paths(
+            &strings(&["target", " .next ", ""]),
+            &strings(&["target/", "build/", "  ", "build", ".next"]),
+        );
+        assert_eq!(merged, strings(&["target", ".next", "build"]));
+    }
+
+    #[test]
+    fn an_empty_global_list_still_strips_project_paths() {
+        // A user who cleared the global list has not opted a project out.
+        let merged = merge_cleanup_paths(&[], &strings(&["build"]));
+        assert_eq!(merged, strings(&["build"]));
     }
 
     // --- DEV-428: a settings file that does not parse --------------------------

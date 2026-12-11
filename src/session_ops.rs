@@ -166,7 +166,9 @@ impl AppState {
         let base_branch = project.settings.default_branch.clone();
         let session_remote = project.settings.resolved_remote().to_string();
         let pull_before_clone = self.user_settings.git_pull_before_new_session;
-        let cleanup_paths_for_task = self.user_settings.session_cleanup_paths.clone();
+        let cleanup_paths_for_task = project
+            .settings
+            .cleanup_paths(&self.user_settings.session_cleanup_paths);
         // Two copies: one moves into the background clonefile closure (where
         // it's used as the short-ID source), the other is captured by the
         // main-thread update_in closure to set Session.id.
@@ -558,7 +560,9 @@ impl AppState {
         let display_label_for_task = display_label.clone();
         let agent_id_for_task = agent_id.clone();
         let pull_before_clone = self.user_settings.git_pull_before_new_session;
-        let cleanup_paths_for_task = self.user_settings.session_cleanup_paths.clone();
+        let cleanup_paths_for_task = project
+            .settings
+            .cleanup_paths(&self.user_settings.session_cleanup_paths);
         // An explicitly named branch always wins; the project's default branch
         // is only the base for sessions that did not name one (DEV-691).
         let base_branch = project.settings.default_branch.clone();
@@ -1568,6 +1572,11 @@ impl AppState {
         // Captured before drop(removed) / end of &mut project borrow.
         let canonical_for_task = project.source_path.clone();
         let session_id_for_task = removed.id.clone();
+        // Global and project strip paths together (DEV-1473), stripped from
+        // the trash entry once the workspace has moved there.
+        let rebuildable_for_task = project
+            .settings
+            .cleanup_paths(&self.user_settings.session_cleanup_paths);
 
         // Preserve the session's metadata in the archive list so the
         // sidebar archive browser can show a human-readable label.
@@ -1714,7 +1723,6 @@ impl AppState {
         if let Some(clone_path) = clone_path {
             let project_idx = cursor.project_idx;
             let placeholder_id_for_task = placeholder_id.clone();
-            let rebuildable_for_task = self.user_settings.session_cleanup_paths.clone();
             cx.spawn(async move |this, cx| {
                 let delete_result = cx
                     .background_executor()
@@ -1757,16 +1765,40 @@ impl AppState {
                         }
                         // Archive the session's work into canonical
                         // before the clone is trashed. Order is
-                        // load-bearing — archive_session must run while
+                        // load-bearing — the archive must run while
                         // the clone still exists.
-                        if let Err(e) = git::archive_session(
+                        //
+                        // Only a complete archive (auto-commit and fetch
+                        // both succeeded) lets the trash copy be stripped
+                        // to git-ignored files (DEV-1473); otherwise it
+                        // keeps everything but the cleanup paths, as it
+                        // always has.
+                        match git::archive_session_complete(
                             &canonical_for_task,
                             &clone_path,
                             &session_id_for_task,
                         ) {
-                            warn!("archive_session failed for {session_id_for_task}: {e}");
+                            Ok(()) => {
+                                // No cleanup list here: the strip below
+                                // removes it, so two threads never strip
+                                // the same entry at once.
+                                let entry = clone::trash_clone(&clone_path, &[])?;
+                                clone::archive_trash::spawn_strip_to_ignored(
+                                    entry,
+                                    canonical_for_task,
+                                    session_id_for_task,
+                                    rebuildable_for_task,
+                                );
+                                Ok(())
+                            }
+                            Err(e) => {
+                                warn!(
+                                    "archive_session failed for {session_id_for_task}: {e} \
+                                     — keeping the full trash copy"
+                                );
+                                clone::trash_clone(&clone_path, &rebuildable_for_task).map(|_| ())
+                            }
                         }
-                        clone::trash_clone(&clone_path, &rebuildable_for_task).map(|_| ())
                     })
                     .await;
 
@@ -2172,7 +2204,15 @@ impl AppState {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (session_id, conversation_id, branch_name, project_source, project_name, remote) = {
+        let (
+            session_id,
+            conversation_id,
+            branch_name,
+            project_source,
+            project_name,
+            remote,
+            cleanup_paths,
+        ) = {
             let Some(project) = self.projects.get(cursor.project_idx) else {
                 return;
             };
@@ -2186,10 +2226,12 @@ impl AppState {
                 project.source_path.clone(),
                 project.name.clone(),
                 project.settings.resolved_remote().to_string(),
+                project
+                    .settings
+                    .cleanup_paths(&self.user_settings.session_cleanup_paths),
             )
         };
         let settings = self.user_settings.sync.clone();
-        let cleanup_paths = self.user_settings.session_cleanup_paths.clone();
 
         self.sync_notice = Some("Setting up the pulled session\u{2026}".to_string());
         cx.notify();

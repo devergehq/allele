@@ -41,6 +41,7 @@ Each project carries a `ProjectSettings` (`src/settings.rs`), persisted in
 | `shutdown`            | Session-end hook command (see below).                                     |
 | `env`                 | Environment variables for every process a session spawns (see below).     |
 | `path_prepend`        | Directories pushed onto the front of `PATH` (see below).                  |
+| `session_cleanup_paths` | Extra paths, relative to the clone, stripped for this project on top of the global `session_cleanup_paths` (see [Discard](#end-to-end-flow)). |
 
 The middle three (`terminals`, `startup`, `shutdown`) are the **session
 orchestration** fields. They moved here from `allele.json` in the June 2026
@@ -419,5 +420,21 @@ reads these directories through symlinks and won't overwrite them.
 2. Drop the session (kills the PTY process group).
 3. Off-thread: run `shutdown` in the clone → archive the session branch into
    canonical (`refs/allele/archive/<id>`) → trash the clone.
+4. Off-thread: strip the trash copy. Restore reads the archive ref and
+   re-clones canonical, never the trash copy, so the copy only needs what git
+   cannot restore. If the archive was complete (both the auto-commit and the
+   fetch succeeded) **and** the trash copy is a clean worktree whose `HEAD` is
+   the archived commit, the copy is stripped to **git-ignored files only**.
+   Removed: tracked files, untracked non-ignored files, the global plus the
+   project's `session_cleanup_paths` (e.g. `["build"]`), every `node_modules`
+   and a top-level `vendor`. Kept: `.env`-style local state, `.git` (stashes
+   and other local branches live only there), submodule directories, and files
+   flagged `assume-unchanged` / `skip-worktree`. Otherwise the copy is kept
+   whole apart from the cleanup paths.
+
+**Delete archive / Delete all archives** delete the archive ref, then remove
+that session's `~/.allele/trash/<project>-<id8>-*` entry off the UI thread.
+An entry that cannot be removed is logged and left for the TTL purge; an
+archive whose ref could not be deleted keeps its trash entry.
 
 (Plain **close** / **suspend** keep the clone and do **not** run `shutdown`.)

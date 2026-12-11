@@ -1593,7 +1593,9 @@ impl AppState {
         // of delete so this completes near-instantly. The trash purge at
         // startup handles actual deletion asynchronously.
         if !clone_paths.is_empty() {
-            let rebuildable = self.user_settings.session_cleanup_paths.clone();
+            let rebuildable = project
+                .settings
+                .cleanup_paths(&self.user_settings.session_cleanup_paths);
             cx.spawn(async move |_this, cx| {
                 cx.background_executor()
                     .spawn(async move {
