@@ -1765,16 +1765,40 @@ impl AppState {
                         }
                         // Archive the session's work into canonical
                         // before the clone is trashed. Order is
-                        // load-bearing — archive_session must run while
+                        // load-bearing — the archive must run while
                         // the clone still exists.
-                        if let Err(e) = git::archive_session(
+                        //
+                        // Only a complete archive (auto-commit and fetch
+                        // both succeeded) lets the trash copy be stripped
+                        // to git-ignored files (DEV-1473); otherwise it
+                        // keeps everything but the cleanup paths, as it
+                        // always has.
+                        match git::archive_session_complete(
                             &canonical_for_task,
                             &clone_path,
                             &session_id_for_task,
                         ) {
-                            warn!("archive_session failed for {session_id_for_task}: {e}");
+                            Ok(()) => {
+                                // No cleanup list here: the strip below
+                                // removes it, so two threads never strip
+                                // the same entry at once.
+                                let entry = clone::trash_clone(&clone_path, &[])?;
+                                clone::archive_trash::spawn_strip_to_ignored(
+                                    entry,
+                                    canonical_for_task,
+                                    session_id_for_task,
+                                    rebuildable_for_task,
+                                );
+                                Ok(())
+                            }
+                            Err(e) => {
+                                warn!(
+                                    "archive_session failed for {session_id_for_task}: {e} \
+                                     — keeping the full trash copy"
+                                );
+                                clone::trash_clone(&clone_path, &rebuildable_for_task).map(|_| ())
+                            }
                         }
-                        clone::trash_clone(&clone_path, &rebuildable_for_task).map(|_| ())
                     })
                     .await;
 

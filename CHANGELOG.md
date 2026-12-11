@@ -15,6 +15,7 @@ Changes on `master` awaiting the next tagged release.
 
 ### Added
 - **A project can strip its own build output when a session is discarded (DEV-1473).** Set `session_cleanup_paths` in a project's settings (for example `["build"]`) and those paths are removed alongside the global list, after cloning and from the trash copy of a discarded workspace. A porch workspace's 13 GB `build/` no longer sits in trash. Restore reads the archive, never the trash copy, so nothing is lost.
+- **A discarded workspace's trash copy now keeps only what git cannot restore (DEV-1473).** When the session was fully archived, its copy in `~/.allele/trash` is stripped to git-ignored local state such as `.env` and local databases, plus `.git`. Tracked files, build output, `node_modules` and `vendor` are removed, since restore gets all of them from the archive and the project. If the archive could not be confirmed complete, the copy is kept whole apart from the cleanup paths.
 
 ### Changed
 - **Delete archive and Delete all archives now also delete the session's copy in `~/.allele/trash` (DEV-1473).** The removal runs in the background; if it fails, the archive is still deleted and the copy waits for the usual trash expiry.

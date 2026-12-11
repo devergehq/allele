@@ -212,7 +212,7 @@ pub(crate) const SETTINGS: &[SettingDoc] = &[
     doc(
         "projects[].settings.session_cleanup_paths",
         "string[]",
-        "Extra paths, relative to the clone, added to the global `session_cleanup_paths` for this project only (e.g. a large `build/`). Removed at the same points: after cloning and when a discarded workspace moves to trash. Restore reads the archive ref, never the trash copy.",
+        "Extra paths, relative to the clone, added to the global `session_cleanup_paths` for this project only (e.g. a large `build/`). Removed at the same points: after cloning and when a discarded workspace moves to trash. A fully archived trash copy is further stripped to git-ignored files; restore reads the archive ref, never the trash copy.",
     ),
     // Agents
     doc(

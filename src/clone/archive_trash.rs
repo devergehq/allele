@@ -139,6 +139,189 @@ fn remove_entry(entry: &Path) -> std::io::Result<()> {
     }
 }
 
+// --- Strip on discard: keep only what git cannot restore ----------------------
+
+/// Dependency folders removed from a fully archived trash copy on top of the
+/// cleanup list. Restore re-clones canonical, so it gets these from there.
+/// `node_modules` goes at any depth (monorepo packages each have one);
+/// `vendor` only at the top, where Composer and Bundler put it — a nested
+/// `vendor` is as likely to be someone's own code as a dependency cache.
+const DEPENDENCY_DIR_ANY_DEPTH: &str = "node_modules";
+const DEPENDENCY_DIRS_TOP_LEVEL: &[&str] = &["vendor"];
+
+/// What [`strip_to_ignored`] did to a trash entry.
+#[derive(Debug, PartialEq, Eq)]
+pub enum StripOutcome {
+    /// The archive covers the worktree: git-held files, the cleanup paths
+    /// and dependency folders were removed. `files` counts the git-held
+    /// files deleted.
+    StrippedToIgnored { files: usize },
+    /// The archive could not be shown to cover the worktree, so only the
+    /// cleanup paths were removed and everything else was kept. Carries why.
+    KeptFull(String),
+}
+
+/// Strip a discarded workspace's trash `entry` down to the files git does
+/// not hold — `.env`, local databases and the like (DEV-1473).
+///
+/// Discard archives the session as `refs/allele/archive/<session_id>` in
+/// `canonical`, and restore re-clones canonical and checks that ref out, so
+/// tracked files, untracked non-ignored files and dependency folders in the
+/// trash copy are duplicates. Before deleting any of them this re-proves,
+/// inside the entry itself, that the archive covers it
+/// ([`crate::git::archive_covers_worktree`]): a clean worktree whose `HEAD`
+/// is the archived commit. If that cannot be shown, only `cleanup` (the
+/// merged `session_cleanup_paths`, which discard has always stripped) is
+/// removed and the rest is kept whole.
+///
+/// What is never removed:
+/// - `.git` — stashes, other local branches and the reflog live only there,
+///   and it is mostly APFS-shared with canonical, so it costs little;
+/// - submodule directories, and files flagged `assume-unchanged` or
+///   `skip-worktree`, whose working copy git does not vouch for;
+/// - anything reached through a symlinked directory.
+///
+/// Blocking, paced I/O. Call it off the UI thread.
+pub fn strip_to_ignored(
+    entry: &Path,
+    canonical: &Path,
+    session_id: &str,
+    cleanup: &[String],
+) -> StripOutcome {
+    // Prove coverage and list git's paths before deleting anything: both need
+    // the worktree as it was archived.
+    let listed = crate::git::archive_covers_worktree(canonical, entry, session_id)
+        .and_then(|()| crate::git::paths_held_by_git(entry));
+    let paths = match listed {
+        Ok(paths) => paths,
+        Err(e) => {
+            super::strip_rebuildable(entry, cleanup);
+            let why = e.to_string();
+            warn!(
+                "Kept the full trash copy {} (only cleanup paths stripped): {why}",
+                entry.display()
+            );
+            return StripOutcome::KeptFull(why);
+        }
+    };
+
+    let files = remove_listed_files(entry, &paths);
+
+    let mut extra: Vec<String> = cleanup.to_vec();
+    extra.extend(DEPENDENCY_DIRS_TOP_LEVEL.iter().map(|d| d.to_string()));
+    super::strip_rebuildable(entry, &extra);
+    remove_dirs_named(entry, DEPENDENCY_DIR_ANY_DEPTH);
+
+    info!(
+        "Stripped trash copy {} to git-ignored files ({files} git-held file(s) removed)",
+        entry.display()
+    );
+    StripOutcome::StrippedToIgnored { files }
+}
+
+/// Run [`strip_to_ignored`] on its own thread so discard only waits for the
+/// rename into trash, as [`super::trash_clone`] does for its cleanup strip.
+pub fn spawn_strip_to_ignored(
+    entry: PathBuf,
+    canonical: PathBuf,
+    session_id: String,
+    cleanup: Vec<String>,
+) {
+    let shown = entry.display().to_string();
+    if let Err(e) = std::thread::Builder::new()
+        .name("allele-trash-strip".to_string())
+        .spawn(move || strip_to_ignored(&entry, &canonical, &session_id, &cleanup))
+    {
+        warn!("Could not start the trash strip of {shown}: {e}");
+    }
+}
+
+/// Whether `rel` is a plain relative path inside `root` with no symlinked
+/// directory above it, so deleting `root.join(rel)` stays inside `root`.
+fn stays_inside(root: &Path, rel: &Path) -> bool {
+    use std::path::Component;
+    let parts: Vec<Component> = rel.components().collect();
+    if parts.is_empty() || !parts.iter().all(|c| matches!(c, Component::Normal(_))) {
+        return false;
+    }
+    let mut ancestor = root.to_path_buf();
+    for c in &parts[..parts.len() - 1] {
+        ancestor.push(c);
+        match std::fs::symlink_metadata(&ancestor) {
+            Ok(m) if m.is_dir() => {}
+            // A symlink, a file where a directory should be, or gone.
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// Delete each listed non-directory under `root`, then the directories that
+/// leaves empty. Directories in the list (submodules) are kept. Returns how
+/// many files were deleted; one already gone is not an error.
+fn remove_listed_files(root: &Path, paths: &[PathBuf]) -> usize {
+    let mut pacer = super::Pacer::new();
+    let mut removed = 0usize;
+    let mut parents: std::collections::BTreeSet<PathBuf> = Default::default();
+    for rel in paths {
+        if !stays_inside(root, rel) {
+            continue;
+        }
+        let target = root.join(rel);
+        match std::fs::symlink_metadata(&target) {
+            Ok(m) if m.is_dir() => continue,
+            Ok(_) => {}
+            Err(_) => continue,
+        }
+        match std::fs::remove_file(&target) {
+            Ok(()) => {
+                removed += 1;
+                pacer.account(1);
+                let mut dir = rel.parent();
+                while let Some(d) = dir.filter(|d| !d.as_os_str().is_empty()) {
+                    parents.insert(d.to_path_buf());
+                    dir = d.parent();
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => warn!("strip: could not remove {}: {e}", target.display()),
+        }
+    }
+    // Deepest first, so a parent is tried after its children. `remove_dir`
+    // only removes an empty directory, so any that still holds an ignored
+    // file stays.
+    let mut parents: Vec<PathBuf> = parents.into_iter().collect();
+    parents.sort_by_key(|p| std::cmp::Reverse(p.components().count()));
+    for dir in parents {
+        let _ = std::fs::remove_dir(root.join(dir));
+    }
+    removed
+}
+
+/// Remove every directory called `name` under `root`, at any depth. Never
+/// follows a symlink, and never enters `.git`.
+fn remove_dirs_named(root: &Path, name: &str) {
+    let Ok(read) = std::fs::read_dir(root) else {
+        return;
+    };
+    for child in read.flatten() {
+        let Ok(kind) = child.file_type() else {
+            continue;
+        };
+        if !kind.is_dir() || kind.is_symlink() || child.file_name() == ".git" {
+            continue;
+        }
+        let path = child.path();
+        if child.file_name() == name {
+            if let Err(e) = remove_entry(&path) {
+                warn!("strip: could not remove {}: {e}", path.display());
+            }
+        } else {
+            remove_dirs_named(&path, name);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -314,5 +497,222 @@ mod tests {
         let trash = tempfile::tempdir().unwrap();
         let gone = trash.path().join("porch-0501a6cd-1795952695");
         assert!(remove_entry(&gone).is_ok());
+    }
+
+    // --- strip_to_ignored: real git, end to end ---------------------------
+
+    fn git(dir: &Path, args: &[&str]) {
+        let out = std::process::Command::new("git")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .arg("-C")
+            .arg(dir)
+            .args([
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "user.name=t",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .expect("spawn git");
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    fn write(root: &Path, rel: &str, body: &str) {
+        let p = root.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, body).unwrap();
+    }
+
+    const ID: &str = "5e55a0de-strip-test";
+
+    /// A canonical repo and a session clone of it, with tracked source,
+    /// ignored local state, ignored build output and dependency folders,
+    /// plus an untracked non-ignored file for the auto-commit to pick up.
+    /// Returns (tempdir guard, canonical, clone).
+    fn discarded_workspace() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let base = tempfile::tempdir().unwrap();
+        let canonical = base.path().join("canonical");
+        fs::create_dir(&canonical).unwrap();
+        write(
+            &canonical,
+            ".gitignore",
+            ".env\n*.db\nbuild/\nnode_modules/\n/vendor/\nlib/vendor/\n",
+        );
+        write(&canonical, "README.md", "readme");
+        write(&canonical, "src/main.rs", "fn main() {}");
+        write(&canonical, "src/deep/mod.rs", "// mod");
+        git(&canonical, &["init", "--quiet", "-b", "master"]);
+        git(&canonical, &["add", "-A"]);
+        git(&canonical, &["commit", "--quiet", "-m", "base"]);
+
+        let clone = base.path().join("clone");
+        git(
+            base.path(),
+            &["clone", "--quiet", "--local", "canonical", "clone"],
+        );
+        crate::git::create_session_branch(&clone, ID).unwrap();
+
+        // Local state git cannot restore.
+        write(&clone, ".env", "SECRET=1");
+        write(&clone, "src/local.db", "rows");
+        // Rebuildable output and dependency folders (all ignored).
+        write(&clone, "build/out.bin", "13GB");
+        write(&clone, "node_modules/left-pad/index.js", "x");
+        write(&clone, "packages/app/node_modules/dep/index.js", "x");
+        write(&clone, "vendor/autoload.php", "x");
+        write(&clone, "lib/vendor/local.php", "x");
+        // Session work: an edit and a new, untracked, non-ignored file.
+        write(&clone, "src/main.rs", "fn main() { work() }");
+        write(&clone, "notes/todo.md", "new file");
+        (base, canonical, clone)
+    }
+
+    fn cleanup() -> Vec<String> {
+        vec!["build".to_string(), "target".to_string()]
+    }
+
+    #[test]
+    fn a_fully_archived_copy_keeps_only_ignored_local_state() {
+        let (_base, canonical, clone) = discarded_workspace();
+        crate::git::archive_session_complete(&canonical, &clone, ID).unwrap();
+
+        let outcome = strip_to_ignored(&clone, &canonical, ID, &cleanup());
+
+        // README, .gitignore, src/main.rs, src/deep/mod.rs, notes/todo.md.
+        assert_eq!(outcome, StripOutcome::StrippedToIgnored { files: 5 });
+        for gone in [
+            "README.md",
+            ".gitignore",
+            "src/main.rs",
+            "src/deep",
+            "notes",
+            "build",
+            "node_modules",
+            "packages/app/node_modules",
+            "vendor",
+        ] {
+            assert!(!clone.join(gone).exists(), "{gone} should be stripped");
+        }
+        for kept in [".env", "src/local.db", "lib/vendor/local.php", ".git"] {
+            assert!(clone.join(kept).exists(), "{kept} must be kept");
+        }
+    }
+
+    #[test]
+    fn a_change_made_after_the_archive_keeps_the_full_copy() {
+        let (_base, canonical, clone) = discarded_workspace();
+        crate::git::archive_session_complete(&canonical, &clone, ID).unwrap();
+        write(&clone, "src/main.rs", "edited after archive");
+
+        let outcome = strip_to_ignored(&clone, &canonical, ID, &cleanup());
+
+        assert!(matches!(outcome, StripOutcome::KeptFull(_)), "{outcome:?}");
+        assert!(clone.join("src/main.rs").exists());
+        assert!(clone.join("README.md").exists());
+        assert!(clone.join("node_modules").exists());
+        // The cleanup list is still stripped, as discard always did.
+        assert!(!clone.join("build").exists());
+    }
+
+    #[test]
+    fn a_copy_that_was_never_archived_is_kept() {
+        let (_base, canonical, clone) = discarded_workspace();
+        git(&clone, &["add", "-A"]);
+        git(&clone, &["commit", "--quiet", "-m", "work"]);
+
+        let outcome = strip_to_ignored(&clone, &canonical, ID, &cleanup());
+
+        assert!(matches!(outcome, StripOutcome::KeptFull(_)), "{outcome:?}");
+        assert!(clone.join("src/main.rs").exists());
+    }
+
+    #[test]
+    fn a_commit_newer_than_the_archive_keeps_the_full_copy() {
+        let (_base, canonical, clone) = discarded_workspace();
+        crate::git::archive_session_complete(&canonical, &clone, ID).unwrap();
+        write(&clone, "later.txt", "after");
+        git(&clone, &["add", "-A"]);
+        git(&clone, &["commit", "--quiet", "-m", "later"]);
+
+        let outcome = strip_to_ignored(&clone, &canonical, ID, &cleanup());
+
+        assert!(matches!(outcome, StripOutcome::KeptFull(_)), "{outcome:?}");
+        assert!(clone.join("later.txt").exists());
+    }
+
+    #[test]
+    fn an_assume_unchanged_file_is_never_stripped() {
+        let (_base, canonical, clone) = discarded_workspace();
+        crate::git::archive_session_complete(&canonical, &clone, ID).unwrap();
+        // Hidden local edit: status no longer reports it.
+        git(&clone, &["update-index", "--assume-unchanged", "README.md"]);
+        write(&clone, "README.md", "local only");
+
+        strip_to_ignored(&clone, &canonical, ID, &cleanup());
+
+        assert_eq!(
+            fs::read_to_string(clone.join("README.md")).unwrap(),
+            "local only"
+        );
+        assert!(!clone.join("src/main.rs").exists());
+    }
+
+    #[test]
+    fn a_tracked_symlink_is_unlinked_and_its_target_kept() {
+        let (base, canonical, clone) = discarded_workspace();
+        let outside = base.path().join("outside");
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join("keep"), "x").unwrap();
+        std::os::unix::fs::symlink(&outside, clone.join("linked")).unwrap();
+        crate::git::archive_session_complete(&canonical, &clone, ID).unwrap();
+
+        strip_to_ignored(&clone, &canonical, ID, &cleanup());
+
+        assert!(fs::symlink_metadata(clone.join("linked")).is_err());
+        assert!(outside.join("keep").exists());
+    }
+
+    #[test]
+    fn a_failed_auto_commit_fails_the_archive_but_still_fetches() {
+        let (_base, canonical, clone) = discarded_workspace();
+        // A held index lock makes `git add` fail.
+        fs::write(clone.join(".git/index.lock"), "").unwrap();
+
+        let result = crate::git::archive_session_complete(&canonical, &clone, ID);
+
+        assert!(result.is_err());
+        // The committed history was archived anyway.
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&canonical)
+            .args(["rev-parse", "--verify", &crate::git::archive_ref_name(ID)])
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        // And a strip on that copy keeps it whole.
+        fs::remove_file(clone.join(".git/index.lock")).unwrap();
+        let outcome = strip_to_ignored(&clone, &canonical, ID, &cleanup());
+        assert!(matches!(outcome, StripOutcome::KeptFull(_)), "{outcome:?}");
+        assert!(clone.join("notes/todo.md").exists());
+    }
+
+    #[test]
+    fn stays_inside_rejects_escapes_and_symlinked_parents() {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir(root.path().join("real")).unwrap();
+        std::os::unix::fs::symlink("/tmp", root.path().join("link")).unwrap();
+        assert!(stays_inside(root.path(), Path::new("real/file")));
+        assert!(stays_inside(root.path(), Path::new("top-level")));
+        assert!(!stays_inside(root.path(), Path::new("link/file")));
+        assert!(!stays_inside(root.path(), Path::new("../file")));
+        assert!(!stays_inside(root.path(), Path::new("/etc/hosts")));
+        assert!(!stays_inside(root.path(), Path::new("")));
     }
 }
