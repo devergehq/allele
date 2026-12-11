@@ -669,12 +669,16 @@ impl AppState {
                     // silently skip half the list.
                     let entries = std::mem::take(&mut project.archives);
                     let total = entries.len();
+                    let mut deleted: Vec<String> = Vec::with_capacity(total);
                     for entry in entries {
                         match git::delete_ref(
                             &project.source_path,
                             &git::archive_ref_name(&entry.id),
                         ) {
-                            Ok(()) => info!("Deleted archive ref for {}", entry.id),
+                            Ok(()) => {
+                                info!("Deleted archive ref for {}", entry.id);
+                                deleted.push(entry.id);
+                            }
                             Err(e) => {
                                 // Keep the row: the ref still exists, and
                                 // dropping it from the list would strand it
@@ -690,6 +694,10 @@ impl AppState {
                         total - failed,
                         project.name
                     );
+                    // Only archives whose ref is gone lose their trash copy:
+                    // a row kept for retry keeps its safety net too.
+                    let project_name = project.name.clone();
+                    remove_archive_trash(project_name, deleted, cx);
                 }
                 self.mark_state_dirty();
                 cx.notify();
@@ -702,12 +710,20 @@ impl AppState {
                 if let Some(project) = self.projects.get_mut(project_idx) {
                     if let Some(entry) = project.archives.get(archive_idx) {
                         let session_id = entry.id.clone();
-                        let _ = git::delete_ref(
+                        match git::delete_ref(
                             &project.source_path,
                             &git::archive_ref_name(&session_id),
-                        );
+                        ) {
+                            Ok(()) => {
+                                info!("Deleted archive ref for {session_id}");
+                                remove_archive_trash(project.name.clone(), vec![session_id], cx);
+                            }
+                            // The row goes either way, as it always has; the
+                            // trash copy stays for the TTL purge, so a ref
+                            // that survived still has its safety net.
+                            Err(e) => warn!("delete_ref failed for archive {session_id}: {e}"),
+                        }
                         project.archives.remove(archive_idx);
-                        info!("Deleted archive ref for {session_id}");
                     }
                 }
                 self.mark_state_dirty();
@@ -732,7 +748,9 @@ impl AppState {
                 let orchestration = entry.orchestration();
                 let source_path = project.source_path.clone();
                 let project_name = project.name.clone();
-                let cleanup_paths = self.user_settings.session_cleanup_paths.clone();
+                let cleanup_paths = project
+                    .settings
+                    .cleanup_paths(&self.user_settings.session_cleanup_paths);
                 let project_name_for_ui = project_name.clone();
 
                 // Resolve the agent the same way a fresh session would — the
@@ -1639,6 +1657,32 @@ fn session_from_archive(
         Some(clone_path),
         orchestration,
     )
+}
+
+/// Delete the `~/.allele/trash` entries of archives whose ref was just
+/// deleted (DEV-1473). Restore only reads the ref, so with the ref gone the
+/// trash copy is dead weight — up to 15 GB a session.
+///
+/// The removal walks whole trees, so it runs on the background executor,
+/// never the UI thread. Failures are logged inside and never reach the
+/// caller: the ref deletion has already happened and must not be undone or
+/// held up by this.
+fn remove_archive_trash(
+    project_name: String,
+    session_ids: Vec<String>,
+    cx: &mut Context<AppState>,
+) {
+    if session_ids.is_empty() {
+        return;
+    }
+    cx.spawn(async move |_this, cx| {
+        cx.background_executor()
+            .spawn(async move {
+                crate::clone::archive_trash::remove_session_trash(&project_name, &session_ids)
+            })
+            .await;
+    })
+    .detach();
 }
 
 fn non_blank(value: String) -> Option<String> {

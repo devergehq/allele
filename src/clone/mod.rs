@@ -9,6 +9,8 @@ use tracing::{info, warn};
 use crate::errors::AlleleError;
 use crate::git;
 
+pub mod archive_trash;
+
 /// Number of days a trashed clone may sit before being purged on startup.
 /// Single source of truth — do not scatter copies of this value.
 pub const TRASH_TTL_DAYS: u64 = 14;

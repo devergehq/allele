@@ -41,6 +41,7 @@ Each project carries a `ProjectSettings` (`src/settings.rs`), persisted in
 | `shutdown`            | Session-end hook command (see below).                                     |
 | `env`                 | Environment variables for every process a session spawns (see below).     |
 | `path_prepend`        | Directories pushed onto the front of `PATH` (see below).                  |
+| `session_cleanup_paths` | Extra paths, relative to the clone, stripped for this project on top of the global `session_cleanup_paths` (see [Discard](#end-to-end-flow)). |
 
 The middle three (`terminals`, `startup`, `shutdown`) are the **session
 orchestration** fields. They moved here from `allele.json` in the June 2026
@@ -418,6 +419,15 @@ reads these directories through symlinks and won't overwrite them.
 1. Resolve the `shutdown` command on the UI thread.
 2. Drop the session (kills the PTY process group).
 3. Off-thread: run `shutdown` in the clone → archive the session branch into
-   canonical (`refs/allele/archive/<id>`) → trash the clone.
+   canonical (`refs/allele/archive/<id>`) → trash the clone. The global
+   `session_cleanup_paths` plus the project's own `session_cleanup_paths`
+   (e.g. `["build"]`) are stripped from the trash entry. Restore reads the
+   archive ref, never the trash copy, so this loses nothing; the trash copy
+   only keeps git-ignored files such as `.env`.
+
+**Delete archive / Delete all archives** delete the archive ref, then remove
+that session's `~/.allele/trash/<project>-<id8>-*` entry off the UI thread.
+An entry that cannot be removed is logged and left for the TTL purge; an
+archive whose ref could not be deleted keeps its trash entry.
 
 (Plain **close** / **suspend** keep the clone and do **not** run `shutdown`.)
