@@ -1,6 +1,8 @@
 name: Release
 
-# Builds an unsigned macOS .app bundle and publishes it as a GitHub Release.
+# Builds the macOS .app bundle, signs it with Developer ID and notarises it (or
+# ad-hoc signs it when the signing secrets are absent), and publishes it as a
+# GitHub Release.
 #
 # Triggers:
 #   * push of a `v*` tag        — the normal release path.
@@ -99,27 +101,116 @@ jobs:
           PLIST="target/release/Allele.app/Contents/Info.plist"
           /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${{ steps.vars.outputs.version }}" "$PLIST"
 
-      - name: Ad-hoc code-sign the bundle
+      - name: Code-sign the bundle (Developer ID, or ad-hoc if no cert)
+        id: sign
+        env:
+          P12: ${{ secrets.MACOS_CERT_P12 }}
+          P12_PW: ${{ secrets.MACOS_CERT_PASSWORD }}
+          TEAM: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           set -euo pipefail
           # Bundling copies a linker-signed binary and then adds Info.plist +
-          # Resources, which invalidates that signature. Re-sign the assembled
-          # bundle (ad-hoc — no Apple Developer ID required) so Gatekeeper sees a
-          # valid signature and does not report the app as "damaged". This must be
-          # the last mutation before packaging. Full notarization (the no-prompt
-          # experience) is a later, additive step that swaps `-` for a Developer ID.
+          # Resources, which invalidates that signature, so the assembled bundle is
+          # re-signed here. This must be the last mutation before notarising.
+          #
+          # With the Developer ID secrets set, sign with the hardened runtime and a
+          # secure timestamp so the build can be notarised. Without them (e.g.
+          # before the certificate exists), fall back to ad-hoc signing so releases
+          # keep working; the next step is then skipped. See RELEASING.md.
           APP="target/release/Allele.app"
-          codesign --force --deep --sign - "$APP"
-          codesign --verify --deep --strict "$APP"
+
+          if [ -z "$P12" ]; then
+            echo "::warning::MACOS_CERT_P12 is not set — ad-hoc signing; this build will not be notarised."
+            codesign --force --deep --sign - "$APP"
+            codesign --verify --deep --strict "$APP"
+            echo "mode=adhoc" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [ -z "$P12_PW" ] || [ -z "$TEAM" ]; then
+            echo "::error::MACOS_CERT_P12 is set but MACOS_CERT_PASSWORD or APPLE_TEAM_ID is missing."
+            exit 1
+          fi
+
+          # Throwaway keychain, deleted in the cleanup step at the end of the job.
+          KC="$RUNNER_TEMP/allele-signing.keychain-db"
+          KC_PW="$(uuidgen)"
+          security create-keychain -p "$KC_PW" "$KC"
+          security set-keychain-settings -lut 3600 "$KC"
+          security unlock-keychain -p "$KC_PW" "$KC"
+          printf '%s' "$P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -k "$KC" -P "$P12_PW" -f pkcs12 -T /usr/bin/codesign
+          rm -f "$RUNNER_TEMP/cert.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KC_PW" "$KC" >/dev/null
+          # Prepend our keychain to the user search list so codesign finds the identity.
+          # shellcheck disable=SC2046
+          security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
+
+          # The bundle holds a single executable (no nested frameworks or helpers),
+          # so no --deep: Apple advises signing nested code individually instead.
+          codesign --force --options runtime --timestamp \
+            --keychain "$KC" \
+            --sign "Developer ID Application" "$APP"
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          if ! codesign -dvv "$APP" 2>&1 | grep -q "^TeamIdentifier=$TEAM\$"; then
+            echo "::error::Signed bundle's TeamIdentifier does not match APPLE_TEAM_ID."
+            codesign -dvv "$APP" 2>&1 || true
+            exit 1
+          fi
+          echo "mode=developer-id" >> "$GITHUB_OUTPUT"
+
+      - name: Notarise and staple
+        if: steps.sign.outputs.mode == 'developer-id'
+        env:
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          APP="target/release/Allele.app"
+          if [ -z "$ASC_KEY_P8" ] || [ -z "$ASC_KEY_ID" ] || [ -z "$ASC_ISSUER_ID" ]; then
+            echo "::error::Developer ID signing ran but ASC_KEY_P8, ASC_KEY_ID or ASC_ISSUER_ID is missing."
+            exit 1
+          fi
+          KEY="$RUNNER_TEMP/AuthKey.p8"
+          printf '%s' "$ASC_KEY_P8" | base64 --decode > "$KEY"
+          trap 'rm -f "$KEY"' EXIT
+
+          # notarytool takes a zip; this one is only for submission. The release
+          # zip is built later, from the stapled app.
+          SUBMIT_ZIP="$RUNNER_TEMP/Allele-notarize.zip"
+          ditto -c -k --keepParent "$APP" "$SUBMIT_ZIP"
+          # Read the verdict from the JSON rather than the exit code, so a rejected
+          # submission still gets its log printed below.
+          xcrun notarytool submit "$SUBMIT_ZIP" \
+            --key "$KEY" --key-id "$ASC_KEY_ID" --issuer "$ASC_ISSUER_ID" \
+            --wait --timeout 30m --output-format json > "$RUNNER_TEMP/notary.json" || true
+          cat "$RUNNER_TEMP/notary.json"
+          STATUS="$(plutil -extract status raw -o - "$RUNNER_TEMP/notary.json" 2>/dev/null || echo unknown)"
+          if [ "$STATUS" != "Accepted" ]; then
+            SUB_ID="$(plutil -extract id raw -o - "$RUNNER_TEMP/notary.json" 2>/dev/null || true)"
+            echo "::error::Notarisation status: $STATUS"
+            [ -n "$SUB_ID" ] && xcrun notarytool log "$SUB_ID" \
+              --key "$KEY" --key-id "$ASC_KEY_ID" --issuer "$ASC_ISSUER_ID" || true
+            exit 1
+          fi
+
+          xcrun stapler staple "$APP"
+          xcrun stapler validate "$APP"
+          spctl --assess --type execute -vvv "$APP"
 
       - name: Package .app into a zip
         id: package
         run: |
           set -euo pipefail
+          # Runs after stapling, so the zip carries the notarisation ticket.
           ASSET="Allele-${{ steps.vars.outputs.tag }}-macos.zip"
           ditto -c -k --sequesterRsrc --keepParent "target/release/Allele.app" "$ASSET"
-          echo "asset=$ASSET" >> "$GITHUB_OUTPUT"
-          shasum -a 256 "$ASSET"
+          shasum -a 256 "$ASSET" | tee "$ASSET.sha256"
+          {
+            echo "asset=$ASSET"
+            echo "checksum=$ASSET.sha256"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Publish GitHub Release
         env:
@@ -129,23 +220,29 @@ jobs:
           TAG="${{ steps.vars.outputs.tag }}"
           REF="${{ steps.vars.outputs.ref }}"
           ASSET="${{ steps.package.outputs.asset }}"
+          CHECKSUM="${{ steps.package.outputs.checksum }}"
+          SIGN_MODE="${{ steps.sign.outputs.mode }}"
           PRERELEASE_FLAG=""
           [ "${{ steps.vars.outputs.prerelease }}" = "true" ] && PRERELEASE_FLAG="--prerelease"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "Release $TAG already exists — uploading/replacing asset."
-            gh release upload "$TAG" "$ASSET" --clobber
+            echo "Release $TAG already exists — uploading/replacing assets."
+            gh release upload "$TAG" "$ASSET" "$CHECKSUM" --clobber
           else
-            gh release create "$TAG" "$ASSET" \
+            gh release create "$TAG" "$ASSET" "$CHECKSUM" \
               --target "$REF" \
               --title "$TAG" \
               --generate-notes \
               $PRERELEASE_FLAG
           fi
 
-          # Prepend the macOS first-launch instructions to the (generated) notes.
-          # Idempotent: skips if already present, or if this (older) ref lacks the file.
+          # Prepend the macOS first-launch (Gatekeeper workaround) instructions to
+          # the generated notes — only for ad-hoc builds; a notarised build opens
+          # on double-click and needs none. Idempotent: skips if already present,
+          # or if this (older) ref lacks the file.
           PREAMBLE=".github/RELEASE_INSTALL.md"
-          if [ -f "$PREAMBLE" ]; then
+          if [ "$SIGN_MODE" != "adhoc" ]; then
+            echo "Build is $SIGN_MODE signed — no install-instructions prepend needed."
+          elif [ -f "$PREAMBLE" ]; then
             BODY="$(gh release view "$TAG" --json body --jq .body)"
             MARKER="$(head -n 1 "$PREAMBLE")"
             if printf '%s' "$BODY" | grep -qF "$MARKER"; then
@@ -159,3 +256,9 @@ jobs:
           else
             echo "No $PREAMBLE in this ref — skipping install-instructions prepend."
           fi
+
+      - name: Delete temporary signing keychain
+        if: always()
+        run: |
+          KC="$RUNNER_TEMP/allele-signing.keychain-db"
+          [ -f "$KC" ] && security delete-keychain "$KC" || true

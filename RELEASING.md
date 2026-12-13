@@ -69,12 +69,15 @@ over rare, giant ones so the auto-generated notes stay readable.
    git push origin vX.Y.Z
    ```
 5. **Everything after the tag push is automatic — do not do it by hand.**
-   [`release.yml`](.github/workflows/release.yml) builds the `.app`, ad-hoc signs it,
-   zips it as `Allele-vX.Y.Z-macos.zip`, creates the GitHub **pre-release** with
-   auto-generated notes, and prepends the first-launch instructions from
+   [`release.yml`](.github/workflows/release.yml) builds the `.app`, signs it with
+   Developer ID and notarises it (or ad-hoc signs it if the signing secrets are absent —
+   see [Signing & notarization](#signing--notarization)), zips it as
+   `Allele-vX.Y.Z-macos.zip` with a matching `.sha256`, and creates the GitHub
+   **pre-release** with auto-generated notes. For an ad-hoc build only, it also prepends
+   the first-launch instructions from
    [`.github/RELEASE_INSTALL.md`](.github/RELEASE_INSTALL.md).
-6. **Verify:** the Actions → Release run is green, the release exists, and the zip is
-   attached. Optionally paste curated `CHANGELOG.md` highlights above the auto PR list.
+6. **Verify:** the Actions → Release run is green, the release exists, and the zip and
+   its `.sha256` are attached. Optionally paste curated `CHANGELOG.md` highlights above the auto PR list.
 
 ## Cutting a release from an arbitrary commit (manual path)
 
@@ -98,17 +101,85 @@ gh workflow run release.yml -f tag=v0.1.0 -f ref=8f7e2be -f prerelease=true
 
 ## Signing & notarization
 
-Release bundles are **ad-hoc signed** in the workflow (`codesign --force --deep --sign -`)
-so macOS Gatekeeper accepts the signature and no longer reports the app as "damaged".
-They are **not notarised**, so first launch still shows a one-time Gatekeeper prompt —
-the workflow prepends bypass instructions ([`.github/RELEASE_INSTALL.md`](.github/RELEASE_INSTALL.md))
-to every release's notes.
+The **Code-sign** step in [`release.yml`](.github/workflows/release.yml) picks one of two
+paths, depending on whether the `MACOS_CERT_P12` secret is set:
 
-Full notarization (double-click, no prompt) is tracked in **DEV-94** for the beta
-milestone: swap the ad-hoc `-` identity for a Developer ID certificate (with
-`--options runtime`), add `xcrun notarytool submit --wait` + `xcrun stapler staple`, and
-supply the signing cert `.p12` + an App Store Connect API key as repo secrets. This is
-additive and needs no restructuring of `release.yml`.
+| | Developer ID (secrets set) | Ad-hoc (no `MACOS_CERT_P12`) |
+|---|---|---|
+| Signature | `Developer ID Application`, `--options runtime --timestamp`, from a temporary keychain | `codesign --sign -` |
+| Notarise + staple | `notarytool submit --wait` → `stapler staple` → `spctl --assess` | Skipped |
+| First launch | Double-click, no prompt | One-time Gatekeeper prompt |
+| Release notes | Generated notes only | [`.github/RELEASE_INSTALL.md`](.github/RELEASE_INSTALL.md) workaround prepended |
+| Assets | `Allele-vX.Y.Z-macos.zip` + `.zip.sha256` | Same |
+
+The ad-hoc path is the fallback that keeps releases working before the certificate exists,
+and it logs a warning. If `MACOS_CERT_P12` is set but any other secret below is missing,
+the run **fails** rather than publishing a half-signed build. The bundle has no
+entitlements: Allele isn't sandboxed and uses no JIT, and the hardened runtime applies
+only to Allele's own process, not to the shells and `claude` processes it starts.
+
+### Secrets
+
+Repo → Settings → Secrets and variables → Actions. Workflows triggered from forks never
+receive them.
+
+| Secret | Holds | Source |
+|---|---|---|
+| `MACOS_CERT_P12` | The Developer ID Application `.p12` (cert + private key), **base64** | Keychain Access → export |
+| `MACOS_CERT_PASSWORD` | The `.p12` export password | Chosen at export |
+| `APPLE_TEAM_ID` | 10-character Team ID; the signed bundle's `TeamIdentifier` must match it | developer.apple.com → Membership |
+| `ASC_KEY_P8` | App Store Connect API key `AuthKey_XXXX.p8`, **base64** | App Store Connect → Users and Access → Integrations → Team Keys (role *Developer*) |
+| `ASC_KEY_ID` | That key's Key ID | Same page |
+| `ASC_ISSUER_ID` | The Issuer ID (a UUID) | Same page |
+
+Keep the `.p12`, its password and the `.p8` in 1Password. Apple lets you download the
+`.p8` only once, and only the Account Holder can create Developer ID certificates. Set
+the secrets from the terminal. A `gh secret set` without a pipe prompts for the value,
+so nothing lands in shell history:
+
+```sh
+base64 -i DeveloperID.p12 | gh secret set MACOS_CERT_P12 -R devergehq/allele
+gh secret set MACOS_CERT_PASSWORD -R devergehq/allele
+gh secret set APPLE_TEAM_ID       -R devergehq/allele
+base64 -i AuthKey_XXXX.p8 | gh secret set ASC_KEY_P8 -R devergehq/allele
+gh secret set ASC_KEY_ID          -R devergehq/allele
+gh secret set ASC_ISSUER_ID       -R devergehq/allele
+```
+
+### Expiry and rotation
+
+- **The Developer ID certificate is valid for 5 years.** Note its expiry date (Keychain
+  Access → the certificate → *Expires*) in 1Password and on the calendar. Builds signed
+  and notarised before expiry **keep opening afterwards**, because each signature carries
+  a secure timestamp. Only *new* releases need a valid certificate.
+- **Rotating the certificate** (before expiry, or at once if the private key leaks):
+  create a new Developer ID Application certificate from a fresh CSR, export the new
+  `.p12`, then update `MACOS_CERT_P12` and `MACOS_CERT_PASSWORD`. The Team ID doesn't
+  change. Revoke the old certificate **only if it was compromised**: revoking it
+  can stop the releases it signed from opening, while letting it expire does not.
+- **Rotating the API key:** create a new Team Key, update `ASC_KEY_P8`, `ASC_KEY_ID` and
+  `ASC_ISSUER_ID` if it changed, then revoke the old key in App Store Connect. API keys
+  don't expire on their own.
+- After any rotation, check the next release run's Code-sign and Notarise logs, or
+  re-run a release with the manual dispatch.
+
+### Checking a build
+
+On a downloaded (quarantined) copy:
+
+```sh
+shasum -a 256 -c Allele-vX.Y.Z-macos.zip.sha256          # zip matches the release asset
+ditto -x -k Allele-vX.Y.Z-macos.zip .
+codesign --verify --deep --strict --verbose=2 Allele.app  # signature intact
+codesign -dvv Allele.app 2>&1 | grep -E 'Authority|TeamIdentifier|Runtime|Timestamp'
+xcrun stapler validate Allele.app                         # notarisation ticket stapled
+spctl --assess --type execute -vvv Allele.app             # Gatekeeper verdict
+```
+
+A notarised build reports `source=Notarized Developer ID` from `spctl` and
+`The validate action worked!` from `stapler`. An ad-hoc build is `rejected` by `spctl`
+and has no ticket. That's expected, and it's why ad-hoc releases keep the
+first-launch instructions.
 
 ## Windows / Linux
 
