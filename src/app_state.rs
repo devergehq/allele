@@ -377,6 +377,11 @@ pub(crate) struct AppState {
     pub(crate) user_settings: Settings,
     /// Project index whose settings panel is currently open in the sidebar.
     pub(crate) editing_project_settings: Option<usize>,
+    /// What the open inline project-settings panel's remote and base branch
+    /// resolve to, as `(project index, resolved)`. Detection runs git, so it is
+    /// computed off the foreground when the panel opens or a field changes
+    /// (DEV-1510). Stale entries for another project are ignored.
+    pub(crate) project_repo_resolved: Option<(usize, crate::repo_prefs::Resolved)>,
     /// Live handle to an open Settings window. Keeps ⌘, from spawning
     /// duplicates — when set, the action re-activates the existing window
     /// instead of opening a new one. Cleared when the window closes.
@@ -457,7 +462,7 @@ pub(crate) struct AppState {
     pub(crate) command_palette: Option<crate::reader::command::CommandPalette>,
     /// Query input for the command palette.
     pub(crate) command_palette_input: Entity<text_input::TextInput>,
-    /// Inline project-settings panel: default-branch override input.
+    /// Inline project-settings panel: base-branch override input.
     pub(crate) project_branch_input: Entity<text_input::TextInput>,
     /// Inline project-settings panel: remote-name override input.
     pub(crate) project_remote_input: Entity<text_input::TextInput>,
@@ -1129,6 +1134,7 @@ pub(crate) mod fixture {
                     },
                     hooks_settings_path: None,
                     editing_project_settings: None,
+                    project_repo_resolved: None,
                     user_settings,
                     settings_window: None,
                     main_window: None,

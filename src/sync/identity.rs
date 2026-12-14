@@ -8,14 +8,23 @@
 
 use std::path::Path;
 
+use crate::repo_prefs::RepoPrefs;
 use crate::sync::meta::ProjectIdentity;
 
 /// Build a portable identity for a local project: its folder name plus the
-/// `origin` remote URL (if the source is a git repo with a remote).
-pub fn project_identity(name: &str, source_path: &Path) -> ProjectIdentity {
+/// URL of the project's own remote (DEV-1510) — the one its settings choose,
+/// or the repo's only remote. With several remotes and none chosen there is
+/// no URL, and identity falls back to the name rather than assuming `origin`.
+///
+/// Blocking: runs git. Call from a background task.
+pub fn project_identity(name: &str, source_path: &Path, prefs: &RepoPrefs) -> ProjectIdentity {
+    let git_remote = prefs
+        .resolve_remote(source_path)
+        .name()
+        .and_then(|remote| crate::git::remote_url(source_path, remote));
     ProjectIdentity {
         name: name.to_string(),
-        git_remote: crate::git::remote_url(source_path, "origin"),
+        git_remote,
     }
 }
 
@@ -207,7 +216,7 @@ mod tests {
             ],
         );
 
-        let id = project_identity("allele", repo);
+        let id = project_identity("allele", repo, &RepoPrefs::default());
         assert_eq!(id.name, "allele");
         assert_eq!(
             id.git_remote.as_deref(),
@@ -225,7 +234,56 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let repo = dir.path();
         git(repo, &["init", "-q"]);
-        let id = project_identity("local-only", repo);
+        let id = project_identity("local-only", repo, &RepoPrefs::default());
+        assert_eq!(id.git_remote, None);
+    }
+
+    fn repo_with(remotes: &[(&str, &str)]) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        git(dir.path(), &["init", "-q"]);
+        for (name, url) in remotes {
+            git(dir.path(), &["remote", "add", name, url]);
+        }
+        dir
+    }
+
+    #[test]
+    fn project_set_to_upstream_identifies_by_upstreams_url() {
+        let dir = repo_with(&[
+            ("origin", "git@github.com:me/fork.git"),
+            ("upstream", "git@github.com:devergehq/allele.git"),
+        ]);
+        let settings = crate::settings::Settings::default();
+        let project = crate::settings::ProjectSettings {
+            remote: Some("upstream".into()),
+            ..Default::default()
+        };
+        let prefs = RepoPrefs::for_project(&settings, &project);
+        let id = project_identity("allele", dir.path(), &prefs);
+        assert_eq!(
+            id.git_remote.as_deref(),
+            Some("git@github.com:devergehq/allele.git"),
+            "the project's remote, not origin"
+        );
+    }
+
+    #[test]
+    fn lone_remote_of_any_name_is_the_identity() {
+        let dir = repo_with(&[("upstream", "git@github.com:devergehq/allele.git")]);
+        let id = project_identity("allele", dir.path(), &RepoPrefs::default());
+        assert_eq!(
+            id.git_remote.as_deref(),
+            Some("git@github.com:devergehq/allele.git")
+        );
+    }
+
+    #[test]
+    fn several_remotes_and_none_chosen_has_no_url_rather_than_origins() {
+        let dir = repo_with(&[
+            ("origin", "git@github.com:me/fork.git"),
+            ("upstream", "git@github.com:devergehq/allele.git"),
+        ]);
+        let id = project_identity("allele", dir.path(), &RepoPrefs::default());
         assert_eq!(id.git_remote, None);
     }
 

@@ -50,6 +50,7 @@ mod remote_sessions;
 mod remote_tab;
 mod render;
 mod reopen;
+mod repo_prefs;
 mod repositories;
 mod rich;
 mod rt;
@@ -645,8 +646,30 @@ impl AppState {
                 .update(cx, |i, cx| i.set_text_silent(&branch, cx));
             self.project_remote_input
                 .update(cx, |i, cx| i.set_text_silent(&remote, cx));
+            self.refresh_project_repo_resolved(p_idx, cx);
         }
         cx.notify();
+    }
+
+    /// Resolve project `p_idx`'s remote and base branch off the foreground, for
+    /// the inline settings panel's "Detected: …" line (DEV-1510).
+    pub(crate) fn refresh_project_repo_resolved(&mut self, p_idx: usize, cx: &mut Context<Self>) {
+        let Some(project) = self.projects.get(p_idx) else {
+            return;
+        };
+        let prefs = repo_prefs::RepoPrefs::for_project(&self.user_settings, &project.settings);
+        let source = project.source_path.clone();
+        cx.spawn(async move |this, cx| {
+            let resolved = cx
+                .background_executor()
+                .spawn(async move { prefs.resolve(&source) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.project_repo_resolved = Some((p_idx, resolved));
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Wrap a floating `menu` (anchored at `position`) in a full-screen
@@ -2160,8 +2183,9 @@ fn main() {
 
                     let sidebar_filter_input =
                         cx.new(|cx| text_input::TextInput::new(cx, "", "Search sessions…"));
+                    // Empty inherits Allele's value, else detects (DEV-1510).
                     let project_branch_input =
-                        cx.new(|cx| text_input::TextInput::new(cx, "", "auto"));
+                        cx.new(|cx| text_input::TextInput::new(cx, "", "inherit"));
                     cx.subscribe(
                         &project_branch_input,
                         |this: &mut AppState, input, event: &text_input::TextInputEvent, cx| {
@@ -2172,6 +2196,7 @@ fn main() {
                                         project.settings.default_branch =
                                             if t.is_empty() { None } else { Some(t) };
                                         this.mark_settings_dirty();
+                                        this.refresh_project_repo_resolved(p_idx, cx);
                                     }
                                 }
                             }
@@ -2179,7 +2204,7 @@ fn main() {
                     )
                     .detach();
                     let project_remote_input =
-                        cx.new(|cx| text_input::TextInput::new(cx, "", "origin"));
+                        cx.new(|cx| text_input::TextInput::new(cx, "", "inherit"));
                     cx.subscribe(
                         &project_remote_input,
                         |this: &mut AppState, input, event: &text_input::TextInputEvent, cx| {
@@ -2190,6 +2215,7 @@ fn main() {
                                         project.settings.remote =
                                             if t.is_empty() { None } else { Some(t) };
                                         this.mark_settings_dirty();
+                                        this.refresh_project_repo_resolved(p_idx, cx);
                                     }
                                 }
                             }
@@ -2350,6 +2376,7 @@ fn main() {
                         },
                         hooks_settings_path: hooks_settings_path_for_window,
                         editing_project_settings: None,
+                        project_repo_resolved: None,
                         user_settings: settings_for_window.clone(),
                         settings_window: None,
                         pull_warning: None,

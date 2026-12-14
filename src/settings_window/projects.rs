@@ -4,6 +4,7 @@
 
 use gpui::*;
 
+use super::repo_defaults::RepoDefaultsSection;
 use super::widgets::{card, input_frame, section_header, section_note, section_title};
 use super::SettingsWindowState;
 use crate::icon::{icon, name as icons};
@@ -196,6 +197,11 @@ impl ProjectsSection {
         .ok();
     }
 
+    /// The project picked in the list, if any.
+    pub(super) fn selected_project(&self) -> Option<usize> {
+        self.selected
+    }
+
     fn select(
         &mut self,
         idx: usize,
@@ -225,6 +231,7 @@ impl ProjectsSection {
     pub(super) fn render(
         &self,
         app: &WeakEntity<AppState>,
+        repo_defaults: &RepoDefaultsSection,
         cx: &mut Context<SettingsWindowState>,
     ) -> impl IntoElement {
         let projects: Vec<(usize, String)> = app
@@ -270,6 +277,7 @@ impl ProjectsSection {
                         MouseButton::Left,
                         cx.listener(move |this, _event, _window, cx| {
                             this.projects.select(idx, &this.app, cx);
+                            this.repo_defaults.refresh(Some(idx), &this.app, cx);
                         }),
                     ),
             );
@@ -279,7 +287,7 @@ impl ProjectsSection {
         let detail = if let Some(sel_idx) = selected {
             // DEV-25: surface where each project's configuration comes from —
             // UI defaults vs project settings vs versioned allele.json.
-            let (config_path, config_status, branch_source, remote_source) = app
+            let (config_path, config_status) = app
                 .upgrade()
                 .and_then(|app| {
                     app.read(cx).projects.get(sel_idx).map(|p| {
@@ -291,30 +299,13 @@ impl ProjectsSection {
                         } else {
                             "Invalid; check logs and fix allele.json"
                         };
-                        (
-                            path,
-                            status,
-                            if p.settings.default_branch.is_some() {
-                                "Project setting"
-                            } else {
-                                "Auto-detected default"
-                            },
-                            if p.settings.remote.is_some() {
-                                "Project setting"
-                            } else {
-                                "Global default: origin"
-                            },
-                        )
+                        (path, status)
                     })
                 })
-                .unwrap_or_else(|| {
-                    (
-                        std::path::PathBuf::from("allele.json"),
-                        "Unavailable",
-                        "Unavailable",
-                        "Unavailable",
-                    )
-                });
+                .unwrap_or_else(|| (std::path::PathBuf::from("allele.json"), "Unavailable"));
+            // Where the remote and base branch come from, and what they resolve
+            // to here: set for this project or for all projects, or detected.
+            let repo_line = repo_defaults.resolved_line(sel_idx);
             let terminals: Vec<crate::config::TerminalCfg> = app
                 .upgrade()
                 .and_then(|app| {
@@ -751,7 +742,7 @@ impl ProjectsSection {
                     div()
                         .text_size(px(10.0))
                         .text_color(theme().text_faint)
-                        .child(format!("Branch: {branch_source} · Remote: {remote_source}")),
+                        .child(repo_line),
                 )
                 .child(
                     div()
@@ -841,6 +832,7 @@ impl ProjectsSection {
             .child(section_note(
                 "Configure project behavior in one place. Active sources and precedence are shown for the selected project.",
             ))
+            .child(repo_defaults.render())
             .child(
                 div()
                     .flex()

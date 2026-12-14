@@ -351,6 +351,12 @@ pub enum SettingsAction {
     /// Toggle "git pull on source root before creating a new session".
     /// Emitted by the Settings window; persisted immediately.
     UpdateGitPullBeforeNewSession(bool),
+    /// Set the Allele-wide remote and base branch every project inherits
+    /// (DEV-1510). `None` detects per repo.
+    UpdateRepoDefaults {
+        remote: Option<String>,
+        base_branch: Option<String>,
+    },
     /// Toggle "promote attention-needed sessions to top of list".
     /// Emitted by the Settings window; persisted immediately.
     UpdatePromoteAttentionSessions(bool),
