@@ -15,9 +15,86 @@ use tracing::{info, warn};
 use super::release::{self, Candidate, Selection, Version};
 use super::verify;
 
-/// Where updates are downloaded and staged, under the app's bundle ID.
-pub(crate) fn cache_root() -> Option<PathBuf> {
-    dirs::cache_dir().map(|c| c.join("au.com.deverge.allele").join("updates"))
+/// Which cache a build stages into (DEV-1498).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CacheKind {
+    /// A release build checking GitHub: the real cache.
+    Release,
+    /// A debug build, or any build staging a local test zip. It must never
+    /// share the release cache: staging clears every other version there,
+    /// which once deleted a release build's staged update mid-flight.
+    Test,
+}
+
+/// The cache a build uses. `debug` is `cfg!(debug_assertions)`.
+pub(crate) fn cache_kind(debug: bool, source: &Source) -> CacheKind {
+    match (debug, source) {
+        (false, Source::GitHub) => CacheKind::Release,
+        _ => CacheKind::Test,
+    }
+}
+
+/// Where a cache of `kind` lives. `cache_dir` is the user's caches folder;
+/// `redirected_root` is `ALLELE_HOME` when set, so a sandbox keeps its test
+/// cache inside the sandbox.
+pub(crate) fn cache_root_for(
+    kind: CacheKind,
+    cache_dir: Option<PathBuf>,
+    redirected_root: Option<PathBuf>,
+) -> Option<PathBuf> {
+    match kind {
+        CacheKind::Release => cache_dir.map(|c| c.join("au.com.deverge.allele").join("updates")),
+        CacheKind::Test => match redirected_root {
+            Some(root) => Some(root.join(".cache").join("allele-updates-test")),
+            None => cache_dir.map(|c| c.join("au.com.deverge.allele").join("updates-test")),
+        },
+    }
+}
+
+/// Where this build downloads and stages updates from `source`.
+pub(crate) fn cache_root(source: &Source) -> Option<PathBuf> {
+    let redirected = crate::paths::is_redirected()
+        .then(crate::paths::root)
+        .flatten();
+    cache_root_for(
+        cache_kind(cfg!(debug_assertions), source),
+        dirs::cache_dir(),
+        redirected,
+    )
+}
+
+/// The file in the cache root that records a failed install, written by the
+/// helper or by Allele as it quits, and read at the next launch.
+pub(crate) const FAILURE_FILE: &str = "last-update-failure";
+
+/// Record why an install failed, for the next launch to show.
+pub(crate) fn record_failure(root: &Path, why: &str) {
+    let _ = std::fs::create_dir_all(root);
+    if let Err(e) = std::fs::write(root.join(FAILURE_FILE), why) {
+        warn!("update: could not record the failure: {e}");
+    }
+}
+
+/// Read and clear the recorded failure, if any.
+pub(crate) fn take_failure(root: &Path) -> Option<String> {
+    let path = root.join(FAILURE_FILE);
+    let why = std::fs::read_to_string(&path).ok()?;
+    let _ = std::fs::remove_file(&path);
+    let why = why.trim().to_string();
+    (!why.is_empty()).then_some(why)
+}
+
+/// Whether the staged app is still there and still valid, checked just
+/// before quitting to install it. `verify` is the signature check; it is not
+/// run on an app that has gone.
+pub(crate) fn check_staged(
+    app: &Path,
+    verify: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<(), String> {
+    if !app.is_dir() {
+        return Err(format!("the staged app at {} is gone", app.display()));
+    }
+    verify(app)
 }
 
 /// Where a check gets its update from.
@@ -56,7 +133,7 @@ pub(crate) enum Outcome {
 
 /// Run one check. `staged` is the version already staged, if any.
 pub(crate) fn run(source: &Source, current: Version, staged: Option<Version>) -> Outcome {
-    let Some(root) = cache_root() else {
+    let Some(root) = cache_root(source) else {
         return Outcome::Failed("no cache folder".to_string());
     };
     let candidate = match source {
@@ -271,9 +348,64 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_cache_lives_under_the_bundle_id() {
-        let root = cache_root().unwrap_or_default();
-        assert!(root.ends_with("au.com.deverge.allele/updates"), "{root:?}");
+    fn the_release_cache_lives_under_the_bundle_id() {
+        let root = cache_root_for(CacheKind::Release, Some("/c".into()), None);
+        assert_eq!(
+            root,
+            Some(PathBuf::from("/c/au.com.deverge.allele/updates"))
+        );
+    }
+
+    #[test]
+    fn only_a_release_build_checking_github_uses_the_release_cache() {
+        let zip = Source::LocalZip("/t/Allele-v9.0.0-macos.zip".into());
+        assert_eq!(cache_kind(false, &Source::GitHub), CacheKind::Release);
+        assert_eq!(cache_kind(true, &Source::GitHub), CacheKind::Test);
+        assert_eq!(cache_kind(true, &zip), CacheKind::Test);
+        assert_eq!(cache_kind(false, &zip), CacheKind::Test);
+    }
+
+    #[test]
+    fn test_builds_never_share_the_release_cache() {
+        let cache = Some(PathBuf::from("/c"));
+        let release = cache_root_for(CacheKind::Release, cache.clone(), None);
+        let test = cache_root_for(CacheKind::Test, cache.clone(), None);
+        assert_ne!(release, test);
+        let release = release.unwrap_or_default();
+        let test = test.unwrap_or_default();
+        assert!(!test.starts_with(&release) && !release.starts_with(&test));
+        // A sandbox keeps its test cache inside the sandbox.
+        let sandboxed = cache_root_for(CacheKind::Test, cache, Some("/sandbox".into()));
+        assert!(sandboxed.unwrap_or_default().starts_with("/sandbox"));
+        // This test binary is a debug build, so its own cache is a test one.
+        assert_ne!(
+            cache_root(&Source::GitHub),
+            cache_root_for(CacheKind::Release, dirs::cache_dir(), None)
+        );
+    }
+
+    #[test]
+    fn a_recorded_failure_is_shown_once() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let root = dir.path().join("updates");
+        assert_eq!(take_failure(&root), None);
+        record_failure(&root, "no staged app\n");
+        assert_eq!(take_failure(&root).as_deref(), Some("no staged app"));
+        assert_eq!(take_failure(&root), None, "read once, then cleared");
+    }
+
+    #[test]
+    fn a_vanished_staged_app_fails_the_check_without_verifying() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let gone = dir.path().join("0.12.1/extract/Allele.app");
+        let err = check_staged(&gone, |_| panic!("verify must not run"))
+            .err()
+            .unwrap_or_default();
+        assert!(err.contains("is gone"), "{err}");
+        let app = dir.path().join("Allele.app");
+        std::fs::create_dir(&app).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(check_staged(&app, |_| Ok(())), Ok(()));
+        assert!(check_staged(&app, |_| Err("bad signature".into())).is_err());
     }
 
     #[test]
