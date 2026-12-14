@@ -1064,13 +1064,16 @@ impl AppState {
                     self.refresh_changes(cx);
                 }
             }
+            // Settings → Appearance shows these two; keep an open window in step.
             SidebarAction::ToggleActiveOnly => {
                 self.user_settings.sidebar_active_only = !self.user_settings.sidebar_active_only;
                 self.mark_settings_dirty();
+                self.refresh_settings_window(cx);
             }
             SidebarAction::ShowAllSessions => {
                 self.user_settings.sidebar_active_only = false;
                 self.mark_settings_dirty();
+                self.refresh_settings_window(cx);
             }
             SidebarAction::ToggleAttentionBar => {
                 self.user_settings.attention_bar_collapsed =
@@ -1108,6 +1111,7 @@ impl AppState {
                 self.user_settings.sidebar_machines_on_top =
                     !self.user_settings.sidebar_machines_on_top;
                 self.mark_settings_dirty();
+                self.refresh_settings_window(cx);
                 cx.notify();
             }
             SidebarAction::RefreshChanges => {
@@ -1421,6 +1425,31 @@ impl AppState {
                     self.mark_settings_dirty();
                     self.sweep_archives_now(cx);
                 }
+            }
+            SettingsAction::UpdateRestAfterHours(hours) => {
+                *skip_refocus = true;
+                self.user_settings.rest_after_hours = hours;
+                self.mark_settings_dirty();
+            }
+            SettingsAction::UpdateDrawerParkIdleMins(mins) => {
+                *skip_refocus = true;
+                self.user_settings.drawer_park_idle_mins = mins;
+                self.mark_settings_dirty();
+            }
+            SettingsAction::UpdateAlerts(alerts) => {
+                *skip_refocus = true;
+                alerts.apply_to(&mut self.user_settings);
+                self.mark_settings_dirty();
+            }
+            SettingsAction::SetSidebarMachinesOnTop(on) => {
+                *skip_refocus = true;
+                self.user_settings.sidebar_machines_on_top = on;
+                self.mark_settings_dirty();
+            }
+            SettingsAction::SetSidebarActiveOnly(on) => {
+                *skip_refocus = true;
+                self.user_settings.sidebar_active_only = on;
+                self.mark_settings_dirty();
             }
             SettingsAction::UpdateFontSize(size) => {
                 *skip_refocus = true;
@@ -2044,6 +2073,45 @@ mod tests {
                 "UpdateArchiveRetentionDays",
                 SettingsAction::UpdateArchiveRetentionDays(30),
                 |s: &Settings| s.archive_retention_days == 30,
+            ),
+            (
+                "UpdateRestAfterHours",
+                SettingsAction::UpdateRestAfterHours(8),
+                |s: &Settings| s.rest_after_hours == 8,
+            ),
+            (
+                "UpdateDrawerParkIdleMins",
+                SettingsAction::UpdateDrawerParkIdleMins(30),
+                |s: &Settings| s.drawer_park_idle_mins == 30,
+            ),
+            (
+                "UpdateAlerts",
+                SettingsAction::UpdateAlerts(crate::settings::AlertSettings {
+                    sound_on_awaiting_input: false,
+                    sound_on_response_ready: true,
+                    notifications_enabled: true,
+                    awaiting_input_sound_path: Some("/System/Library/Sounds/Ping.aiff".into()),
+                    response_ready_sound_path: Some("/System/Library/Sounds/Pop.aiff".into()),
+                }),
+                |s: &Settings| {
+                    !s.sound_on_awaiting_input
+                        && s.sound_on_response_ready
+                        && s.notifications_enabled
+                        && s.awaiting_input_sound_path.as_deref()
+                            == Some("/System/Library/Sounds/Ping.aiff")
+                        && s.response_ready_sound_path.as_deref()
+                            == Some("/System/Library/Sounds/Pop.aiff")
+                },
+            ),
+            (
+                "SetSidebarMachinesOnTop",
+                SettingsAction::SetSidebarMachinesOnTop(true),
+                |s: &Settings| s.sidebar_machines_on_top,
+            ),
+            (
+                "SetSidebarActiveOnly",
+                SettingsAction::SetSidebarActiveOnly(true),
+                |s: &Settings| s.sidebar_active_only,
             ),
             (
                 "UpdateFontSize",

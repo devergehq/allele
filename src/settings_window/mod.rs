@@ -1,10 +1,11 @@
 //! Native Settings window — a standalone GPUI entity opened from the
 //! "Allele → Settings…" menu item.
 //!
-//! Layout matches the platform convention: section list on the left,
-//! editor pane for the selected section on the right. Sections today:
-//! General (version and updates), Sessions (cleanup paths), Agents (coding-agent registry), Editor
-//! (external editor command), Browser (Chrome integration toggle).
+//! Layout matches the platform convention: section list on the left, grouped
+//! under Sessions / Projects / This Mac / Integrations, and the selected
+//! section's pane on the right. Panes are built from one row component,
+//! [`row::SettingRow`] (DEV-1511): label and help, control, source chip,
+//! Reset.
 //!
 //! The window owns no persistent state. It mirrors the relevant fields
 //! from `AppState.user_settings` and pushes every mutation back through
@@ -22,6 +23,7 @@ use crate::AppState;
 use gpui::*;
 
 mod agents;
+mod alerts;
 mod appearance;
 mod browser;
 mod editor;
@@ -31,10 +33,12 @@ mod naming;
 mod pairing;
 mod projects;
 mod repo_defaults;
+pub(crate) mod row;
 mod sessions;
 mod sync;
 pub(crate) mod widgets;
 use agents::AgentsSection;
+use alerts::AlertsSection;
 use appearance::AppearanceSection;
 use browser::BrowserSection;
 use editor::EditorSection;
@@ -56,6 +60,7 @@ enum Section {
     Editor,
     Browser,
     Appearance,
+    Alerts,
     Sync,
     Machines,
 }
@@ -72,6 +77,7 @@ impl Section {
             Section::Editor => "Editor",
             Section::Browser => "Browser",
             Section::Appearance => "Appearance",
+            Section::Alerts => "Alerts",
             Section::Sync => "Sync",
             Section::Machines => "Machines",
         }
@@ -142,6 +148,11 @@ impl Section {
                 "retention",
                 "trash",
                 "days",
+                "fade",
+                "idle",
+                "rest",
+                "drawer",
+                "park",
             ],
             Section::Agents => &[
                 "agent",
@@ -184,6 +195,23 @@ impl Section {
                 "color",
                 "dark",
                 "light",
+                "sidebar",
+                "machines on top",
+                "active",
+                "preview",
+            ],
+            Section::Alerts => &[
+                "alert",
+                "alerts",
+                "sound",
+                "sounds",
+                "notification",
+                "notifications",
+                "attention",
+                "waiting",
+                "reply",
+                "hero",
+                "glass",
             ],
             Section::Sync => &[
                 "sync",
@@ -241,8 +269,10 @@ pub struct SettingsWindowState {
     browser: BrowserSection,
     /// Agents section (coding-agent registry).
     agents: AgentsSection,
-    /// Appearance section (terminal font size).
+    /// Appearance section (font size, sidebar choices, theme).
     appearance: AppearanceSection,
+    /// Alerts section (sounds and notifications).
+    alerts: AlertsSection,
     /// Naming section (branch-naming mode + model overrides).
     naming: NamingSection,
     /// Infrastructure section (base-infra toggle).
@@ -277,23 +307,15 @@ impl SettingsWindowState {
             app,
             selected: Section::Sessions,
             settings_search_input,
-            sessions: SessionsSection::new(
-                cx,
-                settings.session_cleanup_paths.clone(),
-                settings.git_pull_before_new_session,
-                settings.promote_attention_sessions,
-                settings.keep_awake_while_working,
-                settings.continue_interrupted_sessions,
-                settings.usage_counting_enabled,
-                settings.archive_retention_days,
-            ),
+            sessions: SessionsSection::new(cx, &settings),
             editor: EditorSection::new(
                 cx,
                 settings.external_editor_command.clone().unwrap_or_default(),
             ),
             browser: BrowserSection::new(settings.browser_integration_enabled),
             agents: AgentsSection::new(settings.agents.clone(), settings.default_agent.clone()),
-            appearance: AppearanceSection::new(settings.font_size),
+            appearance: AppearanceSection::new(&settings),
+            alerts: AlertsSection::new(crate::settings::AlertSettings::from_settings(&settings)),
             naming: NamingSection::new(
                 cx,
                 settings.naming.claude.model.clone().unwrap_or_default(),
@@ -323,6 +345,11 @@ impl SettingsWindowState {
         *self = Self::new(cx, self.app.clone());
         self.selected = selected;
         self.settings_search_input = search;
+        // The rebuilt Machines section has not loaded its identity yet.
+        if selected == Section::Machines {
+            let app = self.app.clone();
+            self.machines.load(&app, cx);
+        }
         cx.notify();
     }
 }
@@ -351,23 +378,12 @@ fn render_sidebar(
         .text()
         .trim()
         .to_lowercase();
-    let sections = [
-        Section::General,
-        Section::Projects,
-        Section::Infrastructure,
-        Section::Sessions,
-        Section::Agents,
-        Section::Naming,
-        Section::Editor,
-        Section::Browser,
-        Section::Appearance,
-        Section::Sync,
-        Section::Machines,
-    ];
 
     let mut list = div()
+        .id("settings-nav")
         .flex()
         .flex_col()
+        .overflow_y_scroll()
         // Without this the 180pt width is only a *preferred* width: a pane with
         // high min-content width (Infrastructure's unwrapped filesystem paths)
         // wins the negotiation and squashes the list and its search box.
@@ -396,43 +412,32 @@ fn render_sidebar(
         );
 
     let mut any_match = false;
-    for section in sections {
-        if !section.matches(&query) {
+    for (heading, sections) in NAV {
+        let shown: Vec<Section> = sections
+            .iter()
+            .copied()
+            .filter(|s| s.matches(&query))
+            .collect();
+        if shown.is_empty() {
             continue;
         }
         any_match = true;
-        let is_selected = section == selected;
-        let id: SharedString = format!("settings-section-{}", section.label()).into();
-        let row = div()
-            .id(id)
-            .px(px(14.0))
-            .py(px(6.0))
-            .text_size(px(12.0))
-            .cursor_pointer()
-            .text_color(if is_selected {
-                theme().text_primary
-            } else {
-                theme().text_secondary
-            })
-            .bg(if is_selected {
-                theme().bg_raised
-            } else {
-                theme().bg_surface
-            })
-            .hover(|s| s.bg(theme().bg_raised))
-            .child(section.label())
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _event, _window, cx| {
-                    this.selected = section;
-                    if section == Section::Machines {
-                        let app = this.app.clone();
-                        this.machines.load(&app, cx);
-                    }
-                    cx.notify();
-                }),
+        if let Some(heading) = heading {
+            list = list.child(
+                div()
+                    .px(px(14.0))
+                    .pt(px(10.0))
+                    .pb(px(3.0))
+                    .text_size(px(10.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme().text_faint)
+                    .child(heading.to_uppercase()),
             );
-        list = list.child(row);
+        }
+        for section in shown {
+            let badge = nav_badge(this, section);
+            list = list.child(nav_row(section, section == selected, badge, cx));
+        }
     }
 
     if !any_match {
@@ -447,6 +452,154 @@ fn render_sidebar(
     }
 
     list
+}
+
+/// The nav, grouped by what the settings are about (frame S1). General, the
+/// app's version and updates, sits above the groups.
+const NAV: &[(Option<&str>, &[Section])] = &[
+    (None, &[Section::General]),
+    (
+        Some("Sessions"),
+        &[Section::Sessions, Section::Agents, Section::Naming],
+    ),
+    (Some("Projects"), &[Section::Projects]),
+    (
+        Some("This Mac"),
+        &[
+            Section::Appearance,
+            Section::Alerts,
+            Section::Machines,
+            Section::Sync,
+        ],
+    ),
+    (
+        Some("Integrations"),
+        &[Section::Editor, Section::Browser, Section::Infrastructure],
+    ),
+];
+
+/// What a nav row shows on its right: how many of the pane's values differ
+/// from Allele's defaults, or that the pane is new.
+fn nav_badge(this: &SettingsWindowState, section: Section) -> Option<AnyElement> {
+    let changed = match section {
+        Section::Sessions => this.sessions.changed_count(),
+        Section::Appearance => this.appearance.changed_count(),
+        Section::Alerts => this.alerts.changed_count(),
+        _ => 0,
+    };
+    if changed > 0 {
+        return Some(
+            div()
+                .px(px(6.0))
+                .rounded_full()
+                .bg(crate::theme::with_alpha(theme().accent, 0.18))
+                .text_size(px(10.0))
+                .text_color(theme().accent)
+                .child(format!("{changed} changed"))
+                .into_any_element(),
+        );
+    }
+    (section == Section::Alerts).then(|| row::tag("new").into_any_element())
+}
+
+fn nav_row(
+    section: Section,
+    is_selected: bool,
+    badge: Option<AnyElement>,
+    cx: &mut Context<SettingsWindowState>,
+) -> impl IntoElement {
+    let id: SharedString = format!("settings-section-{}", section.label()).into();
+    div()
+        .id(id)
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .px(px(14.0))
+        .py(px(5.0))
+        .text_size(px(12.0))
+        .cursor_pointer()
+        .text_color(if is_selected {
+            theme().text_primary
+        } else {
+            theme().text_secondary
+        })
+        .bg(if is_selected {
+            theme().bg_raised
+        } else {
+            theme().bg_surface
+        })
+        .hover(|s| s.bg(theme().bg_raised))
+        .child(section.label())
+        .children(badge)
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, _event, _window, cx| {
+                this.selected = section;
+                if section == Section::Machines {
+                    let app = this.app.clone();
+                    this.machines.load(&app, cx);
+                }
+                cx.notify();
+            }),
+        )
+}
+
+/// The file a pane's values are saved in, with Reveal, for the pane header.
+fn settings_file_link(cx: &mut Context<SettingsWindowState>) -> Option<AnyElement> {
+    let path = crate::settings::Settings::path()?;
+    let shown = match dirs::home_dir().and_then(|home| path.strip_prefix(home).ok()) {
+        Some(rest) => format!("~/{}", rest.display()),
+        None => path.display().to_string(),
+    };
+    Some(
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.0))
+            .flex_shrink_0()
+            .child(
+                div()
+                    .text_size(px(10.0))
+                    .font_family(crate::theme::FONT_MONO)
+                    .text_color(theme().text_faint)
+                    .child(shown),
+            )
+            .child(
+                div()
+                    .id("reveal-settings-file")
+                    .cursor_pointer()
+                    .text_size(px(11.0))
+                    .text_color(theme().accent)
+                    .hover(|s| s.text_color(theme().lavender))
+                    .child("Reveal")
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            if let Some(app) = this.app.upgrade() {
+                                let shell = app.read(cx).platform.clone_arcs().shell;
+                                shell.reveal_in_files(&path);
+                            }
+                        }),
+                    ),
+            )
+            .into_any_element(),
+    )
+}
+
+/// Queue `action` on the app and redraw this window.
+fn push(
+    action: crate::SettingsAction,
+    app: &WeakEntity<AppState>,
+    cx: &mut Context<SettingsWindowState>,
+) {
+    app.update(cx, |state: &mut AppState, cx| {
+        state.pending_action = Some(action.into());
+        cx.notify();
+    })
+    .ok();
+    cx.notify();
 }
 
 fn render_pane(
@@ -485,6 +638,7 @@ fn render_section_pane(
         Section::Editor => this.editor.render(cx).into_any_element(),
         Section::Browser => this.browser.render(cx).into_any_element(),
         Section::Appearance => this.appearance.render(cx).into_any_element(),
+        Section::Alerts => this.alerts.render(cx).into_any_element(),
         Section::Sync => this.sync.render(cx).into_any_element(),
         Section::Machines => this.machines.render(cx).into_any_element(),
     }
@@ -564,4 +718,70 @@ pub fn open_settings_window(
         });
         cx.new(move |cx| SettingsWindowState::new(cx, app))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    // Not `super::*`: that brings in `gpui::test`, which shadows `#[test]`.
+    use super::{Section, NAV};
+
+    const ALL: [Section; 12] = [
+        Section::General,
+        Section::Projects,
+        Section::Infrastructure,
+        Section::Sessions,
+        Section::Agents,
+        Section::Naming,
+        Section::Editor,
+        Section::Browser,
+        Section::Appearance,
+        Section::Alerts,
+        Section::Sync,
+        Section::Machines,
+    ];
+
+    #[test]
+    fn every_section_is_in_the_nav_once() {
+        for section in ALL {
+            let count = NAV
+                .iter()
+                .flat_map(|(_, sections)| sections.iter())
+                .filter(|s| **s == section)
+                .count();
+            assert_eq!(count, 1, "{} is listed {count} times", section.label());
+        }
+    }
+
+    #[test]
+    fn alerts_sits_under_this_mac() {
+        let this_mac = NAV
+            .iter()
+            .find(|(heading, _)| *heading == Some("This Mac"))
+            .map(|(_, sections)| *sections)
+            .unwrap_or_default();
+        assert!(this_mac.contains(&Section::Alerts));
+    }
+
+    #[test]
+    fn alerts_answers_to_sound_and_notification() {
+        assert!(Section::Alerts.matches("sound"));
+        assert!(Section::Alerts.matches("notification"));
+    }
+
+    /// The setting is "Cleanup paths" everywhere (DEV-1511).
+    #[test]
+    fn no_pane_says_strip_on_trash() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/settings_window");
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            let text = std::fs::read_to_string(&path).unwrap().to_lowercase();
+            // Spelled in two parts so this test does not find itself.
+            let old_name = format!("{} on trash", "strip");
+            assert!(
+                !text.contains(&old_name),
+                "{} names the old setting",
+                path.display()
+            );
+        }
+    }
 }
