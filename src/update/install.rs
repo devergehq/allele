@@ -60,10 +60,11 @@ pub(crate) fn is_writable(bundle: &Path) -> bool {
 
 /// The swap helper. Positional arguments, never interpolated into the text:
 /// `$1` Allele's pid, `$2` the installed bundle, `$3` the staged bundle,
-/// `$4` `1` to relaunch afterwards, `$5` the log file.
+/// `$4` `1` to relaunch afterwards, `$5` the log file, `$6` the file that
+/// records a failure for the next launch to show (DEV-1498).
 pub(crate) const HELPER_SCRIPT: &str = r#"#!/bin/sh
 # Allele update helper (DEV-1494). Started by Allele as it quits.
-pid="$1"; target="$2"; staged="$3"; relaunch="$4"; log="$5"
+pid="$1"; target="$2"; staged="$3"; relaunch="$4"; log="$5"; failure="$6"
 exec >>"$log" 2>&1
 say() { echo "$(date '+%Y-%m-%dT%H:%M:%S') update-helper: $*"; }
 say "waiting for pid $pid to exit"
@@ -77,6 +78,7 @@ new="$target.new"
 old="$target.old"
 fail() {
   say "failed: $1; the installed app is unchanged"
+  printf '%s\n' "$1" >"$failure"
   rm -rf "$new"
   if [ "$relaunch" = 1 ] && [ -d "$target" ]; then /usr/bin/open "$target"; fi
   exit 1
@@ -112,6 +114,8 @@ pub(crate) struct SwapRequest {
     pub(crate) script: PathBuf,
     /// Where the script logs.
     pub(crate) log: PathBuf,
+    /// Where a failure is recorded for the next launch.
+    pub(crate) failure: PathBuf,
 }
 
 /// Write the helper and start it, detached in its own process group so it
@@ -132,9 +136,43 @@ pub(crate) fn spawn_helper(req: &SwapRequest) -> std::io::Result<()> {
         .arg(&req.staged)
         .arg(if req.relaunch { "1" } else { "0" })
         .arg(&req.log)
+        .arg(&req.failure)
         // The relaunch inherits the helper's environment through `open`. The
         // debug test variables must not ride along, or the relaunched copy
         // would stage and install the same zip again, forever.
+        .env_remove(super::TEST_ZIP_ENV)
+        .env_remove(super::TEST_AUTO_ENV)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .map(drop)
+}
+
+/// Reopens Allele once it has exited, for when the swap helper could not
+/// start (DEV-1498). `$1` Allele's pid, `$2` the bundle, `$3` the opener
+/// (`/usr/bin/open`; a test passes its own).
+pub(crate) const RELAUNCH_SCRIPT: &str = r#"pid="$1"; bundle="$2"; opener="$3"
+i=0
+while kill -0 "$pid" 2>/dev/null; do
+  i=$((i + 1))
+  if [ "$i" -gt 600 ]; then exit 1; fi
+  sleep 0.1
+done
+"$opener" -n "$bundle"
+"#;
+
+/// Reopen `bundle` after process `pid` exits, detached, so an update attempt
+/// that cannot install never leaves Allele closed.
+pub(crate) fn spawn_relaunch(pid: u32, bundle: &Path) -> std::io::Result<()> {
+    Command::new("/bin/sh")
+        .arg("-c")
+        .arg(RELAUNCH_SCRIPT)
+        .arg("allele-relaunch")
+        .arg(pid.to_string())
+        .arg(bundle)
+        .arg("/usr/bin/open")
         .env_remove(super::TEST_ZIP_ENV)
         .env_remove(super::TEST_AUTO_ENV)
         .stdin(Stdio::null())
@@ -224,6 +262,7 @@ mod tests {
             .arg(staged)
             .arg("0")
             .arg(log)
+            .arg(log.with_file_name("failure"))
             .status()
             .map(|s| s.success())
             .unwrap_or(false)
@@ -258,8 +297,38 @@ mod tests {
         assert!(!run_helper(&target, &missing, &log));
         assert_eq!(version_of(&target), "0.11.0");
         assert!(!dir.path().join("Allele.app.old").exists());
+        let failure = std::fs::read_to_string(dir.path().join("failure")).unwrap_or_default();
+        assert!(failure.contains("no staged app"), "recorded: {failure}");
         let log = std::fs::read_to_string(&log).unwrap_or_default();
         assert!(log.contains("installed app is unchanged"), "{log}");
+    }
+
+    #[test]
+    fn the_relaunch_waits_for_the_pid_then_opens_the_bundle() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let opened = dir.path().join("opened");
+        let opener = dir.path().join("open");
+        std::fs::write(
+            &opener,
+            format!("#!/bin/sh\nprintf '%s ' \"$@\" >'{}'\n", opened.display()),
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        std::fs::set_permissions(&opener, std::fs::Permissions::from_mode(0o755))
+            .unwrap_or_else(|e| panic!("{e}"));
+        let ok = Command::new("/bin/sh")
+            .arg("-c")
+            .arg(RELAUNCH_SCRIPT)
+            .arg("relaunch")
+            .arg(dead_pid().to_string())
+            .arg("/Applications/Allele.app")
+            .arg(&opener)
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        assert!(ok);
+        let args = std::fs::read_to_string(&opened).unwrap_or_default();
+        assert_eq!(args.trim(), "-n /Applications/Allele.app");
     }
 
     #[test]
@@ -274,6 +343,7 @@ mod tests {
             relaunch: false,
             script: dir.path().join("apply.sh"),
             log: dir.path().join("update.log"),
+            failure: dir.path().join("failure"),
         };
         assert!(spawn_helper(&req).is_err());
         assert!(!req.script.exists());
