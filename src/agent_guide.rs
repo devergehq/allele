@@ -103,7 +103,7 @@ pub(crate) const SETTINGS: &[SettingDoc] = &[
     doc(
         "session_cleanup_paths",
         "string[]",
-        "Paths, relative to a session's clone, deleted right after cloning (stale sockets, pid files, path-dependent build caches) and again when a discarded workspace moves to trash, so trash keeps no rebuildable build output.",
+        "Paths, relative to a session's clone, deleted right after cloning (stale sockets, pid files, path-dependent build caches) and again when a discarded session folder moves to trash, so trash keeps no rebuildable build output.",
     ),
     doc(
         "git_pull_before_new_session",
@@ -222,7 +222,7 @@ pub(crate) const SETTINGS: &[SettingDoc] = &[
     doc(
         "projects[].settings.session_cleanup_paths",
         "string[]",
-        "Extra paths, relative to the clone, added to the global `session_cleanup_paths` for this project only (e.g. a large `build/`). Removed at the same points: after cloning and when a discarded workspace moves to trash. A fully archived trash copy is further stripped to git-ignored files; restore reads the archive ref, never the trash copy.",
+        "Extra paths, relative to the clone, added to the global `session_cleanup_paths` for this project only (e.g. a large `build/`). Removed at the same points: after cloning and when a discarded session folder moves to trash. A fully archived trash copy is further stripped to git-ignored files; restore reads the archive ref, never the trash copy.",
     ),
     // Agents
     doc(
@@ -401,9 +401,9 @@ pub(crate) fn render(paths: &GuidePaths) -> String {
     out.push_str("\n### Private to Allele — do not edit, move or delete\n\n");
     out.push_str("| Path | Why |\n|---|---|\n");
     let private: &[(&str, &str)] = &[
-        ("state.json", "**Allele's private state** (sessions, workspaces, history). It is rewritten constantly while Allele runs; an edit is either lost or corrupts every session. Never touch it, or its `.bak` copies."),
-        ("workspaces/", "Session workspaces (APFS clones). Discard a session from the app or with `allele_sessions_discard`; never `rm` one."),
-        ("trash/", "Discarded workspaces; each is deleted with its archive after `archive_retention_days`."),
+        ("state.json", "**Allele's private state** (sessions, archives, history). It is rewritten constantly while Allele runs; an edit is either lost or corrupts every session. Never touch it, or its `.bak` copies."),
+        ("sessions/", "Session folders (APFS clones), one per session at `<project>/<short-id>`. Discard a session from the app or with `allele_sessions_discard`; never `rm` one."),
+        ("trash/", "Discarded session folders; each is deleted with its archive after `archive_retention_days`."),
         ("peers.json", "Paired machines."),
         ("decisions.json", "Questions sessions posted for the developer, and the answers. Use the `allele_decisions_*` tools below, not this file."),
         ("sync-ledger.json", "Session-sync bookkeeping."),

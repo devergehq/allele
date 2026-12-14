@@ -152,7 +152,7 @@ Uses the macOS `clonefile(2)` syscall directly via `libc` FFI — near-instant, 
 ```
 1. User adds project (repo path)
 2. User clicks "New Session"
-3. App calls clonefile() → instant COW clone at ~/.allele/workspaces/{project}/{session-id}/
+3. App calls clonefile() → instant COW clone (the session folder) at ~/.allele/sessions/{project}/{session-id}/
 4. App launches `claude --session-id <uuid>` inside the clone directory
 5. User works in the session
 6. When done: Close (suspend + keep clone for resume) or Discard (trash clone)

@@ -1788,11 +1788,29 @@ fn main() {
         );
 
         // Load persisted session state (may be empty on first run).
-        let loaded_state = PersistedState::load();
+        let mut loaded_state = PersistedState::load();
         info!(
             "Loaded persisted state: {} sessions",
             loaded_state.sessions.len()
         );
+
+        // DEV-1504: session folders moved from `~/.allele/workspaces/` to
+        // `~/.allele/sessions/`. Runs before anything rehydrates, reopens or
+        // sweeps a session, so every consumer below sees only new paths.
+        // state.json is saved last, so an interrupted move replays next launch.
+        {
+            let project_names: HashMap<String, String> = loaded_settings
+                .projects
+                .iter()
+                .map(|p| (p.id.clone(), p.name.clone()))
+                .collect();
+            let outcome = clone::migrate::run(&mut loaded_state, &project_names);
+            if outcome.state_changed {
+                if let Err(e) = loaded_state.save() {
+                    warn!("session folders: could not save state.json after moving: {e}");
+                }
+            }
+        }
 
         // Install the Allele hook receiver and settings file so every
         // claude spawn can route attention signals back into the UI. Failure

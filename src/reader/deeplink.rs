@@ -397,8 +397,8 @@ pub(crate) enum LinkRefusal {
 impl LinkRefusal {
     pub(crate) fn reason(&self) -> String {
         match self {
-            LinkRefusal::OutsideWorkspace => "it is outside this session\u{2019}s workspace",
-            LinkRefusal::Missing => "it does not exist in this session\u{2019}s workspace",
+            LinkRefusal::OutsideWorkspace => "it is outside this session\u{2019}s folder",
+            LinkRefusal::Missing => "it does not exist in this session\u{2019}s folder",
         }
         .to_string()
     }

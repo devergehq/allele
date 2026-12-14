@@ -13,6 +13,9 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+### Changed
+- **Session folders move from `~/.allele/workspaces/` to `~/.allele/sessions/` (DEV-1504).** A session's copy-on-write clone is now called its session folder, and `~/.allele/workspaces/` is freed for workspaces. On the first launch after upgrading, Allele moves every existing session folder and re-keys what Claude Code stores by folder path — the conversation in `~/.claude/projects/` and the trust entry in `~/.claude.json` — so sessions still resume their conversations, and archived sessions still restore with theirs. A folder something is still running in is left in place and moved on a later launch; nothing is ever overwritten. Anything inside a session folder that recorded its own absolute path, such as a Python virtualenv, needs rebuilding.
+
 ## [0.12.2] - 2026-12-14
 
 ### Added

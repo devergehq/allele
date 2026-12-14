@@ -2,8 +2,10 @@
 //!
 //! A [`crate::state::PersistedSession`] embeds the absolute APFS clone path,
 //! which lives under the local home dir and so differs on every machine.
-//! [`SessionBundleMeta`] strips that to a path relative to the workspaces root
-//! (`~/.allele/workspaces`), plus the subset of session fields that are
+//! [`SessionBundleMeta`] strips that to a path relative to the sessions root
+//! (`~/.allele/sessions`; `~/.allele/workspaces` before DEV-1504 — the
+//! relative form is the same under both, so peers on either side interoperate),
+//! plus the subset of session fields that are
 //! meaningful on another machine. Machine-local state (browser tab ids, drawer
 //! layout, live status, merge overrides) is intentionally dropped and defaulted
 //! on import.
@@ -68,9 +70,9 @@ pub struct SessionBundleMeta {
     /// Git branch backing the session (the target rematerializes code from it).
     #[serde(default)]
     pub branch_name: Option<String>,
-    /// Clone path RELATIVE to `~/.allele/workspaces` (e.g. `allele/4989c913`).
-    /// Rebased onto the local workspaces root on import. `None` if the source
-    /// session had no clone, or its clone lived outside the workspaces root.
+    /// Clone path RELATIVE to the sessions root (e.g. `allele/4989c913`).
+    /// Rebased onto the local sessions root on import. `None` if the source
+    /// session had no clone, or its clone lived outside the sessions root.
     #[serde(default)]
     pub clone_rel: Option<PathBuf>,
     /// Coding agent that spawned the session (resume uses it).
@@ -147,7 +149,7 @@ impl SessionBundleMeta {
     }
 
     /// Rebuild a local [`PersistedSession`] for this machine. The clone path is
-    /// rebased onto THIS machine's workspaces root; the session rehydrates as
+    /// rebased onto THIS machine's sessions root; the session rehydrates as
     /// [`SessionStatus::Suspended`], and every machine-local field defaults
     /// (browser/drawer state, merge overrides, branch lock).
     ///
@@ -207,9 +209,9 @@ impl SessionBundleMeta {
     }
 }
 
-/// Strip the workspaces-root prefix from an absolute clone path, yielding the
+/// Strip the sessions-root prefix from an absolute clone path, yielding the
 /// portable relative form. Returns `None` (with a warning) if the path is not
-/// under `~/.allele/workspaces` — such a clone can't be rebased, and the target
+/// under `~/.allele/sessions` — such a clone can't be rebased, and the target
 /// will recreate the workspace from git instead.
 fn relativize_clone(abs: &Path) -> Option<PathBuf> {
     let root = crate::clone::clones_root()?;
@@ -217,7 +219,7 @@ fn relativize_clone(abs: &Path) -> Option<PathBuf> {
         Ok(rel) => Some(rel.to_path_buf()),
         Err(_) => {
             warn!(
-                "session-sync: clone path {} is outside the workspaces root {} — \
+                "session-sync: clone path {} is outside the sessions root {} — \
                  dropping it from the bundle (target will rematerialize from git)",
                 abs.display(),
                 root.display()
@@ -227,7 +229,7 @@ fn relativize_clone(abs: &Path) -> Option<PathBuf> {
     }
 }
 
-/// Rebase a portable relative clone path onto this machine's workspaces root.
+/// Rebase a portable relative clone path onto this machine's sessions root.
 fn localize_clone(rel: &Path) -> Option<PathBuf> {
     Some(crate::clone::clones_root()?.join(rel))
 }
@@ -303,7 +305,7 @@ mod tests {
         assert_eq!(
             meta.clone_rel.as_deref(),
             Some(Path::new("allele/4989c913")),
-            "clone path should be stored relative to the workspaces root"
+            "clone path should be stored relative to the sessions root"
         );
 
         let back = meta.to_persisted("local-project-uuid");

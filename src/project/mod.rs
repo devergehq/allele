@@ -15,7 +15,7 @@ pub struct LoadingSession {
 
 /// A project is a source directory that hosts zero or more sessions.
 /// Each session runs in an APFS clone of the source, stored under
-/// `~/.allele/workspaces/<project-name>/<session-id>/`.
+/// `~/.allele/sessions/<project-name>/<session-id>/` — its session folder.
 pub struct Project {
     pub id: String,
     pub name: String,

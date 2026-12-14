@@ -346,7 +346,7 @@ fn begin(
         .ok_or_else(|| {
             (
                 ErrorCode::CloneFailed,
-                "allele did not begin provisioning a workspace".to_string(),
+                "allele did not begin provisioning a session folder".to_string(),
             )
         })?;
 

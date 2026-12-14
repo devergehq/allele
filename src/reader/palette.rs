@@ -204,7 +204,7 @@ pub(crate) fn fuzzy_score(query: &str, hay: &str) -> Option<i32> {
 /// missing/unreadable root as an error so the index can show the failure.
 pub(crate) fn collect_files_result(root: &Path) -> Result<Vec<PathBuf>, String> {
     if !root.exists() {
-        return Err(format!("Workspace path not found: {}", root.display()));
+        return Err(format!("Session folder not found: {}", root.display()));
     }
     if let Some(files) = git_ls_files(root) {
         return Ok(files);
@@ -348,8 +348,8 @@ impl AppState {
         let mut list = div().flex().flex_col().py(px(4.0)).overflow_hidden();
         if palette.results.is_empty() {
             let msg = match &self.file_index.status {
-                IndexStatus::Building => "Indexing workspace…",
-                IndexStatus::Failed(_) => "Could not index workspace",
+                IndexStatus::Building => "Indexing session folder…",
+                IndexStatus::Failed(_) => "Could not index session folder",
                 _ => "No matching files",
             };
             list = list.child(

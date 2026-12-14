@@ -2,7 +2,7 @@
 //!
 //! Allele is developed in Allele sessions, so verifying a change means running
 //! a second instance — and every path below used to resolve `~` independently,
-//! which meant the test instance shared `state.json`, the workspaces root and
+//! which meant the test instance shared `state.json`, the session-clone root and
 //! the MCP control socket with the live one. `crate::cli` documents what that
 //! costs: a second process atomically rewriting `state.json` can clobber the
 //! live app's session list on a last-writer-wins race. That guard refuses a
@@ -255,8 +255,17 @@ pub fn state_file() -> Option<PathBuf> {
     allele_dir().map(|d| d.join("state.json"))
 }
 
-/// The parent directory of every session clone.
-pub fn workspaces_root() -> Option<PathBuf> {
+/// `<root>/.allele/sessions` — the parent directory of every session folder
+/// (a session's copy-on-write clone), laid out `<project>/<short-id>/`.
+pub fn sessions_root() -> Option<PathBuf> {
+    allele_dir().map(|d| d.join("sessions"))
+}
+
+/// `<root>/.allele/workspaces` as it was before DEV-1504: where session
+/// clones lived until they moved to [`sessions_root`]. Read only by the
+/// one-way migration in `crate::clone::migrate`, which empties it so the
+/// name is free for workspaces (DEV-1505). Nothing may create a clone here.
+pub fn legacy_clones_root() -> Option<PathBuf> {
     allele_dir().map(|d| d.join("workspaces"))
 }
 
@@ -320,7 +329,7 @@ mod tests {
     fn derive(root: &std::path::Path) -> Vec<PathBuf> {
         vec![
             root.join(".allele").join("state.json"),
-            root.join(".allele").join("workspaces"),
+            root.join(".allele").join("sessions"),
             root.join(".config").join("allele").join("settings.json"),
         ]
     }
@@ -351,7 +360,8 @@ mod tests {
             ("settings_file", settings_file()),
             ("crash_log_file", crash_log_file()),
             ("state_file", state_file()),
-            ("workspaces_root", workspaces_root()),
+            ("sessions_root", sessions_root()),
+            ("legacy_clones_root", legacy_clones_root()),
             ("trash_root", trash_root()),
             ("keymap_file", keymap_file()),
             ("agents_guide_file", agents_guide_file()),
@@ -381,6 +391,17 @@ mod tests {
         }
 
         assert!(is_redirected(), "a non-home root must read as redirected");
+
+        // DEV-1504: session folders live in `sessions/`, and `workspaces/` is
+        // only ever the migration's source — the name belongs to workspaces.
+        assert_eq!(
+            sessions_root().unwrap(),
+            sandbox.join(".allele").join("sessions")
+        );
+        assert_eq!(
+            legacy_clones_root().unwrap(),
+            sandbox.join(".allele").join("workspaces")
+        );
 
         // Derivation is only half of it. Drive a real write through production
         // code — `Settings::save` resolves its own path — and confirm the file

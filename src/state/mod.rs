@@ -396,9 +396,9 @@ pub struct PersistedState {
 }
 
 impl PersistedState {
-    /// Path to `~/.allele/state.json`. Co-located with the workspaces
+    /// Path to `~/.allele/state.json`. Co-located with the sessions
     /// directory so a single `.allele/` folder owns everything session-
-    /// related (workspaces, trash, state).
+    /// related (session folders, trash, state).
     pub fn path() -> Option<PathBuf> {
         crate::paths::state_file()
     }

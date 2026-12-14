@@ -414,11 +414,20 @@ A session's `id` is a UUID that is passed to claude via
 `~/.claude/projects/<slug>/<id>.jsonl`. Session identity must survive
 rename (e.g. auto-naming updates labels but never IDs).
 
-### 4.7 Clone paths live under `~/.allele/workspaces/<project>/<short-id>/`
+### 4.7 Session folders live under `~/.allele/sessions/<project>/<short-id>/`
 
-`short-id` is the first 8 chars of the session UUID. Collisions are
-astronomically rare; when detected, a `-alt` suffix is appended.
-Never treat clone paths as stable outside this layout.
+A session's clone is its **session folder**. `short-id` is the first 8
+chars of the session UUID. Collisions are astronomically rare; when
+detected, a `-alt` suffix is appended. Never treat clone paths as stable
+outside this layout. `paths::sessions_root()` is the only source of the
+root.
+
+Until DEV-1504 the root was `~/.allele/workspaces/`, which now belongs to
+workspaces. `clone::migrate` empties it on launch: each session folder, its
+`~/.claude/projects/<dashed-path>/` conversation folder and its
+`~/.claude.json` entry move together, every step idempotent, and
+`state.json` is saved last so an interrupted move replays. Nothing may
+create a clone under the old root.
 
 ### 4.8 Dispatch admission: depth before capacity, both from settings
 

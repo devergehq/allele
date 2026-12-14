@@ -10,16 +10,18 @@ use crate::errors::AlleleError;
 use crate::git;
 
 pub mod archive_trash;
+pub mod migrate;
 pub mod trash;
 
-/// Absolute path to the workspaces root (`~/.allele/workspaces`) — the parent
-/// directory of every session clone. Single source of truth for the base that
+/// Absolute path to the sessions root (`~/.allele/sessions`) — the parent
+/// directory of every session folder (clone). Single source of truth for the base that
 /// session-sync path normalization strips to / rebases from (see `crate::sync`).
 pub fn clones_root() -> Option<PathBuf> {
-    crate::paths::workspaces_root()
+    crate::paths::sessions_root()
 }
 
-/// Create a clone for a session: uses a short unique session ID as the workspace name.
+/// Create a clone for a session — its session folder — at
+/// `~/.allele/sessions/<project>/<short-id>`.
 /// Entries whose top-level name matches an `exclude` path are skipped entirely,
 /// avoiding the cost of cloning directories that would be deleted immediately after.
 /// Returns the clone path.
@@ -29,7 +31,7 @@ pub fn create_session_clone(
     session_id: &str,
     exclude: &[String],
 ) -> crate::errors::Result<PathBuf> {
-    let clone_dir = crate::paths::workspaces_root()
+    let clone_dir = crate::paths::sessions_root()
         .ok_or_else(|| AlleleError::Clone("Could not determine home directory".to_string()))?
         .join(project_name);
     fs::create_dir_all(&clone_dir)?;
@@ -391,7 +393,7 @@ pub fn prepare_session_workspace(clone_path: &Path, session_id: &str, cleanup_pa
     git::exclude_pattern_in_clone(clone_path, ".allele-session");
 }
 
-/// Delete a workspace clone outright.
+/// Delete a session folder outright.
 ///
 /// This is the destructive path — only used via the explicit "Discard"
 /// action. Normal session closure trashes the clone instead (see
@@ -401,13 +403,13 @@ pub fn delete_clone(clone_path: &Path) -> crate::errors::Result<()> {
         return Ok(());
     }
 
-    // Safety check — only delete paths under our workspace directory
-    let workspace_base = crate::paths::workspaces_root()
+    // Safety check — only delete paths under the sessions root
+    let sessions_base = crate::paths::sessions_root()
         .ok_or_else(|| AlleleError::Clone("Could not determine home directory".to_string()))?;
 
-    if !clone_path.starts_with(&workspace_base) {
+    if !clone_path.starts_with(&sessions_base) {
         return Err(AlleleError::Clone(format!(
-            "Refusing to delete path outside workspace directory: {}",
+            "Refusing to delete path outside the sessions folder: {}",
             clone_path.display()
         )));
     }
@@ -438,11 +440,11 @@ pub fn trash_base() -> crate::errors::Result<PathBuf> {
 /// entry already in trash is touched.
 ///
 /// Safety: refuses to operate on any path outside
-/// `~/.allele/workspaces/`.
+/// `~/.allele/sessions/`.
 pub fn trash_clone(clone_path: &Path, rebuildable: &[String]) -> crate::errors::Result<PathBuf> {
-    let workspace_base = crate::paths::workspaces_root()
+    let sessions_base = crate::paths::sessions_root()
         .ok_or_else(|| AlleleError::Clone("Could not determine home directory".to_string()))?;
-    let dest = move_into_trash(clone_path, &workspace_base, &trash_base()?)?;
+    let dest = move_into_trash(clone_path, &sessions_base, &trash_base()?)?;
 
     if rebuildable.iter().any(|p| !p.trim().is_empty()) {
         let entry = dest.clone();
@@ -460,11 +462,11 @@ pub fn trash_clone(clone_path: &Path, rebuildable: &[String]) -> crate::errors::
     Ok(dest)
 }
 
-/// Rename `clone_path` (which must sit under `workspace_base`) into
+/// Rename `clone_path` (which must sit under `sessions_base`) into
 /// `trash_dir` under a collision-free name. Returns the new entry's path.
 fn move_into_trash(
     clone_path: &Path,
-    workspace_base: &Path,
+    sessions_base: &Path,
     trash_dir: &Path,
 ) -> crate::errors::Result<PathBuf> {
     if !clone_path.exists() {
@@ -474,9 +476,9 @@ fn move_into_trash(
         )));
     }
 
-    if !clone_path.starts_with(workspace_base) {
+    if !clone_path.starts_with(sessions_base) {
         return Err(AlleleError::Clone(format!(
-            "Refusing to trash path outside workspace directory: {}",
+            "Refusing to trash path outside the sessions folder: {}",
             clone_path.display()
         )));
     }
@@ -509,7 +511,7 @@ fn move_into_trash(
             AlleleError::Clone(format!(
                 "Cannot trash clone: source ({}) and trash directory ({}) are on different \
                  volumes. Both must be on the same APFS volume. \
-                 Move ~/.allele/ so workspaces and trash share a volume.",
+                 Move ~/.allele/ so sessions and trash share a volume.",
                 clone_path.display(),
                 dest.display(),
             ))
@@ -558,7 +560,7 @@ pub fn strip_rebuildable(entry: &Path, rebuildable: &[String]) {
     );
 }
 
-/// Walk `~/.allele/workspaces/<project>/*` and move any clone not
+/// Walk `~/.allele/sessions/<project>/*` and move any clone not
 /// present in `referenced` into the trash. Conservative — never deletes.
 ///
 /// `project_sources` maps project names to their canonical source paths.
@@ -606,16 +608,16 @@ pub fn sweep_orphans(
     project_sources: &HashMap<String, PathBuf>,
     rebuildable: &[String],
 ) -> crate::errors::Result<usize> {
-    let workspace_base = crate::paths::workspaces_root()
+    let sessions_base = crate::paths::sessions_root()
         .ok_or_else(|| AlleleError::Clone("Could not determine home directory".to_string()))?;
 
-    if !workspace_base.exists() {
+    if !sessions_base.exists() {
         return Ok(0);
     }
 
     let mut trashed = 0usize;
 
-    for proj_entry in fs::read_dir(&workspace_base)? {
+    for proj_entry in fs::read_dir(&sessions_base)? {
         let Ok(proj_entry) = proj_entry else {
             continue;
         };
@@ -958,10 +960,10 @@ mod tests {
     #[test]
     fn trashed_workspace_keeps_source_and_drops_listed_build_output() {
         let base = unique_tmp("trash-strip");
-        let workspaces = base.join("workspaces");
+        let sessions = base.join("sessions");
         let trash = base.join("trash");
         fs::create_dir_all(&trash).unwrap();
-        let clone = workspaces.join("proj").join("abcd1234");
+        let clone = sessions.join("proj").join("abcd1234");
         fs::create_dir_all(clone.join("target/debug/deps")).unwrap();
         fs::write(clone.join("target/debug/deps/big.rlib"), b"build").unwrap();
         fs::create_dir_all(clone.join("src")).unwrap();
@@ -974,10 +976,10 @@ mod tests {
         fs::create_dir_all(older.join("target")).unwrap();
         fs::write(older.join("target/keep"), b"old").unwrap();
 
-        let entry = move_into_trash(&clone, &workspaces, &trash).unwrap();
+        let entry = move_into_trash(&clone, &sessions, &trash).unwrap();
         strip_rebuildable(&entry, &["target".to_string(), ".next".to_string()]);
 
-        assert!(!clone.exists(), "workspace moved out of workspaces/");
+        assert!(!clone.exists(), "session folder moved out of sessions/");
         assert!(entry.starts_with(&trash));
         assert_eq!(
             fs::read(entry.join("src/new_module.rs")).unwrap(),

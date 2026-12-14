@@ -624,12 +624,12 @@ fn verdict_color(verdict: &LossVerdict) -> Hsla {
 fn discard_prompt(verdict: Option<&LossVerdict>) -> String {
     match verdict {
         Some(v) if v.would_lose_work() => {
-            format!("Discard this workspace? It holds {}.", v.label())
+            format!("Discard this session folder? It holds {}.", v.label())
         }
         Some(LossVerdict::WorkspaceMissing) => {
-            "Remove this session? Its workspace is already gone.".into()
+            "Remove this session? Its session folder is already gone.".into()
         }
-        _ => "Discard this workspace? Uncommitted work is lost.".into(),
+        _ => "Discard this session folder? Uncommitted work is lost.".into(),
     }
 }
 
