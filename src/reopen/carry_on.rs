@@ -27,13 +27,18 @@
 //!   send gave up).
 //! - **You first.** A session you type into, or prompt yourself, before its
 //!   turn comes is skipped ([`Qualifies`]).
+//! - **No crash loop.** If Allele went down within [`CRASH_WINDOW`] of
+//!   carrying sessions on, the next launch carries none on (DEV-1501), so a
+//!   session whose work takes Allele down is not prompted straight back
+//!   into it. One launch only; see [`crash_loop_suspected`].
 //! - **Your choice.** The setting *Continue interrupted sessions after a
 //!   restart*, on by default, and a tick on the ⌘Q banner for one quit.
 //!   Quit and update always continues, because its confirmation promises the
 //!   sessions resume. See [`quit_choice`] and [`launch_choice`].
 
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
+use super::ReopenRecord;
 use crate::dispatch::protocol::{ErrorCode, Response};
 
 /// What each interrupted session is sent.
@@ -66,8 +71,36 @@ pub fn quit_choice(setting: bool, tick: Option<bool>) -> bool {
 /// `recorded` is what the last quit wrote: the banner's answer, or `true` for
 /// Quit and update. `None` — a force quit or crash, which never asked, or a
 /// record written before DEV-1499 — falls back to the setting.
-pub fn launch_choice(recorded: Option<bool>, setting: bool) -> bool {
-    recorded.unwrap_or(setting)
+///
+/// `crash_loop` ([`crash_loop_suspected`]) overrides both: a session whose
+/// work took Allele down is not carried straight back into it (DEV-1501).
+pub fn launch_choice(recorded: Option<bool>, setting: bool, crash_loop: bool) -> bool {
+    !crash_loop && recorded.unwrap_or(setting)
+}
+
+/// How long after carrying sessions on a crash still counts against them
+/// (DEV-1501).
+pub const CRASH_WINDOW: Duration = Duration::from_secs(120);
+
+/// Whether the last run went down soon after carrying sessions on: no
+/// orderly-quit record, and its carry-on mark still on disk. That launch
+/// reopens the interrupted sessions marked but waiting, rather than prompting
+/// them into the same crash again.
+///
+/// One launch only: the launch rewrites the record without the mark, and a
+/// launch that skipped carry-on never writes one.
+pub fn crash_loop_suspected(record: Option<&ReopenRecord>) -> bool {
+    record.is_some_and(|r| r.quit.is_none() && r.carried_on_at.is_some())
+}
+
+/// The carry-on mark as it stands at `now`: gone once [`CRASH_WINDOW`] has
+/// passed since it was written. A clock that went backwards keeps it until
+/// the window has passed by the new clock.
+pub fn mark_after(at: Option<SystemTime>, now: SystemTime) -> Option<SystemTime> {
+    at.filter(|t| {
+        now.duration_since(*t)
+            .map_or(true, |age| age < CRASH_WINDOW)
+    })
 }
 
 /// Whether a session waiting for its prompt still wants it. The driver asks
@@ -291,11 +324,82 @@ mod tests {
     #[test]
     fn a_launch_follows_the_quit_and_falls_back_to_the_setting() {
         // Quit and update records true whatever the setting says.
-        assert!(launch_choice(Some(true), false));
-        assert!(!launch_choice(Some(false), true));
+        assert!(launch_choice(Some(true), false, false));
+        assert!(!launch_choice(Some(false), true, false));
         // A crash never asked; an older record never wrote it.
-        assert!(launch_choice(None, true));
-        assert!(!launch_choice(None, false));
+        assert!(launch_choice(None, true, false));
+        assert!(!launch_choice(None, false, false));
+    }
+
+    // --- the crash-loop guard (DEV-1501) ---
+
+    fn crashed_with_mark(at: Option<SystemTime>) -> ReopenRecord {
+        ReopenRecord {
+            carried_on_at: at,
+            ..ReopenRecord::default()
+        }
+    }
+
+    #[test]
+    fn a_crash_soon_after_carrying_on_skips_carry_on() {
+        let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        // Still on disk when Allele went down, a minute after the prompts.
+        let mark = mark_after(Some(t0), t0 + Duration::from_secs(60));
+        let record = crashed_with_mark(mark);
+        assert!(crash_loop_suspected(Some(&record)));
+        // Whatever the setting says, and with no quit to have asked.
+        assert!(!launch_choice(
+            None,
+            true,
+            crash_loop_suspected(Some(&record))
+        ));
+    }
+
+    #[test]
+    fn the_guard_lasts_one_launch() {
+        // The guarded launch writes its record without the mark, and sends
+        // no prompt to write a new one. If it crashes too, the launch after
+        // carries on as normal.
+        let after_guarded_launch = crashed_with_mark(None);
+        assert!(!crash_loop_suspected(Some(&after_guarded_launch)));
+        assert!(launch_choice(None, true, false));
+    }
+
+    #[test]
+    fn a_clean_quit_is_unaffected() {
+        let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        // A ⌘Q or Quit and update right after carrying on: the quit record
+        // says it was not a crash (and the quit clears the mark anyway).
+        let record = ReopenRecord {
+            quit: Some(super::super::Batch {
+                carry_on: Some(true),
+                ..Default::default()
+            }),
+            carried_on_at: Some(t0),
+            ..ReopenRecord::default()
+        };
+        assert!(!crash_loop_suspected(Some(&record)));
+        assert!(launch_choice(Some(true), false, false));
+    }
+
+    #[test]
+    fn a_crash_after_the_window_still_carries_on() {
+        let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        assert_eq!(
+            mark_after(Some(t0), t0 + CRASH_WINDOW - Duration::from_secs(1)),
+            Some(t0)
+        );
+        let mark = mark_after(Some(t0), t0 + CRASH_WINDOW);
+        assert_eq!(mark, None, "cleared before the crash");
+        let record = crashed_with_mark(mark);
+        assert!(!crash_loop_suspected(Some(&record)));
+        assert!(launch_choice(None, true, false));
+    }
+
+    #[test]
+    fn no_record_and_an_older_record_suspect_nothing() {
+        assert!(!crash_loop_suspected(None));
+        assert!(!crash_loop_suspected(Some(&ReopenRecord::default())));
     }
 
     // --- the queue ---
