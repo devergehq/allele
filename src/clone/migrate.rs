@@ -441,7 +441,6 @@ fn process_cwds() -> Vec<PathBuf> {
     out
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
