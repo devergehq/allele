@@ -594,11 +594,10 @@ fn chain_view(view: &ScopeView, key: &'static str, row_id: &str) -> Div {
             (None, false) => "",
         };
         let window = view.window.clone();
+        let step_id = format!("{row_id}-chain-{}", link.scope as usize);
         let mut step = div()
-            .id(SharedString::from(format!(
-                "{row_id}-chain-{}",
-                view.name(link.scope)
-            )))
+            .id(SharedString::from(step_id.clone()))
+            .debug_selector(move || step_id)
             .flex()
             .flex_col()
             .gap(px(1.0))

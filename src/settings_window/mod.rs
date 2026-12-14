@@ -498,6 +498,8 @@ impl SettingsWindowState {
             let app = self.app.clone();
             self.machines.load(&app, cx);
         }
+        // Nor has the project's resolved remote and base branch.
+        self.refresh_project_prefs(cx);
         cx.notify();
     }
 }
@@ -1069,10 +1071,13 @@ fn render_pane(
     // several sections carry min-content vectors of their own (Projects' fixed
     // detail column, Infrastructure's paths). Containing it once is what stops
     // this class of bug recurring each time a section gains a long string.
+    // A flex column under the scope bar, so the pane's own `flex_1` takes
+    // what is left of the height rather than the window's.
     div()
+        .flex()
+        .flex_col()
         .flex_1()
         .min_w(px(0.0))
-        .h_full()
         .min_h(px(0.0))
         .overflow_hidden()
         .child(content)

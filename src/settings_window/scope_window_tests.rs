@@ -206,3 +206,122 @@ fn the_project_page_lists_its_own_settings(cx: &mut TestAppContext) {
         assert!(vcx.debug_bounds(id).is_some(), "{id} on the project page");
     }
 }
+
+/// A window showing the workspace PropertyNow, saved under a scratch folder,
+/// with Settings opened on it.
+fn open_in_workspace(
+    cx: &mut TestAppContext,
+) -> (
+    Fixture,
+    Entity<SettingsWindowState>,
+    &mut VisualTestContext,
+    PathBuf,
+) {
+    let dir = std::env::temp_dir().join(format!(
+        "allele-scope-window-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    std::fs::create_dir_all(&dir).ok();
+    let file = dir.join("workspace.toml");
+    let workspace = crate::workspace::Workspace::new("PropertyNow");
+    let fixture = Fixture::new(cx);
+    fixture.update(cx, |state, _, _| {
+        state.workspace = Some(crate::open_workspace::OpenWorkspace {
+            file: file.clone(),
+            workspace,
+        });
+    });
+    let app = fixture.update(cx, |_, _, cx| cx.entity().downgrade());
+    let (view, vcx) = cx.add_window_view(|_, cx| SettingsWindowState::new(cx, app));
+    vcx.run_until_parked();
+    (fixture, view, vcx, file)
+}
+
+#[gpui::test]
+fn settings_opens_at_the_windows_workspace(cx: &mut TestAppContext) {
+    let (_fixture, view, vcx, file) = open_in_workspace(cx);
+    let target = vcx.update(|_, cx| view.read(cx).scope.target.clone());
+    assert_eq!(target, Target::Workspace(file.clone()));
+
+    // Moved to Allele, ⌘, brings it back to the workspace.
+    vcx.update(|_, cx| view.update(cx, |this, cx| this.set_target(Target::Allele, cx)));
+    vcx.update(|_, cx| view.update(cx, |this, cx| this.show_own_workspace(cx)));
+    let target = vcx.update(|_, cx| view.read(cx).scope.target.clone());
+    assert_eq!(target, Target::Workspace(file));
+    let name = vcx.update(|_, cx| view.read(cx).scope.name(Scope::Workspace));
+    assert_eq!(name, "PropertyNow");
+}
+
+#[gpui::test]
+fn a_change_at_workspace_scope_is_saved_in_the_workspace(cx: &mut TestAppContext) {
+    let (fixture, view, vcx, file) = open_in_workspace(cx);
+    vcx.update(|_, cx| view.update(cx, |this, cx| this.select(Section::Sessions, cx)));
+    vcx.run_until_parked();
+    let allele = fixture.update(vcx, |s, _, _| s.user_settings.git_pull_before_new_session);
+
+    click(vcx, "pull-before-creating");
+
+    let saved = fixture.update(vcx, |s, _, _| {
+        s.workspace
+            .as_ref()
+            .and_then(|w| w.workspace.settings.get("git_pull_before_new_session"))
+            .and_then(toml::Value::as_bool)
+    });
+    assert_eq!(saved, Some(!allele), "written into the open workspace");
+    let after = fixture.update(vcx, |s, _, _| s.user_settings.git_pull_before_new_session);
+    assert_eq!(after, allele, "Allele's value is untouched");
+    let chip = state(&view, vcx, "git_pull_before_new_session", false).map(|s| s.chip_text());
+    let was = if allele { "On" } else { "Off" };
+    assert_eq!(chip, Some(format!("Overrides Allele: {was}")));
+    std::fs::remove_dir_all(file.parent().unwrap_or(&file)).ok();
+}
+
+#[gpui::test]
+fn an_expanded_row_shows_its_chain_and_goes_to_a_step(cx: &mut TestAppContext) {
+    let (_fixture, view, vcx) = open_at_alpha(cx);
+    vcx.update(|_, cx| {
+        view.update(cx, |this, cx| {
+            this.toggle_expanded("pull-before-creating".into(), cx)
+        })
+    });
+    vcx.run_until_parked();
+    // Allele's step (scope 0) and this project's (scope 2).
+    assert!(vcx.debug_bounds("pull-before-creating-chain-2").is_some());
+
+    click(vcx, "pull-before-creating-chain-0");
+
+    let scope = vcx.update(|_, cx| view.read(cx).scope.scope());
+    assert_eq!(scope, Scope::Allele, "go there › opens Allele");
+}
+
+#[gpui::test]
+fn a_closed_workspace_is_edited_in_its_file(cx: &mut TestAppContext) {
+    let dir = std::env::temp_dir().join(format!("allele-scope-closed-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).ok();
+    let file = dir.join("workspace.toml");
+    crate::workspace::Workspace::new("Closed")
+        .save_to(&file)
+        .expect("scratch workspace saved");
+    let fixture = Fixture::new(cx);
+    let app = fixture.update(cx, |_, _, cx| cx.entity().downgrade());
+
+    let edit = super::Edit {
+        key: "rest_after_hours".into(),
+        value: Some(serde_json::json!(6)),
+    };
+    let written = cx.update(|cx| super::write(&Target::Workspace(file.clone()), &[edit], &app, cx));
+
+    assert_eq!(written, Ok(()));
+    let saved = crate::workspace::Workspace::load(&file).expect("reloads");
+    assert_eq!(
+        saved
+            .settings
+            .get("rest_after_hours")
+            .and_then(toml::Value::as_integer),
+        Some(6)
+    );
+    let allele = fixture.update(cx, |s, _, _| s.user_settings.rest_after_hours);
+    assert_ne!(allele, 6, "settings.json is untouched");
+    std::fs::remove_dir_all(&dir).ok();
+}

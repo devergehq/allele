@@ -187,6 +187,19 @@ fn allele_settings(app: &WeakEntity<AppState>, cx: &App) -> Settings {
 }
 
 impl SettingsWindowState {
+    /// Workspace settings (⌘,): show this window's own workspace, or Allele
+    /// in a window with none. Settings may already be open elsewhere.
+    pub(crate) fn show_own_workspace(&mut self, cx: &mut Context<Self>) {
+        self.scope.reload(&self.app, cx);
+        let target = self
+            .scope
+            .catalog
+            .own_workspace
+            .clone()
+            .map_or(Target::Allele, Target::Workspace);
+        self.set_target(target, cx);
+    }
+
     /// Show settings for `target`. The panes are rebuilt with its values.
     pub(crate) fn set_target(&mut self, target: Target, cx: &mut Context<Self>) {
         self.scope.menu = None;
@@ -205,7 +218,6 @@ impl SettingsWindowState {
         } else if was_project && self.selected == Section::ProjectScope {
             self.select(Section::Projects, cx);
         }
-        self.refresh_project_prefs(cx);
         cx.notify();
     }
 
@@ -400,7 +412,8 @@ pub(super) fn render_scope_bar(
     );
 
     let project_label = project_name.unwrap_or_else(|| "Project".into());
-    let project_detail = count_here(Scope::Project).unwrap_or_else(|| "project".into());
+    // With no project chosen the segment is a prompt, not a name.
+    let project_detail = count_here(Scope::Project).unwrap_or_else(|| "choose".into());
     let project = segment(
         "scope-project",
         project_label,

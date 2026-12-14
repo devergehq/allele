@@ -405,10 +405,7 @@ pub(super) fn render(
     } else {
         format!("In {workspace}")
     };
-    let description = format!(
-        "{place} \u{b7} {}. Anything not set here comes from above it.",
-        super::projects::tilde(&path)
-    );
+    let description = format!("{place} \u{b7} {}", super::projects::tilde(&path));
     let mut pane = super::row::pane(
         "project-scope-pane",
         name,
@@ -430,7 +427,7 @@ pub(super) fn render(
                 }
             }
         }
-        if *heading == "Repository" && !built.is_empty() {
+        if *heading == "Repository" && !built.is_empty() && !resolved.is_empty() {
             built.push(
                 SettingRow::new("project-repo-resolved", "Resolves to")
                     .help(resolved.clone())
@@ -478,8 +475,9 @@ fn repo_banner(locked: usize, cx: &mut Context<SettingsWindowState>) -> Div {
                 .text_size(px(TEXT_SM))
                 .text_color(theme().text_secondary)
                 .child(format!(
-                    "This repo has an allele.json. The {values} it sets are locked here and \
-                     win over everything else."
+                    "This repo's allele.json sets {values}. allele.json wins over every \
+                     scope, so {} locked here.",
+                    if locked == 1 { "it is" } else { "they are" }
                 )),
         )
         .child(
