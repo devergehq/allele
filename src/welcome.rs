@@ -8,8 +8,9 @@
 //! │ Allele                   │ RECENT                        │
 //! │ v0.12.2                  │ [P] PropertyNow   3 projects  │
 //! │                          │     now · open                │
-//! │ Open workspace…          │ [T] Trilogy       5 projects  │
-//! │ New workspace…           │     2h ago                    │
+//! │ Bring in your 38 projects…│ [T] Trilogy       5 projects  │
+//! │ Open workspace…          │     2h ago                    │
+//! │ New workspace…           │                               │
 //! │ All projects             │                               │
 //! │                          │                               │
 //! │ Quit Allele              │                               │
@@ -24,11 +25,14 @@
 //!   [`NewWorkspace`]. Until DEV-1507 registers its picker and its setup
 //!   window for them, *Open workspace…* lists every workspace here, and *New
 //!   workspace…* is shown but does nothing.
-//! - DEV-1508's import grid is one more section of [`WelcomeView::render`],
-//!   above Recent. [`WelcomeView::reload`] is the place to read what it needs.
+//! - *Bring in your N projects…* (DEV-1508, W5) is offered while
+//!   `settings.json` lists projects that have not been brought in. It swaps
+//!   this window's content for [`crate::import_grid::ImportGrid`], and back.
 //! - *All projects* opens the window that shows every project in
-//!   `settings.json`, as Allele did before workspaces. It stays until
-//!   DEV-1508 brings those projects into workspaces.
+//!   `settings.json`, as Allele did before workspaces. It shows until the
+//!   projects are brought in, and after that only while a project left out
+//!   of the grid still has sessions or archives in `state.json`, so they stay
+//!   reachable until Add project… (DEV-1507) brings that project in too.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
@@ -37,7 +41,9 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use tracing::{info, warn};
 
+use crate::import_grid::{ImportEvent, ImportGrid};
 use crate::theme::theme;
+use crate::workspace::bring_in;
 use crate::workspace::recent::Recent;
 use crate::workspace::{Loaded, WorkspaceFile};
 
@@ -145,7 +151,7 @@ pub(crate) fn show(cx: &mut App) {
             }),
             ..Default::default()
         }),
-        window_bounds: Some(WindowBounds::centered(size(px(760.0), px(460.0)), cx)),
+        window_bounds: Some(WindowBounds::centered(WELCOME_SIZE.into_size(), cx)),
         window_min_size: Some(size(px(620.0), px(380.0))),
         is_resizable: true,
         ..Default::default()
@@ -210,6 +216,60 @@ pub(crate) fn register_actions(cx: &mut App) {
     });
 }
 
+/// The welcome window's size, in points.
+const WELCOME_SIZE: (f32, f32) = (760.0, 460.0);
+
+trait IntoSize {
+    fn into_size(self) -> Size<Pixels>;
+}
+
+impl IntoSize for (f32, f32) {
+    fn into_size(self) -> Size<Pixels> {
+        size(px(self.0), px(self.1))
+    }
+}
+
+/// Debug builds only: `show` opens the bring-in grid at launch, as if
+/// *Bring in your N projects…* were clicked; `save` also saves the grid as
+/// suggested. How the grid is tested in a sandbox without driving the UI,
+/// like [`crate::startup::window::TEST_OPEN_ENV`].
+pub(crate) const TEST_BRING_IN_ENV: &str = "ALLELE_TEST_BRING_IN";
+
+/// See [`TEST_BRING_IN_ENV`]. Does nothing in a release build.
+pub(crate) fn test_bring_in_from_env(cx: &mut App) {
+    if !cfg!(debug_assertions) {
+        return;
+    }
+    let Ok(mode) = std::env::var(TEST_BRING_IN_ENV) else {
+        return;
+    };
+    cx.spawn(async move |cx| {
+        cx.background_executor()
+            .timer(std::time::Duration::from_millis(1500))
+            .await;
+        cx.update(|cx| {
+            let Some(handle) = cx.default_global::<WelcomeWindow>().0 else {
+                warn!("{TEST_BRING_IN_ENV}: no welcome window");
+                return;
+            };
+            let _ = handle.update(cx, |view, window, cx| {
+                if view.offer.is_none() {
+                    warn!("{TEST_BRING_IN_ENV}: nothing to bring in");
+                    return;
+                }
+                view.start_import(window, cx);
+                if mode == "save" {
+                    if let Some((grid, _)) = &view.import {
+                        grid.update(cx, |grid, cx| grid.save(cx));
+                    }
+                }
+                info!("{TEST_BRING_IN_ENV}: {mode}");
+            });
+        });
+    })
+    .detach();
+}
+
 /// The welcome window's view.
 #[derive(Default)]
 pub(crate) struct WelcomeView {
@@ -218,8 +278,15 @@ pub(crate) struct WelcomeView {
     /// Showing every workspace (the interim *Open workspace…*, which
     /// toggles it), not Recent.
     browsing: bool,
-    /// `settings.json` lists projects, so *All projects* has something to show.
-    has_legacy_projects: bool,
+    /// *All projects* is shown: see the module comment for when.
+    show_all_projects: bool,
+    /// `settings.json`'s projects not yet brought in: how many, while the
+    /// offer stands (DEV-1508).
+    offer: Option<usize>,
+    /// The bring-in grid, while it shows in place of this window's content.
+    import: Option<(Entity<ImportGrid>, Subscription)>,
+    /// What the last bring-in made, in words.
+    notice: Option<String>,
     /// The last open that failed, in words.
     error: Option<String>,
 }
@@ -232,7 +299,54 @@ impl WelcomeView {
         let open = crate::open_windows::open_workspaces(cx);
         self.recent = recent_rows(&loaded, &recent, &open);
         self.all = all_rows(&loaded, &recent, &open);
-        self.has_legacy_projects = !crate::settings::Settings::load().projects.is_empty();
+        let projects = crate::settings::Settings::load().projects;
+        self.offer = crate::paths::brought_in_file()
+            .filter(|marker| bring_in::offered(&projects, marker))
+            .map(|_| projects.len());
+        // Before the bring-in, every project's sessions are in state.json;
+        // after it, only those of projects left out of the grid.
+        self.show_all_projects = !projects.is_empty()
+            && (self.offer.is_some()
+                || bring_in::holds_sessions_of(&crate::state::PersistedState::load(), &projects));
+    }
+
+    /// Show the bring-in grid in place of the welcome content, in a window
+    /// big enough for it.
+    fn start_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let grid = cx.new(ImportGrid::new);
+        let sub = cx.subscribe_in(&grid, window, |this, _, event: &ImportEvent, window, cx| {
+            this.import = None;
+            window.resize(WELCOME_SIZE.into_size());
+            this.reload(cx);
+            if let ImportEvent::Saved(outcome) = event {
+                this.finish_import(outcome, window, cx);
+            }
+            cx.notify();
+        });
+        self.import = Some((grid, sub));
+        self.error = None;
+        window.resize(crate::import_grid::GRID_WINDOW.into_size());
+        cx.notify();
+    }
+
+    /// After saving: one workspace opens straight away; several are listed
+    /// here to pick from, since opening every one at once would bury the
+    /// screen in windows.
+    fn finish_import(
+        &mut self,
+        outcome: &bring_in::Outcome,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let [only] = outcome.files.as_slice() {
+            self.open(only.clone(), window, cx);
+            return;
+        }
+        self.browsing = true;
+        self.notice = Some(format!(
+            "Made {}. Pick one to open.",
+            bring_in::plural(outcome.files.len(), "workspace", "workspaces")
+        ));
     }
 
     /// Open `file`; on success this welcome window gives way to it.
@@ -272,6 +386,21 @@ fn action_row(id: &'static str, label: &'static str, enabled: bool) -> Stateful<
         .child(label)
 }
 
+/// [`action_row`] for a label built at run time.
+fn action_row_owned(id: &'static str, label: String) -> Stateful<Div> {
+    let t = theme();
+    div()
+        .id(id)
+        .px(px(10.0))
+        .py(px(7.0))
+        .rounded(px(6.0))
+        .text_size(px(13.0))
+        .text_color(t.text_primary)
+        .cursor_pointer()
+        .hover(|s| s.bg(t.bg_hover))
+        .child(label)
+}
+
 /// A workspace's letter on its colour.
 fn avatar(row: &Row) -> Div {
     let t = theme();
@@ -302,6 +431,9 @@ fn avatar(row: &Row) -> Div {
 impl Render for WelcomeView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _ = window;
+        if let Some((grid, _)) = &self.import {
+            return div().size_full().child(grid.clone());
+        }
         let t = theme();
         let no_workspace_window = crate::open_windows::count(cx) == 0;
         let (title, rows) = if self.browsing {
@@ -334,6 +466,20 @@ impl Render for WelcomeView {
                     .text_color(t.text_muted)
                     .child(format!("v{}", env!("CARGO_PKG_VERSION"))),
             )
+            .when_some(self.offer, |d, n| {
+                d.child(
+                    action_row_owned(
+                        "welcome-bring-in",
+                        format!(
+                            "Bring in your {}…",
+                            bring_in::plural(n, "project", "projects")
+                        ),
+                    )
+                    .bg(t.bg_raised)
+                    .mb(px(4.0))
+                    .on_click(cx.listener(|this, _, window, cx| this.start_import(window, cx))),
+                )
+            })
             .child(
                 action_row("welcome-open", "Open workspace…", true)
                     .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenWorkspace), cx)),
@@ -342,7 +488,7 @@ impl Render for WelcomeView {
                 action_row("welcome-new", "New workspace…", true)
                     .on_click(|_, window, cx| window.dispatch_action(Box::new(NewWorkspace), cx)),
             )
-            .when(self.has_legacy_projects, |d| {
+            .when(self.show_all_projects, |d| {
                 d.child(
                     action_row("welcome-all-projects", "All projects", true).on_click(
                         |_, window, cx| {
@@ -378,13 +524,23 @@ impl Render for WelcomeView {
                             "Nothing opened recently"
                         }),
                 )
-                .child(div().text_size(px(12.0)).text_color(t.text_faint).child(
-                    if self.all.is_empty() {
-                        "A workspace you create shows here."
-                    } else {
-                        "Open workspace… lists every workspace."
-                    },
-                ))
+                .child(
+                    div()
+                        .max_w(px(320.0))
+                        .text_center()
+                        .text_size(px(12.0))
+                        .text_color(t.text_faint)
+                        .child(match (self.all.is_empty(), self.offer) {
+                            (true, Some(n)) => format!(
+                                "Your {} are kept, and none of their sessions are lost. \
+                                 \u{201c}Bring in your {}\u{201d} sorts them into workspaces.",
+                                bring_in::plural(n, "project", "projects"),
+                                bring_in::plural(n, "project", "projects"),
+                            ),
+                            (true, None) => "A workspace you create shows here.".into(),
+                            (false, _) => "Open workspace… lists every workspace.".into(),
+                        }),
+                )
         } else {
             div()
                 .flex()
@@ -452,6 +608,11 @@ impl Render for WelcomeView {
                     .font_weight(FontWeight::BOLD)
                     .text_color(t.text_muted)
                     .child(title),
+            )
+            .children(
+                self.notice
+                    .clone()
+                    .map(|n| div().text_size(px(12.0)).text_color(t.accent).child(n)),
             )
             .children(
                 self.error

@@ -267,6 +267,13 @@ pub fn workspace_state_file(folder: &str) -> Option<PathBuf> {
     workspace_states_dir().map(|d| d.join(format!("{folder}.json")))
 }
 
+/// `<root>/.allele/projects-brought-in.json` — written when the projects in
+/// `settings.json` have been brought into workspaces (DEV-1508). Its presence
+/// is what stops the welcome window offering it again.
+pub fn brought_in_file() -> Option<PathBuf> {
+    allele_dir().map(|d| d.join("projects-brought-in.json"))
+}
+
 /// `<root>/.allele/recent-workspaces.json` — the welcome window's Recent list
 /// (DEV-1506).
 pub fn recent_workspaces_file() -> Option<PathBuf> {
@@ -388,6 +395,7 @@ mod tests {
             ("state_file", state_file()),
             ("workspace_states_dir", workspace_states_dir()),
             ("recent_workspaces_file", recent_workspaces_file()),
+            ("brought_in_file", brought_in_file()),
             ("sessions_root", sessions_root()),
             ("legacy_clones_root", legacy_clones_root()),
             ("workspaces_root", workspaces_root()),

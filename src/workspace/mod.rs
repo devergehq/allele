@@ -44,6 +44,7 @@
 // DEV-1508 (bringing projects in).
 #![allow(dead_code)]
 
+pub mod bring_in;
 pub mod recent;
 pub mod resolve;
 

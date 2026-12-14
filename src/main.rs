@@ -29,6 +29,7 @@ mod git;
 mod hook_events;
 mod hooks;
 mod icon;
+mod import_grid;
 mod interrupted;
 mod keymap;
 mod log_file;
@@ -1936,5 +1937,6 @@ fn main() {
         // Launch opens the welcome window and no workspace window (W1).
         welcome::show(cx);
         startup::window::test_open_from_env(cx);
+        welcome::test_bring_in_from_env(cx);
     });
 }
