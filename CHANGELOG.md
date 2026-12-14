@@ -13,6 +13,8 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+## [0.12.2] - 2026-12-14
+
 ### Added
 - **Sessions a quit cut off mid-task carry on by themselves when Allele reopens (DEV-1499).** Once a reopened session's agent is up, Allele sends it one prompt to continue where it left off, three sessions at a time, through the same send-and-confirm path as `sessions_prompt`. Its row reads "continuing after restart" until then. Only sessions that were working or on a permission prompt at quit are continued, each at most once, and a session you type into first is left to you. Turn it off in Settings → Sessions (*Continue interrupted sessions after a restart*, on by default) or for one quit with the new tick on the ⌘Q banner. Quit and update always continues them.
 
@@ -725,7 +727,8 @@ merge batch. Core proof-of-concept complete and runnable.
   browser with merge/delete actions.
 - Per-session drawer terminal panel and auto-naming of sessions from the first prompt.
 
-[Unreleased]: https://github.com/devergehq/allele/compare/v0.12.1...HEAD
+[Unreleased]: https://github.com/devergehq/allele/compare/v0.12.2...HEAD
+[0.12.2]: https://github.com/devergehq/allele/compare/v0.12.1...v0.12.2
 [0.12.1]: https://github.com/devergehq/allele/compare/v0.12.0...v0.12.1
 [0.12.0]: https://github.com/devergehq/allele/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/devergehq/allele/compare/v0.10.0...v0.11.0
