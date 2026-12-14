@@ -5,7 +5,7 @@
 //! exact absolute path — no globs, no parent inheritance.
 //!
 //! Every Allele session creates a fresh APFS clone at
-//! `~/.allele/workspaces/<project>/<short-id>/`, and without intervention
+//! `~/.allele/sessions/<project>/<short-id>/`, and without intervention
 //! the user sees Claude Code's "Do you trust the files in this workspace?"
 //! prompt on first entry. This module suppresses that prompt by stamping
 //! a trusted entry into `~/.claude.json` at clone creation time.
@@ -131,6 +131,68 @@ pub fn trust_workspace(path: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Move each `projects.<old>` entry to `projects.<new>`, for session folders
+/// that moved on disk (DEV-1504). Claude Code keys the entry by absolute
+/// path, and it carries more than trust — allowed tools, the last session id,
+/// MCP choices — so the whole entry travels, not just the trust flag.
+///
+/// Where `<new>` already has an entry (a half-finished earlier run, or a
+/// trust stamp), its own fields win and the old entry only fills the gaps.
+/// Returns how many entries moved; an old key that is absent is not an error,
+/// which is what makes a re-run after a crash a no-op.
+fn rekey_projects(root: &mut Value, moves: &[(String, String)]) -> anyhow::Result<usize> {
+    let Some(projects) = root
+        .as_object_mut()
+        .ok_or_else(|| anyhow::anyhow!("~/.claude.json top-level is not an object"))?
+        .get_mut("projects")
+        .and_then(Value::as_object_mut)
+    else {
+        return Ok(0);
+    };
+
+    let mut moved = 0;
+    for (old, new) in moves {
+        if old == new {
+            continue;
+        }
+        let Some(entry) = projects.remove(old) else {
+            continue;
+        };
+        match (projects.get_mut(new), entry) {
+            (Some(Value::Object(existing)), Value::Object(old_fields)) => {
+                for (k, v) in old_fields {
+                    existing.entry(k).or_insert(v);
+                }
+            }
+            (Some(_), _) => {
+                // The new key already holds something; leave it and drop the
+                // stale key rather than clobber what Claude Code wrote there.
+            }
+            (None, entry) => {
+                projects.insert(new.clone(), entry);
+            }
+        }
+        moved += 1;
+    }
+    Ok(moved)
+}
+
+/// [`rekey_projects`] against the file at `target` (`~/.claude.json` in
+/// production; `crate::clone::migrate` passes it), written back atomically
+/// only when something moved. Keys are strings because the old folder no
+/// longer exists to canonicalise — the caller builds them from canonical roots.
+pub(crate) fn rekey_in(target: &Path, moves: &[(String, String)]) -> anyhow::Result<usize> {
+    if moves.is_empty() || !target.exists() {
+        return Ok(0);
+    }
+    let mut root = load_claude_json(target)?;
+    let moved = rekey_projects(&mut root, moves)?;
+    if moved > 0 {
+        atomic_write(target, &root)?;
+    }
+    Ok(moved)
+}
+
 // ───────────────────────────── tests ─────────────────────────────
 
 #[cfg(test)]
@@ -252,5 +314,90 @@ mod tests {
         let mut root = json!([1, 2, 3]);
         let err = stamp_trust(&mut root, "/tmp/x").unwrap_err();
         assert!(err.to_string().contains("not an object"));
+    }
+
+    fn moves(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+        pairs
+            .iter()
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn rekey_moves_the_whole_entry_and_leaves_others_alone() {
+        let tmp = TempDir::new().unwrap();
+        let target = tmp.path().join(".claude.json");
+        let initial = json!({
+            "userID": "u",
+            "projects": {
+                "/h/.allele/workspaces/p/aaaa1111": {
+                    "hasTrustDialogAccepted": true,
+                    "allowedTools": ["Bash"],
+                    "lastSessionId": "s1"
+                },
+                "/other": { "hasTrustDialogAccepted": true }
+            }
+        });
+        fs::write(&target, serde_json::to_string(&initial).unwrap()).unwrap();
+
+        let n = rekey_in(
+            &target,
+            &moves(&[(
+                "/h/.allele/workspaces/p/aaaa1111",
+                "/h/.allele/sessions/p/aaaa1111",
+            )]),
+        )
+        .unwrap();
+        assert_eq!(n, 1);
+
+        let v: Value = serde_json::from_str(&fs::read_to_string(&target).unwrap()).unwrap();
+        assert!(v["projects"]["/h/.allele/workspaces/p/aaaa1111"].is_null());
+        let moved = &v["projects"]["/h/.allele/sessions/p/aaaa1111"];
+        assert_eq!(moved["hasTrustDialogAccepted"], json!(true));
+        assert_eq!(moved["allowedTools"], json!(["Bash"]));
+        assert_eq!(moved["lastSessionId"], json!("s1"));
+        assert_eq!(
+            v["projects"]["/other"]["hasTrustDialogAccepted"],
+            json!(true)
+        );
+        assert_eq!(v["userID"], json!("u"));
+    }
+
+    #[test]
+    fn rekey_into_an_existing_entry_keeps_its_fields_and_fills_gaps() {
+        let mut root = json!({
+            "projects": {
+                "/old": { "allowedTools": ["Bash"], "lastSessionId": "old" },
+                "/new": { "hasTrustDialogAccepted": true, "lastSessionId": "new" }
+            }
+        });
+        let n = rekey_projects(&mut root, &moves(&[("/old", "/new")])).unwrap();
+        assert_eq!(n, 1);
+        assert!(root["projects"]["/old"].is_null());
+        assert_eq!(root["projects"]["/new"]["lastSessionId"], json!("new"));
+        assert_eq!(root["projects"]["/new"]["allowedTools"], json!(["Bash"]));
+        assert_eq!(
+            root["projects"]["/new"]["hasTrustDialogAccepted"],
+            json!(true)
+        );
+    }
+
+    #[test]
+    fn rekey_is_a_no_op_on_a_rerun_and_leaves_the_file_untouched() {
+        let tmp = TempDir::new().unwrap();
+        let target = tmp.path().join(".claude.json");
+        let body = r#"{"projects":{"/new":{"hasTrustDialogAccepted":true}}}"#;
+        fs::write(&target, body).unwrap();
+        let n = rekey_in(&target, &moves(&[("/old", "/new")])).unwrap();
+        assert_eq!(n, 0);
+        assert_eq!(fs::read_to_string(&target).unwrap(), body, "not rewritten");
+    }
+
+    #[test]
+    fn rekey_without_a_claude_json_creates_nothing() {
+        let tmp = TempDir::new().unwrap();
+        let target = tmp.path().join(".claude.json");
+        assert_eq!(rekey_in(&target, &moves(&[("/a", "/b")])).unwrap(), 0);
+        assert!(!target.exists());
     }
 }

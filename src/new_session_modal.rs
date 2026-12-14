@@ -1068,11 +1068,11 @@ impl Render for NewSessionModal {
                                 ),
                                 (None, hint) => match hint {
                                 BranchHint::Empty =>
-                                    "Creates an isolated workspace on an automatically named branch",
+                                    "Creates an isolated session folder on an automatically named branch",
                                 BranchHint::ExistingLocal =>
-                                    "Creates an isolated workspace on the existing local branch",
+                                    "Creates an isolated session folder on the existing local branch",
                                 BranchHint::NewOrRemote =>
-                                    "Creates an isolated workspace on a matching remote or new branch",
+                                    "Creates an isolated session folder on a matching remote or new branch",
                                 }
                                 .to_string(),
                             },

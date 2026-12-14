@@ -1,9 +1,9 @@
 //! Dating trash entries, and purging the ones no archive owns (DEV-1472).
 //!
-//! A trash entry is the leftover of a discarded workspace. Most belong to an
+//! A trash entry is the leftover of a discarded session folder. Most belong to an
 //! archive (`refs/allele/archive/<id>` plus a row in the Archives list); those
 //! are removed together with their archive by
-//! [`crate::archive_retention`], one clock for both. The rest — workspaces
+//! [`crate::archive_retention`], one clock for both. The rest — session folders
 //! moved here by the orphan sweep or by removing a project, or entries whose
 //! archive was deleted while their removal failed — have no archive to go
 //! with, so [`purge_unowned_in`] removes them once they are older than the

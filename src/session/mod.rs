@@ -544,7 +544,7 @@ pub const OPERATION_RESULT_TTL: Duration = Duration::from_secs(8);
 /// Two flavours, distinguished by `expires_at`:
 ///
 /// - **Transient** (`Some`) — a confirmation that something *happened*, e.g.
-///   "Workspace cloned successfully.". A past event is not a state, so it
+///   "Session folder created.". A past event is not a state, so it
 ///   ages out; leaving it in place makes a four-day-old row read as if the
 ///   clone just finished.
 /// - **Durable** (`None`) — a description of a condition that *remains true*,
@@ -590,7 +590,7 @@ impl OperationResult {
 /// and have no PTY attached until the user explicitly resumes them.
 pub struct Session {
     /// Stable UUID — the workspace identity. Names the clone dir
-    /// (`~/.allele/workspaces/<proj>/<id[..8]>`), the git branch, and the
+    /// (`~/.allele/sessions/<proj>/<id[..8]>`), the git branch, and the
     /// `.allele-session` marker. Also the value passed to Claude as
     /// `--session-id` when the session is first created. Persisted to
     /// `state.json`. NEVER mutated after creation — `/clear` rotates the
@@ -1373,19 +1373,19 @@ mod tests {
 
     #[test]
     fn transient_result_disappears_once_expired() {
-        // "Workspace cloned successfully." is a past event, not a state: it
+        // "Session folder created." is a past event, not a state: it
         // must not sit under the title for the life of the session.
-        let r = OperationResult::transient("Workspace cloned successfully.");
+        let r = OperationResult::transient("Session folder created.");
         let created = r.expires_at.unwrap() - OPERATION_RESULT_TTL;
 
         assert_eq!(
             r.message_at(created),
-            Some("Workspace cloned successfully."),
+            Some("Session folder created."),
             "should show immediately after creation"
         );
         assert_eq!(
             r.message_at(created + OPERATION_RESULT_TTL - Duration::from_secs(1)),
-            Some("Workspace cloned successfully."),
+            Some("Session folder created."),
             "should still show just before the TTL elapses"
         );
         assert_eq!(
@@ -1427,7 +1427,7 @@ mod tests {
         );
 
         s.operation_result = Some(OperationResult {
-            message: "Workspace cloned successfully.".into(),
+            message: "Session folder created.".into(),
             expires_at: Some(SystemTime::now() - Duration::from_secs(1)),
         });
         assert_eq!(
@@ -1436,10 +1436,10 @@ mod tests {
             "already-expired result must not render"
         );
 
-        s.operation_result = Some(OperationResult::transient("Workspace cloned successfully."));
+        s.operation_result = Some(OperationResult::transient("Session folder created."));
         assert_eq!(
             s.operation_result_message(),
-            Some("Workspace cloned successfully."),
+            Some("Session folder created."),
             "fresh confirmation renders"
         );
 

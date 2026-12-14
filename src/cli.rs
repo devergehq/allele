@@ -46,7 +46,7 @@ Usage:
   Allele --help         show this message
 
 --home and --sandbox exist so Allele can be tested in Allele. They redirect
-state.json, the workspaces root, settings, hooks, and the MCP control socket,
+state.json, the sessions root, settings, hooks, and the MCP control socket,
 so a second instance cannot disturb the live one. ALLELE_HOME does the same as
 --home; the flag wins. Data belonging to other tools (~/.claude, installed
 agent binaries) is never redirected — a sandbox drives your real agent.

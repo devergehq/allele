@@ -44,7 +44,7 @@ pub(crate) fn delete_clone_in_background(cx: &mut gpui::App, clone_path: std::pa
 
 fn clone_operation_result(clone_succeeded: bool) -> OperationResult {
     if clone_succeeded {
-        OperationResult::transient("Workspace cloned successfully.")
+        OperationResult::transient("Session folder created.")
     } else {
         OperationResult::durable("Clone failed; session is running in the project source.")
     }
@@ -153,7 +153,7 @@ impl AppState {
             status: if self.user_settings.git_pull_before_new_session {
                 "Pulling and cloning…".into()
             } else {
-                "Cloning workspace…".into()
+                "Creating session folder…".into()
             },
         });
         cx.notify();
@@ -548,7 +548,7 @@ impl AppState {
             status: if self.user_settings.git_pull_before_new_session {
                 "Pulling and cloning…".into()
             } else {
-                "Cloning workspace…".into()
+                "Creating session folder…".into()
             },
         });
         cx.notify();
@@ -1237,7 +1237,7 @@ impl AppState {
             Some(path) if path.exists() => path,
             _ if background => {
                 warn!(
-                    "Not reopening session {} — its workspace isn't on this Mac",
+                    "Not reopening session {} — its session folder isn't on this Mac",
                     session.id
                 );
                 return false;
@@ -1270,7 +1270,7 @@ impl AppState {
                         session.operation_error = Some(OperationError {
                             kind: OperationErrorKind::Resume,
                             message:
-                                "Workspace is unavailable. Restore it or discard this session."
+                                "Session folder is unavailable. Restore it or discard this session."
                                     .into(),
                         });
                     }
@@ -1675,7 +1675,7 @@ impl AppState {
             project.loading_sessions.push(project::LoadingSession {
                 id: placeholder_id.clone(),
                 label: format!("{removed_label} (archiving)"),
-                status: "Archiving workspace…".into(),
+                status: "Archiving session folder…".into(),
             });
         }
 

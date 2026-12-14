@@ -63,7 +63,7 @@ impl AppState {
                             .px(px(10.0))
                             .py(px(6.0))
                             .text_color(theme().text_faint)
-                            .child("(empty workspace)"),
+                            .child("(empty session folder)"),
                     );
                 } else {
                     for row in rows {

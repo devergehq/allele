@@ -7,7 +7,8 @@ README carries only a short summary.
 
 > **TL;DR**
 > - A **project** is a source directory; each **session** is an APFS
->   copy-on-write clone of it under `~/.allele/workspaces/<project>/<session-id>/`.
+>   copy-on-write clone of it — its **session folder** — under
+>   `~/.allele/sessions/<project>/<session-id>/`.
 > - Session orchestration (drawer terminals, startup/shutdown hooks) is
 >   configured in **project settings** (`~/.config/allele/settings.json`, edited via the
 >   Settings UI). A project-root **`allele.json`** is still supported and
@@ -23,11 +24,21 @@ README carries only a short summary.
 
 A **project** is a registered source directory that hosts zero or more
 sessions (`src/project/mod.rs`). Each session runs in its own APFS
-`clonefile(2)` clone of the source, stored at:
+`clonefile(2)` clone of the source — its **session folder** — stored at:
 
 ```
-~/.allele/workspaces/<project-name>/<session-id>/
+~/.allele/sessions/<project-name>/<session-id>/
 ```
+
+Until DEV-1504 session folders lived in `~/.allele/workspaces/`. That name now
+belongs to workspaces (sets of projects), so on the first launch after the
+upgrade Allele moves every session folder to `~/.allele/sessions/` and
+re-keys what Claude Code stores by folder path — the conversation folder in
+`~/.claude/projects/` and the entry in `~/.claude.json` — so `--resume` and
+trust carry over (`src/clone/migrate.rs`). A folder something is still running
+in is left where it is and moved on a later launch. Anything inside a session
+folder that recorded its own absolute path (a Python virtualenv, some build
+caches) still names the old path and needs rebuilding.
 
 Each project carries a `ProjectSettings` (`src/settings.rs`), persisted in
 `~/.config/allele/settings.json`:
@@ -119,8 +130,8 @@ Substituted in every terminal `command`, the `startup`/`shutdown` commands,
 - `{{unique_port}}` — a free TCP port (see [Port allocation](#port-allocation)),
   allocated once per session and shared by every occurrence, so the server tab
   and the preview URL always match. Left unsubstituted if no port is free.
-- `{{folder}}` — the session's **clone path** (the APFS workspace for that
-  session, not the original source). Use it for absolute paths in log/subprocess
+- `{{folder}}` — the session's **clone path** (its session folder, not the
+  original source). Use it for absolute paths in log/subprocess
   commands.
 
 One exception: the **agent PTY** is created before the port is allocated, so

@@ -93,8 +93,8 @@ Allele only reads files Claude Code writes.
 - Project directory: `~/.claude/projects/<dashed-cwd>/` where
   `<dashed-cwd>` is the absolute cwd with every non-alphanumeric
   character replaced by `-`. Example:
-  `/Users/foo/.allele/workspaces/allele/e95d96e2` →
-  `-Users-foo--allele-workspaces-allele-e95d96e2`.
+  `/Users/foo/.allele/sessions/allele/e95d96e2` →
+  `-Users-foo--allele-sessions-allele-e95d96e2`.
 - Main transcript: `<session-uuid>.jsonl` — appended one record per
   event (user prompt, assistant turn, tool result, etc.).
 - Subagents: `<session-uuid>/subagents/agent-<id>.jsonl` — one file per
