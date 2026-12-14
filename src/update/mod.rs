@@ -631,12 +631,16 @@ fn quit_for_update(state: &mut AppState, cx: &mut Context<AppState>) {
     // the sessions resume after the update.
     state.record_quit_reopening(true);
     state.flush_persistence_blocking();
+    // Every workspace open now opens again after the relaunch (DEV-1507).
+    let mut open = vec![(state.reopen_entry().0, true)];
     for other in crate::open_windows::others(cx) {
         other.update(cx, |other, _cx| {
             other.record_quit_reopening(true);
             other.flush_persistence_blocking();
+            open.push((other.reopen_entry().0, true));
         });
     }
+    crate::workspace_ui::closing::remember(crate::workspace_ui::closing::to_reopen(open));
     crate::dispatch::server::cleanup();
     cx.quit();
 }

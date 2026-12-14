@@ -65,6 +65,7 @@ src/
 ├── open_windows.rs         # registry of open workspace windows, most recent first
 ├── open_workspace.rs       # the workspace a window shows; workspace.toml read/write
 ├── welcome.rs              # the welcome window: open, new, Recent, Quit
+├── workspace_ui/           # header menu, Open/New workspace, Add project, close & quit (DEV-1507)
 ├── actions.rs              # PendingAction + 8 family enums (command pattern)
 ├── errors.rs               # AlleleError + Result<T> alias
 ├── commands.rs             # the named command table: keymap, palette, menus
@@ -556,7 +557,17 @@ remote alerts, keep-awake, and the app-scope action handlers.
 - **Each window publishes its own part of the status feed** (`feed_part`), and
   its part is removed when the window is released.
 - **Quit is for every window.** Each records an orderly quit and writes what
-  it has before `startup::actions::exit` ends the process.
+  it has before `startup::actions::exit` ends the process. One dialog totals
+  every window's sessions, its answers apply to them all, and the workspaces
+  ticked to reopen are written to `~/.allele/reopen-workspaces.json` for the
+  next launch to open again, each in its window (DEV-1507).
+- **An App-scope handler that touches a window defers first.** A key or menu
+  action runs inside the front window's update, and a window cannot be updated
+  inside its own update (the call returns an error and does nothing). Handlers
+  that update a window by its handle start with `cx.defer` (DEV-1507).
+- **Closing a window closes its workspace.** `startup::window::request_close`
+  asks first when a session is working or waiting on you, then records the
+  close as a quit for that workspace alone (W8).
 - **A workspace is open in one window at most.** `startup::window::open_workspace`
   is the only way to open one; it brings an open one forward instead. Launch,
   ⌘N and closing the last workspace window show the welcome window.

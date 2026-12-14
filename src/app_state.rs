@@ -423,6 +423,9 @@ pub(crate) struct AppState {
     /// when the workspace next opens. Always `None` in the all-projects
     /// window, which keeps its size in `settings.json`.
     pub(crate) saved_bounds: Option<crate::state::SavedBounds>,
+    /// The header menu, the workspace dialogs and the close confirmation
+    /// (DEV-1507).
+    pub(crate) workspace_ui: crate::workspace_ui::WorkspaceUi,
     /// Transient warning shown when `git pull` on the source root fails
     /// before session creation. Auto-dismissed after a few seconds.
     pub(crate) pull_warning: Option<String>,
@@ -761,18 +764,29 @@ impl AppState {
         .detach();
     }
 
-    /// Quit Allele from this window: it and every other open window record
-    /// what to reopen next launch (DEV-1449) and write what they have, then
-    /// the process exits (DEV-1506). Debounced writes must land before exit.
+    /// Quit Allele from this window, the one the quit dialog is over: it and
+    /// every other open window record what to reopen next launch (DEV-1449)
+    /// and write what they have, then the process exits (DEV-1506).
+    /// Debounced writes must land before exit.
+    ///
+    /// The dialog's ticks cover every window (DEV-1507), so the others take
+    /// this window's answers, and the workspaces ticked to reopen are written
+    /// for the next launch to open again.
     pub(crate) fn quit_every_window(&mut self, cx: &mut gpui::Context<Self>) {
+        let reopen = self.reopen.tick();
+        let carry = self.carry_on_tick();
         self.record_orderly_quit();
         self.flush_persistence_blocking();
-        for other in crate::open_windows::others(cx) {
+        let others = crate::open_windows::others(cx);
+        let mut windows = vec![self.reopen_entry()];
+        for other in &others {
             other.update(cx, |other, _cx| {
-                other.record_orderly_quit();
+                other.record_quit_answered(reopen, carry);
                 other.flush_persistence_blocking();
+                windows.push(other.reopen_entry());
             });
         }
+        crate::workspace_ui::closing::remember(crate::workspace_ui::closing::to_reopen(windows));
         crate::startup::actions::exit(cx);
     }
 
@@ -1192,6 +1206,7 @@ pub(crate) mod fixture {
                     pending_session_groups: Default::default(),
                     workspace: None,
                     saved_bounds: None,
+                    workspace_ui: Default::default(),
                     pull_warning: None,
                     sync_notice: None,
                     pairing_alert: Default::default(),

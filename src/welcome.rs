@@ -19,12 +19,11 @@
 //!
 //! **Where later work plugs in.**
 //! - Opening goes through `startup::window::open_workspace`, which focuses a
-//!   workspace that is already open. DEV-1507's picker and header menu call
-//!   the same function.
+//!   workspace that is already open. The picker and the header menu
+//!   (DEV-1507, `crate::workspace_ui`) call the same function.
 //! - *Open workspace…* and *New workspace…* dispatch [`OpenWorkspace`] and
-//!   [`NewWorkspace`]. Until DEV-1507 registers its picker and its setup
-//!   window for them, *Open workspace…* lists every workspace here, and *New
-//!   workspace…* is shown but does nothing.
+//!   [`NewWorkspace`]; `crate::workspace_ui` handles both, showing its
+//!   picker or its setup over this window ([`present`]) when it is in front.
 //! - *Bring in your N projects…* (DEV-1508, W5) is offered while
 //!   `settings.json` lists projects that have not been brought in. It swaps
 //!   this window's content for [`crate::import_grid::ImportGrid`], and back.
@@ -88,8 +87,8 @@ pub(crate) fn recent_rows(loaded: &Loaded, recent: &Recent, open: &[PathBuf]) ->
         .collect()
 }
 
-/// Every workspace, for the interim *Open workspace…* list: the most recently
-/// opened first, then the rest by name.
+/// Every workspace, for the Open workspace picker (DEV-1507) and the header
+/// menu's Open Recent: the most recently opened first, then the rest by name.
 pub(crate) fn all_rows(loaded: &Loaded, recent: &Recent, open: &[PathBuf]) -> Vec<Row> {
     let opened = |p: &Path| {
         recent
@@ -197,22 +196,37 @@ pub(crate) fn give_way(cx: &mut App) {
     }
 }
 
-/// The welcome window's actions: ⌘N, and the interim handlers DEV-1507
-/// replaces. Registered once, at launch.
+/// The welcome window's own action, ⌘N. Registered once, at launch.
+/// Deferred, as `crate::workspace_ui`'s are: ⌘N pressed in this window runs
+/// inside its update, where `show` could not bring it forward.
 pub(crate) fn register_actions(cx: &mut App) {
-    cx.on_action(|_: &NewWindow, cx| show(cx));
-    // Until DEV-1507's picker: the welcome window lists every workspace.
-    cx.on_action(|_: &OpenWorkspace, cx| {
-        show(cx);
-        if let Some(handle) = cx.default_global::<WelcomeWindow>().0 {
-            let _ = handle.update(cx, |view, _, cx| {
-                view.browsing = !view.browsing;
+    cx.on_action(|_: &NewWindow, cx| cx.defer(show));
+}
+
+/// Show the dialog `build` makes over the welcome window, opening the
+/// window first if it is closed (DEV-1507's picker and setup). Call from
+/// outside any window's update.
+pub(crate) fn present<V>(cx: &mut App, build: impl FnOnce(&mut Window, &mut App) -> Entity<V>)
+where
+    V: Render + EventEmitter<crate::workspace_ui::Dismiss> + Focusable,
+{
+    show(cx);
+    let Some(handle) = cx.default_global::<WelcomeWindow>().0 else {
+        return;
+    };
+    let _ = handle.update(cx, |view, window, cx| {
+        let dialog = build(window, cx);
+        cx.subscribe(
+            &dialog,
+            |this: &mut WelcomeView, _, _: &crate::workspace_ui::Dismiss, cx| {
+                this.dialog = None;
                 cx.notify();
-            });
-        }
-    });
-    cx.on_action(|_: &NewWorkspace, _cx| {
-        info!("new workspace: not available until DEV-1507's setup window");
+            },
+        )
+        .detach();
+        dialog.focus_handle(cx).focus(window, cx);
+        view.dialog = Some(dialog.into());
+        cx.notify();
     });
 }
 
@@ -275,9 +289,8 @@ pub(crate) fn test_bring_in_from_env(cx: &mut App) {
 pub(crate) struct WelcomeView {
     recent: Vec<Row>,
     all: Vec<Row>,
-    /// Showing every workspace (the interim *Open workspace…*, which
-    /// toggles it), not Recent.
-    browsing: bool,
+    /// The picker or the setup, over this window (DEV-1507).
+    dialog: Option<AnyView>,
     /// *All projects* is shown: see the module comment for when.
     show_all_projects: bool,
     /// `settings.json`'s projects not yet brought in: how many, while the
@@ -329,9 +342,10 @@ impl WelcomeView {
         cx.notify();
     }
 
-    /// After saving: one workspace opens straight away; several are listed
-    /// here to pick from, since opening every one at once would bury the
-    /// screen in windows.
+    /// After saving: one workspace opens straight away; for several, the
+    /// Open workspace picker (DEV-1507) comes up over this window to pick
+    /// from, since opening every one at once would bury the screen in
+    /// windows.
     fn finish_import(
         &mut self,
         outcome: &bring_in::Outcome,
@@ -342,7 +356,11 @@ impl WelcomeView {
             self.open(only.clone(), window, cx);
             return;
         }
-        self.browsing = true;
+        cx.defer(|cx| {
+            present(cx, |window, cx| {
+                cx.new(|cx| crate::workspace_ui::picker::Picker::new(window, cx))
+            })
+        });
         self.notice = Some(format!(
             "Made {}. Pick one to open.",
             bring_in::plural(outcome.files.len(), "workspace", "workspaces")
@@ -436,11 +454,7 @@ impl Render for WelcomeView {
         }
         let t = theme();
         let no_workspace_window = crate::open_windows::count(cx) == 0;
-        let (title, rows) = if self.browsing {
-            ("ALL WORKSPACES", self.all.clone())
-        } else {
-            ("RECENT", self.recent.clone())
-        };
+        let (title, rows) = ("RECENT", self.recent.clone());
 
         let left = div()
             .w(px(260.0))
@@ -622,6 +636,7 @@ impl Render for WelcomeView {
             .child(list);
 
         div()
+            .relative()
             .size_full()
             .flex()
             .flex_row()
@@ -629,6 +644,7 @@ impl Render for WelcomeView {
             .font_family(crate::theme::FONT_UI)
             .child(left)
             .child(right)
+            .children(self.dialog.clone())
     }
 }
 

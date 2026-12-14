@@ -280,6 +280,13 @@ pub fn recent_workspaces_file() -> Option<PathBuf> {
     allele_dir().map(|d| d.join("recent-workspaces.json"))
 }
 
+/// `<root>/.allele/reopen-workspaces.json` — the workspaces open at the last
+/// orderly quit, which the next launch opens again, each in its own window
+/// (DEV-1507). Read and removed at launch.
+pub fn reopen_workspaces_file() -> Option<PathBuf> {
+    allele_dir().map(|d| d.join("reopen-workspaces.json"))
+}
+
 /// `<root>/.allele/sessions` — the parent directory of every session folder
 /// (a session's copy-on-write clone), laid out `<project>/<short-id>/`.
 pub fn sessions_root() -> Option<PathBuf> {
