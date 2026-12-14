@@ -50,12 +50,18 @@ pub struct AgentConfig {
 /// so existing `settings.json` files deserialise without error.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ProjectSettings {
-    /// Override the auto-detected default branch (e.g. `"main"`, `"develop"`).
-    /// `None` = auto-detect from `refs/remotes/<remote>/HEAD`, fallback `"master"`.
+    /// This project's base branch (e.g. `"develop"`): where new sessions start
+    /// and what their work is judged against. `None` inherits the workspace's,
+    /// then Allele's ([`Settings::git_base_branch`]); set nowhere, it is
+    /// detected from `refs/remotes/<remote>/HEAD`, or left unset. Never
+    /// guessed (DEV-1510). See [`crate::repo_prefs`].
     #[serde(default)]
     pub default_branch: Option<String>,
 
-    /// Remote name for fetch/rebase operations. `None` = `"origin"`.
+    /// This project's remote for fetch, rebase and sync identity. `None`
+    /// inherits the workspace's, then Allele's ([`Settings::git_remote`]); set
+    /// nowhere, the repo's only remote is used, and a repo with several shows
+    /// "Choose a remote" (DEV-1510). See [`crate::repo_prefs`].
     #[serde(default)]
     pub remote: Option<String>,
 
@@ -115,11 +121,6 @@ pub struct ProjectSettings {
 }
 
 impl ProjectSettings {
-    /// Resolved remote name — returns the override or `"origin"`.
-    pub fn resolved_remote(&self) -> &str {
-        self.remote.as_deref().unwrap_or("origin")
-    }
-
     /// The cleanup list for this project's sessions: the `global`
     /// `session_cleanup_paths` followed by this project's own, trimmed, with
     /// blanks and duplicates dropped. Global entries keep their order and come
@@ -284,6 +285,19 @@ pub struct Settings {
     /// the session — the clone proceeds against whatever is on disk.
     #[serde(default)]
     pub git_pull_before_new_session: bool,
+
+    /// The remote every project uses unless its workspace or its own entry
+    /// sets one. `None` — the default — detects it per repo: the repo's only
+    /// remote, or "Choose a remote" when it has several (DEV-1510).
+    #[serde(default)]
+    pub git_remote: Option<String>,
+
+    /// The base branch every project uses unless its workspace or its own
+    /// entry sets one. `None` — the default — detects it per repo from
+    /// `refs/remotes/<remote>/HEAD`, and leaves it unset when that is missing
+    /// (DEV-1510).
+    #[serde(default)]
+    pub git_base_branch: Option<String>,
 
     /// When true, sessions in AwaitingInput or ResponseReady status are
     /// promoted to the top of their project's session list in the sidebar.
@@ -593,6 +607,8 @@ impl Default for Settings {
             default_agent: None,
             tool_visibility: std::collections::HashMap::new(),
             git_pull_before_new_session: false,
+            git_remote: None,
+            git_base_branch: None,
             promote_attention_sessions: true,
             keep_awake_while_working: true,
             continue_interrupted_sessions: true,

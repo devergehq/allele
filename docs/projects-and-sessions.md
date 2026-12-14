@@ -45,8 +45,8 @@ Each project carries a `ProjectSettings` (`src/settings.rs`), persisted in
 
 | Field                 | Purpose                                                                   |
 |-----------------------|---------------------------------------------------------------------------|
-| `default_branch`      | Base branch for new sessions that don't name one. Fetched from the remote first; the session still gets its own `session-<id>` branch. `None` → start from whatever the project has checked out. |
-| `remote`              | Remote name for fetch/rebase. `None` → `origin`.                          |
+| `default_branch`      | Base branch for new sessions that don't name one. Fetched from the remote first; the session still gets its own `session-<id>` branch. `None` → the top-level `git_base_branch`; if that is unset too, start from whatever the project has checked out. For judging a session's work (DEV-1260) unset means `<remote>/HEAD`, never a guessed `main`/`master` (DEV-1510). |
+| `remote`              | Remote for fetch, rebase and sync identity. `None` → the top-level `git_remote`; if that is unset too, the repo's only remote, and a repo with several shows "Choose a remote" and fetches nothing. Never assumes `origin` (DEV-1510). |
 | `terminals`           | Drawer terminals spawned for each session (see below).                    |
 | `startup`             | Session-start hook command (see below).                                   |
 | `shutdown`            | Session-end hook command (see below).                                     |

@@ -188,54 +188,76 @@ pub fn unpushed_commit_count(repo: &Path) -> Option<usize> {
         .ok()
 }
 
+/// Every remote the repo has, in `git remote` order. Empty for a repo with
+/// none, and for a path that is not a repo.
+pub fn list_remotes(repo: &Path) -> Vec<String> {
+    if !is_git_repo(repo) {
+        return Vec::new();
+    }
+    let mut cmd = git_cmd(Some(repo));
+    cmd.arg("remote");
+    run_git_stdout(cmd, "remote")
+        .map(|out| {
+            out.lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The branch `refs/remotes/<remote>/HEAD` points at, without the remote
+/// prefix (`develop` for `upstream/develop`). `None` when that ref is missing:
+/// the caller shows the base branch as unset rather than guessing (DEV-1510).
+pub fn remote_head_branch(repo: &Path, remote: &str) -> Option<String> {
+    if !is_git_repo(repo) || remote.is_empty() {
+        return None;
+    }
+    let mut cmd = git_cmd(Some(repo));
+    cmd.arg("symbolic-ref")
+        .arg("--quiet")
+        .arg("--short")
+        .arg(format!("refs/remotes/{remote}/HEAD"));
+    run_git_stdout(cmd, "symbolic-ref remote HEAD")
+        .ok()
+        .map(|s| strip_remote_prefix(s.trim(), remote).to_string())
+        .filter(|s| !s.is_empty())
+}
+
 /// The branch a session's work is judged against when asking "would closing
 /// it lose anything?" (DEV-1260), as `(display name, full ref)`.
 ///
-/// The project's configured `default_branch` wins, and is never second-guessed:
-/// if it is set but resolves to nothing, the answer is `None` rather than a
-/// guess. DAR-635 read 637 commits "not on `origin/main`" because that repo
-/// integrates on another branch, which is exactly the misreading a guess makes.
-/// Unset falls back to `<remote>/HEAD`, then `main`, then `master`.
+/// The configured base branch wins, and is never second-guessed: if it is set
+/// but resolves to nothing, the answer is `None` rather than a guess. DAR-635
+/// read 637 commits "not on `origin/main`" because that repo integrates on
+/// another branch, which is exactly the misreading a guess makes. Unset, the
+/// base is what `<remote>/HEAD` points at, and nothing else: with no remote, or
+/// no `<remote>/HEAD`, the base is unknown (DEV-1510).
 ///
 /// The remote-tracking ref is preferred over the local branch because it is
 /// where merged work actually lands. Read-only: nothing is fetched.
 pub fn resolve_base_ref(
     repo: &Path,
     configured: Option<&str>,
-    remote: &str,
+    remote: Option<&str>,
 ) -> Option<(String, String)> {
     if !is_git_repo(repo) {
         return None;
     }
-    let configured = configured
-        .map(|b| strip_remote_prefix(b.trim(), remote).to_string())
-        .filter(|b| !b.is_empty());
-    let candidates: Vec<String> = match configured {
-        Some(name) => vec![name],
-        None => {
-            let mut cmd = git_cmd(Some(repo));
-            cmd.arg("symbolic-ref")
-                .arg("--short")
-                .arg(format!("refs/remotes/{remote}/HEAD"));
-            let from_remote_head = run_git_stdout(cmd, "symbolic-ref remote HEAD")
-                .ok()
-                .map(|s| strip_remote_prefix(&s, remote).to_string())
-                .filter(|s| !s.is_empty());
-            from_remote_head
-                .into_iter()
-                .chain(["main".to_string(), "master".to_string()])
-                .collect()
-        }
+    let name = match configured
+        .map(|b| strip_optional_remote(b.trim(), remote).to_string())
+        .filter(|b| !b.is_empty())
+    {
+        Some(name) => name,
+        None => remote_head_branch(repo, remote?)?,
     };
-    candidates.into_iter().find_map(|name| {
-        [
-            format!("refs/remotes/{remote}/{name}"),
-            format!("refs/heads/{name}"),
-        ]
+    let remote_ref = remote.map(|r| format!("refs/remotes/{r}/{name}"));
+    remote_ref
         .into_iter()
+        .chain([format!("refs/heads/{name}")])
         .find(|r| ref_exists(repo, r))
         .map(|r| (name, r))
-    })
 }
 
 /// Commits on `HEAD` with no patch-equivalent on `base_ref`, by `git cherry`.
@@ -497,6 +519,15 @@ pub fn strip_remote_prefix<'a>(name: &'a str, remote: &str) -> &'a str {
         .unwrap_or(name)
 }
 
+/// [`strip_remote_prefix`] for a remote that may be unresolved: with no
+/// remote there is no qualifier to strip, so the name is returned as typed.
+pub fn strip_optional_remote<'a>(name: &'a str, remote: Option<&str>) -> &'a str {
+    match remote {
+        Some(r) => strip_remote_prefix(name, r),
+        None => name,
+    }
+}
+
 /// Whether a branch exists on `remote`, determined authoritatively.
 ///
 /// Returns `Some(true)` / `Some(false)` when the remote answered, and `None`
@@ -639,7 +670,7 @@ pub fn create_session_branch_from(
     clone: &Path,
     session_id: &str,
     base: &str,
-    remote: &str,
+    remote: Option<&str>,
 ) -> crate::errors::Result<()> {
     if !is_git_repo(clone) {
         return Err(AlleleError::Git(format!(
@@ -648,12 +679,14 @@ pub fn create_session_branch_from(
         )));
     }
 
-    let name = strip_remote_prefix(base.trim(), remote);
+    let name = strip_optional_remote(base.trim(), remote);
     if name.is_empty() {
         return create_session_branch(clone, session_id);
     }
 
-    let start_point = if has_remote(clone, remote) {
+    // No resolved remote (several to choose from and none set, or none at
+    // all) means nothing is fetched: the local branch is the only candidate.
+    let start_point = if let Some(remote) = remote.filter(|r| has_remote(clone, r)) {
         match fetch_remote_branch(clone, remote, name) {
             RemoteBranchFetch::Fetched => Some(format!("{remote}/{name}")),
             RemoteBranchFetch::NotOnRemote => None,
@@ -674,13 +707,16 @@ pub fn create_session_branch_from(
         Some(remote_ref) => remote_ref,
         None if local_branch_exists(clone, name) => name.to_string(),
         None => {
+            let where_ = match remote {
+                Some(r) => format!("locally or on '{r}'"),
+                None => "locally (no remote is chosen for this project)".to_string(),
+            };
             return Err(AlleleError::Git(format!(
-                "The project's default branch '{name}' does not exist locally or on \
-                 '{remote}'.\n\n\
+                "The base branch '{name}' does not exist {where_}.\n\n\
                  The session was not created rather than starting from whatever the \
-                 project happened to have checked out. Fix the default branch in the \
-                 project's settings, or clear it to start from the project's current \
-                 branch."
+                 project happened to have checked out. Fix the base branch in Settings \
+                 (it is set for this project or for all projects), or clear it to start \
+                 from the project's current branch."
             )));
         }
     };
@@ -767,12 +803,12 @@ pub fn checkout_or_create_session_branch(
     clone: &Path,
     session_id: &str,
     custom_branch: Option<&str>,
-    remote: &str,
+    remote: Option<&str>,
 ) -> crate::errors::Result<SessionBranchResolution> {
     let mut warning = None;
 
     if let Some(raw) = custom_branch {
-        let name = strip_remote_prefix(raw.trim(), remote);
+        let name = strip_optional_remote(raw.trim(), remote);
         if !name.is_empty() {
             // A clone whose `.git` is a pointer to some *other* repository
             // (linked worktree, submodule, --separate-git-dir) would have its
@@ -789,7 +825,8 @@ pub fn checkout_or_create_session_branch(
 
             // 1. Remote first — always fetch, so the base is current even when
             //    a stale local branch of the same name exists.
-            if has_remote(clone, remote) {
+            //    No resolved remote → nothing to fetch from (DEV-1510).
+            if let Some(remote) = remote.filter(|r| has_remote(clone, r)) {
                 match fetch_remote_branch(clone, remote, name) {
                     RemoteBranchFetch::Fetched => {
                         let ahead = if local_branch_exists(clone, name) {
@@ -847,7 +884,7 @@ pub fn checkout_or_create_session_branch(
     // 3. No match (or no custom name) → fresh session branch, optional rename.
     create_session_branch(clone, session_id)?;
     if let Some(raw) = custom_branch {
-        let sanitised = sanitise_branch_name(strip_remote_prefix(raw.trim(), remote), 100);
+        let sanitised = sanitise_branch_name(strip_optional_remote(raw.trim(), remote), 100);
         if !sanitised.is_empty() {
             rename_current_branch(clone, &sanitised)?;
         }
@@ -2259,7 +2296,7 @@ mod tests {
             &path,
             "sessionid01",
             Some("existing-feature"),
-            "origin",
+            Some("origin"),
         )
         .unwrap();
 
@@ -2276,7 +2313,7 @@ mod tests {
             &path,
             "sessionid02",
             Some("brand-new-branch"),
-            "origin",
+            Some("origin"),
         )
         .unwrap();
 
@@ -2290,7 +2327,8 @@ mod tests {
     fn session_branch_creates_session_name_when_no_custom() {
         let (_dir, path) = make_canonical("hello");
 
-        let res = checkout_or_create_session_branch(&path, "sessionid03", None, "origin").unwrap();
+        let res =
+            checkout_or_create_session_branch(&path, "sessionid03", None, Some("origin")).unwrap();
 
         assert_eq!(res.outcome, SessionBranchOutcome::CreatedNew);
         assert_eq!(current_branch(&path).as_deref(), Some("session-sessioni"));
@@ -2327,7 +2365,7 @@ mod tests {
         // and the remote tip are different commits.
         let ahead = commit_file(&up, "v2-on-develop");
 
-        create_session_branch_from(&clone, "sessionid91", "develop", "origin").unwrap();
+        create_session_branch_from(&clone, "sessionid91", "develop", Some("origin")).unwrap();
 
         // The session is on its OWN branch, never on the base itself — that is
         // the distinction this function exists for.
@@ -2340,7 +2378,8 @@ mod tests {
         let (_up_dir, _up, _clone_dir, clone) = make_upstream_and_clone("develop");
 
         // "origin/develop" and "develop" name the same branch.
-        create_session_branch_from(&clone, "sessionid92", "origin/develop", "origin").unwrap();
+        create_session_branch_from(&clone, "sessionid92", "origin/develop", Some("origin"))
+            .unwrap();
 
         assert_eq!(current_branch(&clone).as_deref(), Some("session-sessioni"));
     }
@@ -2357,7 +2396,7 @@ mod tests {
         back.arg("checkout").arg("-");
         run_git(back, "checkout - (test)").unwrap();
 
-        create_session_branch_from(&path, "sessionid93", "local-base", "origin").unwrap();
+        create_session_branch_from(&path, "sessionid93", "local-base", Some("origin")).unwrap();
 
         assert_eq!(current_branch(&path).as_deref(), Some("session-sessioni"));
         assert_eq!(head_commit(&path), base_tip);
@@ -2367,8 +2406,9 @@ mod tests {
     fn session_branch_from_unknown_base_fails_closed() {
         let (_dir, path) = make_canonical("hello");
 
-        let err = create_session_branch_from(&path, "sessionid94", "no-such-branch", "origin")
-            .expect_err("an unresolvable base must abort session creation");
+        let err =
+            create_session_branch_from(&path, "sessionid94", "no-such-branch", Some("origin"))
+                .expect_err("an unresolvable base must abort session creation");
 
         // Failing closed is the point: silently starting from HEAD would put
         // the work on a base the user never asked for.
@@ -2384,7 +2424,7 @@ mod tests {
         let (_dir, path) = make_canonical("hello");
         let before = head_commit(&path);
 
-        create_session_branch_from(&path, "sessionid95", "   ", "origin").unwrap();
+        create_session_branch_from(&path, "sessionid95", "   ", Some("origin")).unwrap();
 
         assert_eq!(current_branch(&path).as_deref(), Some("session-sessioni"));
         assert_eq!(head_commit(&path), before);
@@ -2418,6 +2458,45 @@ mod tests {
         head_commit(repo).trim().to_string()
     }
 
+    /// Every `refs/remotes/...` ref in `repo`, for asserting nothing was fetched.
+    fn remote_refs(repo: &Path) -> String {
+        let mut cmd = git_cmd(Some(repo));
+        cmd.arg("for-each-ref")
+            .arg("--format=%(refname) %(objectname)");
+        cmd.arg("refs/remotes");
+        run_git_stdout(cmd, "for-each-ref (fixture)").unwrap()
+    }
+
+    #[test]
+    fn no_resolved_remote_fetches_nothing_and_creates_no_remote_refs() {
+        // Several remotes and none chosen (DEV-1510): the resolver passes
+        // `None`, and the session must not fetch `origin/…` on a guess.
+        let (_ud, up, _cd, clone) = make_upstream_and_clone("feat");
+        let mut add = git_cmd(Some(&clone));
+        add.args(["remote", "add", "upstream"]).arg(&up);
+        run_git(add, "remote add (fixture)").unwrap();
+        commit_file(&up, "v2-on-remote");
+        let before = remote_refs(&clone);
+
+        let res = checkout_or_create_session_branch(&clone, "sid", Some("feat"), None).unwrap();
+        assert_eq!(res.outcome, SessionBranchOutcome::CheckedOutLocal);
+        create_session_branch_from(&clone, "sid2", "feat", None).unwrap();
+
+        assert_eq!(remote_refs(&clone), before, "nothing fetched");
+        assert!(!remote_refs(&clone).contains("refs/remotes/upstream/"));
+    }
+
+    #[test]
+    fn configured_base_without_a_remote_resolves_to_the_local_branch() {
+        let (_dir, path) = make_canonical("hello");
+        make_branch(&path, "develop");
+        assert_eq!(
+            resolve_base_ref(&path, Some("develop"), None),
+            Some(("develop".to_string(), "refs/heads/develop".to_string()))
+        );
+        assert_eq!(resolve_base_ref(&path, None, None), None, "no guess");
+    }
+
     #[test]
     fn session_branch_resets_stale_local_branch_to_remote_tip() {
         // The core regression: the clone already has the branch (as an APFS
@@ -2431,7 +2510,8 @@ mod tests {
         let fresh = commit_file(&up, "v2-on-remote");
         assert_ne!(stale, fresh);
 
-        let res = checkout_or_create_session_branch(&clone, "sid", Some("feat"), "origin").unwrap();
+        let res =
+            checkout_or_create_session_branch(&clone, "sid", Some("feat"), Some("origin")).unwrap();
 
         assert_eq!(res.outcome, SessionBranchOutcome::ResetToRemote);
         assert_eq!(current_branch(&clone).as_deref(), Some("feat"));
@@ -2456,7 +2536,8 @@ mod tests {
         run_git(reset, "reset (fixture)").unwrap();
         let rewritten = commit_file(&up, "rebased-tip");
 
-        let res = checkout_or_create_session_branch(&clone, "sid", Some("feat"), "origin").unwrap();
+        let res =
+            checkout_or_create_session_branch(&clone, "sid", Some("feat"), Some("origin")).unwrap();
 
         assert_eq!(res.outcome, SessionBranchOutcome::ResetToRemote);
         assert_eq!(
@@ -2472,8 +2553,9 @@ mod tests {
         let (_ud, up, _cd, clone) = make_upstream_and_clone("feat");
         let fresh = commit_file(&up, "v2");
 
-        let res = checkout_or_create_session_branch(&clone, "sid", Some("origin/feat"), "origin")
-            .unwrap();
+        let res =
+            checkout_or_create_session_branch(&clone, "sid", Some("origin/feat"), Some("origin"))
+                .unwrap();
 
         assert_eq!(res.outcome, SessionBranchOutcome::ResetToRemote);
         assert_eq!(current_branch(&clone).as_deref(), Some("feat"));
@@ -2486,7 +2568,8 @@ mod tests {
         commit_file(&clone, "my-unpushed-work");
         commit_file(&up, "v2");
 
-        let res = checkout_or_create_session_branch(&clone, "sid", Some("feat"), "origin").unwrap();
+        let res =
+            checkout_or_create_session_branch(&clone, "sid", Some("feat"), Some("origin")).unwrap();
 
         assert_eq!(res.outcome, SessionBranchOutcome::ResetToRemote);
         let warning = res
@@ -2503,8 +2586,9 @@ mod tests {
         let (_ud, _up, _cd, clone) = make_upstream_and_clone("feat");
         make_branch(&clone, "never-pushed");
 
-        let res = checkout_or_create_session_branch(&clone, "sid", Some("never-pushed"), "origin")
-            .unwrap();
+        let res =
+            checkout_or_create_session_branch(&clone, "sid", Some("never-pushed"), Some("origin"))
+                .unwrap();
 
         assert_eq!(res.outcome, SessionBranchOutcome::CheckedOutLocal);
         assert_eq!(current_branch(&clone).as_deref(), Some("never-pushed"));
@@ -2519,7 +2603,8 @@ mod tests {
         let (_ud, _up, _cd, clone) = make_upstream_and_clone("feat");
 
         let res =
-            checkout_or_create_session_branch(&clone, "sid", Some("brand-new"), "origin").unwrap();
+            checkout_or_create_session_branch(&clone, "sid", Some("brand-new"), Some("origin"))
+                .unwrap();
 
         assert_eq!(res.outcome, SessionBranchOutcome::CreatedNew);
         assert_eq!(current_branch(&clone).as_deref(), Some("brand-new"));
@@ -2582,7 +2667,7 @@ mod tests {
         cp.arg("-R").arg(&linked).arg(&copied);
         assert!(cp.status().unwrap().success());
 
-        let err = checkout_or_create_session_branch(&copied, "sid", Some("wt"), "origin")
+        let err = checkout_or_create_session_branch(&copied, "sid", Some("wt"), Some("origin"))
             .expect_err("must refuse rather than risk rewriting the original repo");
 
         let msg = err.to_string();
@@ -2687,7 +2772,7 @@ mod tests {
             .arg("/nonexistent/definitely-not-a-repo.git");
         run_git(cmd, "remote add (fixture)").unwrap();
 
-        let err = checkout_or_create_session_branch(&path, "sid", Some("feat"), "origin")
+        let err = checkout_or_create_session_branch(&path, "sid", Some("feat"), Some("origin"))
             .expect_err("an unreachable remote must abort session creation");
 
         let msg = err.to_string();

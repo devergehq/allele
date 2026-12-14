@@ -111,6 +111,16 @@ pub(crate) const SETTINGS: &[SettingDoc] = &[
         "Run `git pull` in the project's source before cloning a new session. Failures are logged, not fatal.",
     ),
     doc(
+        "git_remote",
+        "string | null",
+        "Remote for every project that does not set its own. `null` detects it: the repo's only remote, or none (\"Choose a remote\") when it has several.",
+    ),
+    doc(
+        "git_base_branch",
+        "string | null",
+        "Base branch for every project that does not set its own. `null` detects it from `refs/remotes/<remote>/HEAD`, and leaves it unset when that is missing.",
+    ),
+    doc(
         "keep_awake_while_working",
         "bool",
         "Prevent idle system sleep while any session is running or awaiting input. The display still sleeps.",
@@ -185,9 +195,13 @@ pub(crate) const SETTINGS: &[SettingDoc] = &[
     doc(
         "projects[].settings.default_branch",
         "string | null",
-        "Base branch for new sessions. `null` auto-detects from `refs/remotes/<remote>/HEAD`, falling back to `master`.",
+        "Base branch for new sessions and for judging their work. `null` inherits `git_base_branch`, else detects from `refs/remotes/<remote>/HEAD`; never guessed.",
     ),
-    doc("projects[].settings.remote", "string | null", "Git remote to fetch and rebase against. `null` means `origin`."),
+    doc(
+        "projects[].settings.remote",
+        "string | null",
+        "Git remote to fetch, rebase and identify the project by. `null` inherits `git_remote`, else the repo's only remote.",
+    ),
     doc(
         "projects[].settings.terminals",
         "object[]",

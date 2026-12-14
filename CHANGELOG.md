@@ -15,6 +15,10 @@ Changes on `master` awaiting the next tagged release.
 
 ### Changed
 - **Session folders move from `~/.allele/workspaces/` to `~/.allele/sessions/` (DEV-1504).** A session's copy-on-write clone is now called its session folder, and `~/.allele/workspaces/` is freed for workspaces. On the first launch after upgrading, Allele moves every existing session folder and re-keys what Claude Code stores by folder path — the conversation in `~/.claude/projects/` and the trust entry in `~/.claude.json` — so sessions still resume their conversations, and archived sessions still restore with theirs. A folder something is still running in is left in place and moved on a later launch; nothing is ever overwritten. Anything inside a session folder that recorded its own absolute path, such as a Python virtualenv, needs rebuilding.
+- **Remote and base branch are real settings, and nothing assumes `origin`, `main` or `master` any more (DEV-1510).** Settings → Projects has a new *Defaults for every project* card: Remote and Base branch, both empty ("Detect") by default. A project's own value beats it, and a workspace's will once workspaces exist. Unset, the remote is the repo's only remote, and a repo with several says "Choose a remote" and fetches nothing. Unset, the base branch is whatever `<remote>/HEAD` points at, and shown as "Not set" when that is missing, instead of guessing `main` then `master`. The project panel and the Projects pane say "Detected: upstream/develop" so a detected value never reads like a choice.
+
+### Fixed
+- **A project set to a remote other than `origin` now syncs as that remote (DEV-1510).** Sync up and the pull-side project match used `origin`'s URL whatever the project's remote was, so a project on `upstream` identified itself as its fork.
 
 ## [0.12.2] - 2026-12-14
 

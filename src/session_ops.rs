@@ -161,10 +161,13 @@ impl AppState {
         // Spawn the clone on a background task, then finish on the main thread
         let source_for_task = source_path.clone();
         let project_name_for_task = project_name.clone();
-        // The project's default branch, if set, is the base this session's own
-        // branch starts from (DEV-691). Empty means "wherever the project is".
-        let base_branch = project.settings.default_branch.clone();
-        let session_remote = project.settings.resolved_remote().to_string();
+        // The configured base branch (project → workspace → Allele), if any, is
+        // the base this session's own branch starts from (DEV-691). Unset means
+        // "wherever the project is". The remote is resolved against the clone
+        // in the background task, because detecting it runs git (DEV-1510).
+        let repo_prefs =
+            crate::repo_prefs::RepoPrefs::for_project(&self.user_settings, &project.settings);
+        let base_branch = repo_prefs.configured_base().map(str::to_string);
         let pull_before_clone = self.user_settings.git_pull_before_new_session;
         let cleanup_paths_for_task = project
             .settings
@@ -236,7 +239,7 @@ impl AppState {
                                     clone_path,
                                     &session_id_for_clone,
                                     base,
-                                    &session_remote,
+                                    repo_prefs.resolve_remote(clone_path).name(),
                                 ),
                                 None => {
                                     git::create_session_branch(clone_path, &session_id_for_clone)
@@ -490,9 +493,12 @@ impl AppState {
 
         let source_path = project.source_path.clone();
         let project_name = project.name.clone();
-        // Branch resolution is scoped to this project's configured remote —
-        // Allele deliberately resolves against exactly one remote.
-        let session_remote = project.settings.resolved_remote().to_string();
+        // Branch resolution is scoped to this project's one remote — set at
+        // some scope, or the repo's only remote. With several remotes and none
+        // chosen nothing is fetched (DEV-1510). Detection runs git, so only the
+        // configured layer is captured here; the clone task resolves it.
+        let repo_prefs =
+            crate::repo_prefs::RepoPrefs::for_project(&self.user_settings, &project.settings);
         let session_count = project.sessions.len() + project.loading_sessions.len() + 1;
 
         let project_override =
@@ -563,9 +569,9 @@ impl AppState {
         let cleanup_paths_for_task = project
             .settings
             .cleanup_paths(&self.user_settings.session_cleanup_paths);
-        // An explicitly named branch always wins; the project's default branch
+        // An explicitly named branch always wins; the configured base branch
         // is only the base for sessions that did not name one (DEV-691).
-        let base_branch = project.settings.default_branch.clone();
+        let base_branch = repo_prefs.configured_base().map(str::to_string);
         let branch_slug = custom_branch_slug;
         // The user picked this branch — auto-naming may relabel the session but
         // must never rename the branch out from under them.
@@ -624,6 +630,8 @@ impl AppState {
                         let mut branch_error = None;
                         if let Ok(ref clone_path) = clone {
                             if clone_path != &source_for_task {
+                                let remote_choice = repo_prefs.resolve_remote(clone_path);
+                                let session_remote = remote_choice.name();
                                 // No branch named, but the project has a default:
                                 // root the session branch there instead of at the
                                 // clone's HEAD (DEV-691). A named branch still goes
@@ -633,7 +641,7 @@ impl AppState {
                                         clone_path,
                                         &session_id_for_branch,
                                         base,
-                                        &session_remote,
+                                        session_remote,
                                     )
                                     .map(|()| git::SessionBranchResolution {
                                         outcome: git::SessionBranchOutcome::CreatedNew,
@@ -643,7 +651,7 @@ impl AppState {
                                         clone_path,
                                         &session_id_for_branch,
                                         branch_slug_for_clone.as_deref(),
-                                        &session_remote,
+                                        session_remote,
                                     ),
                                 };
                                 match resolved {
@@ -1887,6 +1895,7 @@ impl AppState {
         );
         crate::session::rest::verdict_jobs(
             &self.projects,
+            &crate::repo_prefs::ScopePrefs::allele(&self.user_settings),
             &self.loss_verdicts,
             std::time::SystemTime::now(),
             self.user_settings.rest_after(),
@@ -1955,7 +1964,7 @@ impl AppState {
     ) {
         // Gather everything the background task needs as owned values, so no
         // borrow of `self.projects` outlives the mutable settings calls below.
-        let (persisted, project_name, source_path, clone_path, label) = {
+        let (persisted, project_name, source_path, repo_prefs, clone_path, label) = {
             let Some(project) = self.projects.get(cursor.project_idx) else {
                 return;
             };
@@ -1966,6 +1975,7 @@ impl AppState {
                 crate::state::PersistedSession::from_session(session, &project.id),
                 project.name.clone(),
                 project.source_path.clone(),
+                crate::repo_prefs::RepoPrefs::for_project(&self.user_settings, &project.settings),
                 session.clone_path.clone(),
                 session.label.clone(),
             )
@@ -1992,6 +2002,7 @@ impl AppState {
                         &persisted,
                         &project_name,
                         &source_path,
+                        &repo_prefs,
                         clone_path.as_deref(),
                         &device_id,
                     )
@@ -2081,10 +2092,18 @@ impl AppState {
             return;
         }
 
-        let projects: Vec<(String, String, std::path::PathBuf)> = self
+        let projects: Vec<PullCandidate> = self
             .projects
             .iter()
-            .map(|p| (p.id.clone(), p.name.clone(), p.source_path.clone()))
+            .map(|p| PullCandidate {
+                project_id: p.id.clone(),
+                name: p.name.clone(),
+                source_path: p.source_path.clone(),
+                repo_prefs: crate::repo_prefs::RepoPrefs::for_project(
+                    &self.user_settings,
+                    &p.settings,
+                ),
+            })
             .collect();
 
         self.sync_notice = Some("Pulling session\u{2026}".to_string());
@@ -2210,7 +2229,7 @@ impl AppState {
             branch_name,
             project_source,
             project_name,
-            remote,
+            repo_prefs,
             cleanup_paths,
         ) = {
             let Some(project) = self.projects.get(cursor.project_idx) else {
@@ -2225,7 +2244,7 @@ impl AppState {
                 session.branch_name.clone(),
                 project.source_path.clone(),
                 project.name.clone(),
-                project.settings.resolved_remote().to_string(),
+                crate::repo_prefs::RepoPrefs::for_project(&self.user_settings, &project.settings),
                 project
                     .settings
                     .cleanup_paths(&self.user_settings.session_cleanup_paths),
@@ -2248,7 +2267,7 @@ impl AppState {
                         &project_source,
                         &project_name,
                         &cleanup_paths,
-                        &remote,
+                        &repo_prefs,
                     )
                 })
                 .await;
@@ -2347,9 +2366,17 @@ fn list_remote_blocking(
 /// Background worker: fetch a bundle, resolve it against local projects, and —
 /// on a match — record the pulled revision in the ledger. The live-state insert
 /// happens back on the main thread.
+/// A local project a pulled bundle may belong to, captured on the foreground.
+struct PullCandidate {
+    project_id: String,
+    name: String,
+    source_path: std::path::PathBuf,
+    repo_prefs: crate::repo_prefs::RepoPrefs,
+}
+
 fn pull_blocking(
     settings: &crate::settings::SyncSettings,
-    projects: Vec<(String, String, std::path::PathBuf)>,
+    projects: Vec<PullCandidate>,
     session_id: &str,
 ) -> anyhow::Result<PullOutcome> {
     let store = crate::sync::config::build_store_from_settings(settings)?;
@@ -2361,7 +2388,11 @@ fn pull_blocking(
 
     let idents: Vec<(String, crate::sync::meta::ProjectIdentity)> = projects
         .into_iter()
-        .map(|(pid, name, path)| (pid, crate::sync::identity::project_identity(&name, &path)))
+        .map(|p| {
+            let ident =
+                crate::sync::identity::project_identity(&p.name, &p.source_path, &p.repo_prefs);
+            (p.project_id, ident)
+        })
         .collect();
     let candidates: Vec<crate::sync::identity::Candidate> = idents
         .iter()
@@ -2396,7 +2427,7 @@ fn materialize_blocking(
     project_source: &std::path::Path,
     project_name: &str,
     cleanup_paths: &[String],
-    remote: &str,
+    repo_prefs: &crate::repo_prefs::RepoPrefs,
 ) -> anyhow::Result<std::path::PathBuf> {
     // 1. Copy-on-write clone of the project source.
     let clone_path =
@@ -2413,8 +2444,13 @@ fn materialize_blocking(
     //    branch isn't on the remote (an ephemeral one never pushed), this falls
     //    back to a local checkout or a fresh session branch.
     if let Some(branch) = branch_name.map(str::trim).filter(|b| !b.is_empty()) {
-        match git::checkout_or_create_session_branch(&clone_path, session_id, Some(branch), remote)
-        {
+        let remote = repo_prefs.resolve_remote(&clone_path);
+        match git::checkout_or_create_session_branch(
+            &clone_path,
+            session_id,
+            Some(branch),
+            remote.name(),
+        ) {
             Ok(resolution) => {
                 if let Some(w) = resolution.warning {
                     warn!("pulled session {session_id}: {w}");
@@ -2459,6 +2495,7 @@ fn sync_up_blocking(
     session: &crate::state::PersistedSession,
     project_name: &str,
     source_path: &std::path::Path,
+    repo_prefs: &crate::repo_prefs::RepoPrefs,
     clone_path: Option<&std::path::Path>,
     device_id: &str,
 ) -> anyhow::Result<u64> {
@@ -2482,11 +2519,9 @@ fn sync_up_blocking(
         synced.branch_name = Some(live_branch);
     }
 
-    let git_remote = crate::git::remote_url(source_path, "origin");
-    let project = crate::sync::meta::ProjectIdentity {
-        name: project_name.to_string(),
-        git_remote,
-    };
+    // Identify the project by its own remote's URL, not `origin`'s: a
+    // project set to `upstream` is that repo, whatever `origin` is (DEV-1510).
+    let project = crate::sync::identity::project_identity(project_name, source_path, repo_prefs);
     let store = crate::sync::config::build_store_from_settings(settings)?;
     let mut ledger = crate::sync::ledger::SyncLedger::load();
     let revision = crate::rt::block_on(crate::sync::push::push_session_bundle(

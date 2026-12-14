@@ -30,6 +30,7 @@ mod machines;
 mod naming;
 mod pairing;
 mod projects;
+mod repo_defaults;
 mod sessions;
 mod sync;
 pub(crate) mod widgets;
@@ -105,6 +106,9 @@ impl Section {
                 "per-project",
                 "startup",
                 "config",
+                "remote",
+                "base branch",
+                "default branch",
             ],
             Section::Infrastructure => &[
                 "infrastructure",
@@ -245,6 +249,8 @@ pub struct SettingsWindowState {
     infrastructure: InfraSection,
     /// Projects section (per-project orchestration).
     projects: ProjectsSection,
+    /// Allele-wide remote and base branch, shown in the Projects pane.
+    repo_defaults: repo_defaults::RepoDefaultsSection,
     /// Sync section (session-sync store config + connection test).
     sync: SyncSection,
     /// Machines section (machine name, machine id, relay URL).
@@ -295,6 +301,11 @@ impl SettingsWindowState {
             ),
             infrastructure: InfraSection::new(settings.base_infra_enabled),
             projects: ProjectsSection::new(cx),
+            repo_defaults: repo_defaults::RepoDefaultsSection::new(
+                cx,
+                settings.git_remote.as_deref(),
+                settings.git_base_branch.as_deref(),
+            ),
             sync: SyncSection::new(cx, &settings.sync),
             machines: MachinesSection::new(cx, &settings.remote),
         };
@@ -463,7 +474,10 @@ fn render_section_pane(
 ) -> AnyElement {
     match this.selected {
         Section::General => render_general(this, cx).into_any_element(),
-        Section::Projects => this.projects.render(&this.app, cx).into_any_element(),
+        Section::Projects => this
+            .projects
+            .render(&this.app, &this.repo_defaults, cx)
+            .into_any_element(),
         Section::Infrastructure => this.infrastructure.render(&this.app, cx).into_any_element(),
         Section::Sessions => this.sessions.render(cx).into_any_element(),
         Section::Agents => this.agents.render(cx).into_any_element(),

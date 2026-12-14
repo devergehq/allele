@@ -1382,6 +1382,15 @@ impl AppState {
                 self.user_settings.git_pull_before_new_session = enabled;
                 self.mark_settings_dirty();
             }
+            SettingsAction::UpdateRepoDefaults {
+                remote,
+                base_branch,
+            } => {
+                *skip_refocus = true;
+                self.user_settings.git_remote = remote;
+                self.user_settings.git_base_branch = base_branch;
+                self.mark_settings_dirty();
+            }
             SettingsAction::UpdatePromoteAttentionSessions(enabled) => {
                 *skip_refocus = true;
                 self.user_settings.promote_attention_sessions = enabled;
@@ -2009,6 +2018,17 @@ mod tests {
                 "UpdateGitPullBeforeNewSession",
                 SettingsAction::UpdateGitPullBeforeNewSession(true),
                 |s: &Settings| s.git_pull_before_new_session,
+            ),
+            (
+                "UpdateRepoDefaults",
+                SettingsAction::UpdateRepoDefaults {
+                    remote: Some("upstream".into()),
+                    base_branch: Some("develop".into()),
+                },
+                |s: &Settings| {
+                    s.git_remote.as_deref() == Some("upstream")
+                        && s.git_base_branch.as_deref() == Some("develop")
+                },
             ),
             (
                 "UpdatePromoteAttentionSessions",

@@ -1077,7 +1077,8 @@ pub(crate) fn build_sidebar_items(
                     .into_any_element(),
             );
 
-            // Default branch + remote — live inputs (empty = auto/origin)
+            // Base branch + remote — live inputs. Empty inherits Allele's
+            // value, else detects; the line below says which (DEV-1510).
             let settings_input_row =
                 |label: &'static str, input: Entity<crate::text_input::TextInput>| -> AnyElement {
                     div()
@@ -1111,13 +1112,35 @@ pub(crate) fn build_sidebar_items(
                         .into_any_element()
                 };
             sidebar_items.push(settings_input_row(
-                "Default branch",
+                "Base branch",
                 state.project_branch_input.clone(),
             ));
             sidebar_items.push(settings_input_row(
                 "Remote",
                 state.project_remote_input.clone(),
             ));
+            if let Some((_, resolved)) = state
+                .project_repo_resolved
+                .as_ref()
+                .filter(|(idx, _)| *idx == p_idx)
+            {
+                for line in [
+                    format!("Remote: {}", resolved.remote),
+                    format!("Base branch: {}", resolved.base),
+                ] {
+                    sidebar_items.push(
+                        div()
+                            .pl(px(24.0))
+                            .pr(px(12.0))
+                            .py(px(1.0))
+                            .bg(theme().bg_base)
+                            .text_size(px(11.0))
+                            .text_color(theme().text_faint)
+                            .child(line)
+                            .into_any_element(),
+                    );
+                }
+            }
 
             // Bottom border
             sidebar_items.push(
