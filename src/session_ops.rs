@@ -1947,6 +1947,18 @@ impl AppState {
     /// delete the live events of every session that has ever been cleared.
     /// Loading sessions count too — their agent can be writing events before
     /// the clone lands (DEV-602).
+    /// Whether this window holds the session with this allele id or Claude
+    /// session id (DEV-1506): how a per-process service finds the window a
+    /// request or event is about.
+    pub(crate) fn holds_session(&self, id: &str) -> bool {
+        self.projects.iter().any(|p| {
+            p.sessions
+                .iter()
+                .any(|s| s.id == id || s.claude_session_id() == id)
+                || p.loading_sessions.iter().any(|l| l.id == id)
+        })
+    }
+
     pub(crate) fn live_event_ids(&self) -> std::collections::HashSet<String> {
         let mut live = std::collections::HashSet::new();
         for project in self.projects.iter() {

@@ -495,7 +495,12 @@ pub(crate) async fn prompt_session(
                 .and_then(|v| v.read(cx).pty().map(pty::accepts_bracketed_paste))
                 .unwrap_or(false),
         };
-        let last_typed = state.decisions.last_sent.get(&session_id).map(|s| s.at);
+        let last_typed = state
+            .decisions
+            .borrow()
+            .last_sent
+            .get(&session_id)
+            .map(|s| s.at);
         gate(session, terminal, last_typed, SystemTime::now())?;
         let before = Seen::of(session);
         let name = session.label.clone();
@@ -505,7 +510,7 @@ pub(crate) async fn prompt_session(
         // Shared with the decision sweep, so neither types on top of the
         // other's unsent text, and a second prompt is refused until this one
         // has visibly started — however long that takes.
-        state.decisions.last_sent.insert(
+        state.decisions.borrow_mut().last_sent.insert(
             session_id.clone(),
             crate::decisions::Sent {
                 at: SystemTime::now(),

@@ -1,0 +1,117 @@
+//! What there is one of per Allele process, however many workspace windows
+//! are open (DEV-1506).
+//!
+//! Each workspace window is its own `AppState`. Some of what an `AppState`
+//! used to own outright belongs to the process instead: there is one control
+//! socket, one remote endpoint, one status feed for paired Macs, one updater,
+//! one set of usage counters and one decision list. They are created here,
+//! once, before any window opens, and each window holds a handle to the same
+//! one ([`Shared`] for the plain-data ones).
+//!
+//! The background work that serves them runs at `App` scope rather than on a
+//! window's `AppState`, so it outlives any one window, and reaches windows
+//! through [`crate::open_windows`].
+
+use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use gpui::{App, Global};
+
+use crate::decisions::Decisions;
+use crate::remote::RemoteService;
+use crate::settings::Settings;
+use crate::status_feed::StatusFeed;
+use crate::update::Updater;
+use crate::usage::UsageTracker;
+
+/// One value shared by every window on the foreground thread. Borrows are
+/// kept to a statement: never hold one across a call that might take it again.
+pub(crate) type Shared<T> = Rc<RefCell<T>>;
+
+/// Wrap a value for sharing.
+pub(crate) fn shared<T>(value: T) -> Shared<T> {
+    Rc::new(RefCell::new(value))
+}
+
+/// The process-wide services, a GPUI global.
+pub(crate) struct AppServices {
+    pub(crate) remote: RemoteService,
+    pub(crate) status_feed: StatusFeed,
+    pub(crate) update: Shared<Updater>,
+    pub(crate) usage: Shared<UsageTracker>,
+    pub(crate) decisions: Shared<Decisions>,
+    /// The dispatch limits read at launch (they need a relaunch to change,
+    /// ARCHITECTURE.md §4.8), for when no window is open to ask.
+    pub(crate) dispatch_limits: crate::dispatch::admission::DispatchLimits,
+    /// The hook settings file every agent spawn is pointed at.
+    pub(crate) hooks_settings_path: Option<PathBuf>,
+    /// The next window's share of the status feed.
+    next_feed_part: Cell<u64>,
+}
+
+impl Global for AppServices {}
+
+impl AppServices {
+    /// A number for a new window's share of the status feed
+    /// ([`StatusFeed::publish_part`]).
+    pub(crate) fn next_feed_part(&self) -> u64 {
+        let part = self.next_feed_part.get() + 1;
+        self.next_feed_part.set(part);
+        part
+    }
+}
+
+/// Create the services and start what serves them. Called once from `main`,
+/// before the first window opens.
+pub(crate) fn start(cx: &mut App, settings: &Settings, hooks_settings_path: Option<PathBuf>) {
+    let drains = crate::dispatch::spawn_control_socket(cx);
+    let status_feed = StatusFeed::new();
+    let remote = RemoteService::production(
+        crate::platform::global().secrets.clone(),
+        &settings.remote,
+        std::sync::Arc::new(crate::remote::ControlQueue::new(drains.requests)),
+        std::sync::Arc::new(crate::remote::ScreenQueue::new(drains.screens)),
+        std::sync::Arc::new(crate::remote::conversation::ConversationQueue::new(
+            drains.conversations,
+        )),
+        status_feed.clone(),
+        {
+            let shell = crate::platform::global().shell.clone();
+            move || shell.computer_name()
+        },
+    );
+    cx.set_global(AppServices {
+        remote,
+        status_feed,
+        update: shared(Updater::default()),
+        usage: shared(UsageTracker::load(crate::usage::usage_file())),
+        decisions: shared(Decisions::load(
+            &crate::repositories::JsonFileDecisionsRepo::production(),
+        )),
+        dispatch_limits: settings.dispatch,
+        hooks_settings_path,
+        next_feed_part: Cell::new(0),
+    });
+
+    // Auto-start the base infrastructure (Traefik + network) if enabled.
+    // Fire-and-forget on the background executor; failures are logged (the
+    // user sees status when they open Settings).
+    if settings.base_infra_enabled {
+        cx.background_executor()
+            .spawn(async move {
+                if let Err(e) = crate::base_infra::up() {
+                    tracing::warn!("base-infra auto-start failed: {e}");
+                }
+            })
+            .detach();
+    }
+
+    crate::startup::pollers::spawn_app(cx);
+    crate::startup::actions::register_all(cx);
+}
+
+/// The services. Panics before [`start`], which `main` runs first.
+pub(crate) fn get(cx: &App) -> &AppServices {
+    cx.global::<AppServices>()
+}

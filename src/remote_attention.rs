@@ -18,7 +18,6 @@
 //! format characters before display, and the notification text still goes
 //! through `hooks::applescript_escape` on its way to osascript.
 
-use gpui::Context;
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::app_state::AppState;
@@ -241,19 +240,15 @@ impl AppState {
     }
 }
 
-/// Start the two remote-attention tasks. Called once, at launch.
-pub(crate) fn spawn(cx: &mut Context<AppState>) {
-    // This runs inside `AppState`'s constructor, so the entity cannot be read
-    // here — that is a double-lease panic, and at launch it aborts the app.
-    // Each task reads the feeds once it first runs, after construction.
-
+/// Start the two remote-attention tasks. Called once, at launch, at `App`
+/// scope: a paired Mac's session is announced once however many workspace
+/// windows are open, by the most recent one, and every window redraws
+/// (DEV-1506).
+pub(crate) fn spawn(cx: &mut gpui::App) {
     // Notifications: live transitions only.
-    cx.spawn(async move |this, cx| {
-        let Ok(mut transitions) =
-            this.read_with(cx, |state, _| state.remote.hosts().subscribe_transitions())
-        else {
-            return;
-        };
+    cx.spawn(async move |cx| {
+        let remote = cx.update(|cx| crate::app_services::get(cx).remote.clone());
+        let mut transitions = remote.hosts().subscribe_transitions();
         loop {
             let t = match transitions.recv().await {
                 Ok(t) => t,
@@ -265,11 +260,10 @@ pub(crate) fn spawn(cx: &mut Context<AppState>) {
                 }
                 Err(RecvError::Closed) => break,
             };
-            if this
-                .update(cx, |this: &mut AppState, _cx| this.on_remote_transition(&t))
-                .is_err()
-            {
-                break; // AppState dropped — app is exiting
+            // With no window open, nobody is told: the welcome window shows no
+            // sessions.
+            if let Some(lead) = cx.update(crate::open_windows::lead) {
+                let _ = lead.update(cx, |this: &mut AppState, _cx| this.on_remote_transition(&t));
             }
         }
     })
@@ -277,15 +271,12 @@ pub(crate) fn spawn(cx: &mut Context<AppState>) {
 
     // Redraw: the attention bar reads the feeds at render time, so any change
     // to any host only needs a frame.
-    cx.spawn(async move |this, cx| {
-        let Ok(mut changes) =
-            this.read_with(cx, |state, _| state.remote.hosts().subscribe_changes())
-        else {
-            return;
-        };
+    cx.spawn(async move |cx| {
+        let remote = cx.update(|cx| crate::app_services::get(cx).remote.clone());
+        let mut changes = remote.hosts().subscribe_changes();
         while changes.changed().await.is_ok() {
-            if this.update(cx, |_: &mut AppState, cx| cx.notify()).is_err() {
-                break;
+            for window in cx.update(crate::open_windows::states) {
+                let _ = window.update(cx, |_: &mut AppState, cx| cx.notify());
             }
         }
     })

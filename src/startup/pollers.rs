@@ -9,16 +9,20 @@
 //! foreground scans these replaced were what froze the UI during a dispatch
 //! (DEV-602, DEV-609).
 
-use gpui::Context;
+use std::collections::HashMap;
+
+use gpui::{App, Context, EntityId, WeakEntity};
 
 use crate::app_state::AppState;
 use crate::session::rest;
 use crate::transcript::session_is_resumable;
 use crate::{debug_capture, git, hooks, interrupted};
 
-/// Start every background poller. Called once, from `main`.
-pub(crate) fn spawn_all(cx: &mut Context<AppState>) {
-    spawn_viewers_redraw(cx);
+/// Start what polls on behalf of the whole process. Called once, from
+/// `app_services::start`, before any window opens (DEV-1506). These run at
+/// `App` scope, so they outlive any one window, and reach the windows through
+/// `crate::open_windows`.
+pub(crate) fn spawn_app(cx: &mut App) {
     // Paired Macs' sessions waiting for the user: notify and redraw (DEV-1164).
     crate::remote_attention::spawn(cx);
     // Announce pairing requests while Settings is closed (DEV-1188).
@@ -27,22 +31,24 @@ pub(crate) fn spawn_all(cx: &mut Context<AppState>) {
     crate::update::spawn(cx);
     // Hold off idle sleep while any session is working (DEV-1156).
     crate::session::keep_awake::spawn(cx);
-    // Local tab-usage counters: sample and periodically persist (DEV-1265).
-    crate::usage::spawn_poller(cx);
     // Expire stale questions and send answers to sessions gone idle (DEV-1267).
     crate::decisions::spawn_sweeper(cx);
-    // Reload settings.json when something other than Allele edits it (DEV-1278).
-    crate::settings_reload::spawn(cx);
+    spawn_hook_events(cx);
+}
 
-    // Spawn the hook-event polling task. Runs for the life
-    // of the app, reads ~/.allele/events/*.jsonl every
-    // 250ms, and routes each new event into apply_hook_event.
-    //
-    // Fast-forward existing files so we don't flood the user
-    // with pre-existing events from a previous app session.
-    cx.spawn(async move |this, cx| {
+/// The hook-event watcher: reads `~/.allele/events/*.jsonl` every 250ms and
+/// hands each new event to the window holding its session.
+///
+/// One per process, because reading an event consumes it: two watchers would
+/// each see half of them (DEV-1506).
+fn spawn_hook_events(cx: &mut App) {
+    // Fast-forward existing files so we don't flood the user with
+    // pre-existing events from a previous app session.
+    cx.spawn(async move |cx| {
         let mut watcher = hooks::EventWatcher::new();
-        let mut interrupts = interrupted::InterruptWatcher::default();
+        // One per window, keyed by its `AppState`: each remembers how far it
+        // has read its own running sessions' transcripts.
+        let mut interrupts: HashMap<EntityId, interrupted::InterruptWatcher> = HashMap::new();
         watcher.initialize_offsets();
 
         loop {
@@ -50,20 +56,33 @@ pub(crate) fn spawn_all(cx: &mut Context<AppState>) {
                 .timer(std::time::Duration::from_millis(250))
                 .await;
 
+            let windows = cx.update(crate::open_windows::states);
+            interrupts.retain(|id, _| windows.iter().any(|w| w.entity_id() == *id));
+
             // Claude Code emits no hook when a turn is
             // interrupted, so this is the only way a session
             // leaves `Running` after one. See DEV-432.
-            interrupted::poll_once(&mut interrupts, &this, cx).await;
+            for window in &windows {
+                let w = interrupts.entry(window.entity_id()).or_default();
+                interrupted::poll_once(w, window, cx).await;
+            }
 
-            // Which ids may own a file in the events dir. Read
-            // on the foreground because it walks AppState, but
-            // it touches no disk — the pruning it feeds does,
-            // and that happens below, off-thread.
-            let Ok((live, away_pending)) =
-                this.read_with(cx, |this, _cx| (this.live_event_ids(), this.away_pending()))
-            else {
-                break; // AppState dropped — app is exiting
-            };
+            // Which ids may own a file in the events dir, across every
+            // window. Read on the foreground because it walks AppState, but
+            // it touches no disk — the pruning it feeds does, and that
+            // happens below, off-thread.
+            let mut live = std::collections::HashSet::new();
+            let mut away_pending = Vec::new();
+            for window in &windows {
+                if let Ok((ids, away)) =
+                    window.read_with(cx, |this, _cx| (this.live_event_ids(), this.away_pending()))
+                {
+                    live.extend(ids);
+                    if away {
+                        away_pending.push(window.clone());
+                    }
+                }
+            }
 
             // Scanning the events directory is filesystem work
             // — a read_dir plus an open and fstat per file,
@@ -73,28 +92,56 @@ pub(crate) fn spawn_all(cx: &mut Context<AppState>) {
             // needs the foreground, so the scan moves off it,
             // mirroring `interrupted::poll_once` above, and
             // takes the prune with it. See DEV-602.
+            //
+            // With no window open nothing is live, so nothing is pruned
+            // either: the last window closing must not empty the directory.
+            let prune = !windows.is_empty();
             let (returned, events) = cx
                 .background_executor()
                 .spawn({
                     let mut w = std::mem::take(&mut watcher);
                     async move {
                         let events = w.poll();
-                        w.maybe_prune(&live);
+                        if prune {
+                            w.maybe_prune(&live);
+                        }
                         (w, events)
                     }
                 })
                 .await;
             watcher = returned;
 
-            if events.is_empty() && !away_pending {
+            if events.is_empty() && away_pending.is_empty() {
                 continue;
             }
 
-            if this
-                .update(cx, |this: &mut AppState, cx| {
-                    for event in events {
-                        this.apply_hook_event(event, cx);
-                    }
+            // Each event goes to the window that claims it: the one holding
+            // its session, or (after a `/clear`) the one with a session in its
+            // working directory. Windows that got events publish and drain.
+            let mut touched: Vec<WeakEntity<AppState>> = away_pending;
+            for event in events {
+                let owner = windows.iter().find(|w| {
+                    w.read_with(cx, |this, _cx| this.claims_hook_event(&event))
+                        .unwrap_or(false)
+                });
+                let Some(owner) = owner else {
+                    tracing::warn!(
+                        "hook-event: no open window holds {:?} kind={:?} cwd={:?}",
+                        event.session_id,
+                        event.kind,
+                        event.cwd
+                    );
+                    continue;
+                };
+                let _ = owner.update(cx, |this: &mut AppState, cx| {
+                    this.apply_hook_event(event, cx);
+                });
+                if !touched.iter().any(|t| t.entity_id() == owner.entity_id()) {
+                    touched.push(owner.clone());
+                }
+            }
+            for window in touched {
+                let _ = window.update(cx, |this: &mut AppState, cx| {
                     // Status changes already publish through
                     // `mark_state_dirty`; this catches the rest (an attention
                     // kind changing while the status holds) on the same tick.
@@ -103,14 +150,20 @@ pub(crate) fn spawn_all(cx: &mut Context<AppState>) {
                     // status. Covers interrupted turns too: `poll_once` above
                     // has already moved those out of `Running` (DEV-1157).
                     this.drain_away_queue(cx);
-                })
-                .is_err()
-            {
-                break; // AppState dropped — app is exiting
+                });
             }
         }
     })
     .detach();
+}
+
+/// Start one window's pollers. Called as each workspace window is built.
+pub(crate) fn spawn_window(cx: &mut Context<AppState>) {
+    spawn_viewers_redraw(cx);
+    // Local tab-usage counters: sample and periodically persist (DEV-1265).
+    crate::usage::spawn_poller(cx);
+    // Reload settings.json when something other than Allele edits it (DEV-1278).
+    crate::settings_reload::spawn(cx);
 
     // Git workspace-status poller (DEV-9). Every 15s, run a
     // porcelain status for the *active* session's clone on the

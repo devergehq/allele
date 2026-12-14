@@ -249,13 +249,26 @@ impl crate::AppState {
     }
 
     /// Feed the usage tracker one sample. Cheap; safe to call every frame.
+    ///
+    /// The tracker is shared by every workspace window (DEV-1506), and only
+    /// the window in front feeds it: a window behind would report "nothing
+    /// visible" over the top of the one being looked at. The moment a window
+    /// loses focus is fed by [`Self::sample_usage_on_focus_change`].
     pub(crate) fn sample_usage(&mut self) {
+        if self.window_focused {
+            self.sample_usage_at(Instant::now());
+        }
+    }
+
+    /// Sample as this window gains or loses focus, so the interval up to the
+    /// change is credited to what was visible (DEV-1265).
+    pub(crate) fn sample_usage_on_focus_change(&mut self) {
         self.sample_usage_at(Instant::now());
     }
 
     pub(crate) fn sample_usage_at(&mut self, now: Instant) {
         let view = self.usage_view();
-        self.usage.sample(now, view);
+        self.usage.borrow_mut().sample(now, view);
     }
 }
 
@@ -266,7 +279,7 @@ pub(crate) fn spawn_poller(cx: &mut gpui::Context<crate::AppState>) {
         cx.background_executor().timer(SAMPLE_EVERY).await;
         let alive = this.update(cx, |state: &mut crate::AppState, _cx| {
             state.sample_usage();
-            state.usage.flush_if_due(Instant::now());
+            state.usage.borrow_mut().flush_if_due(Instant::now());
         });
         if alive.is_err() {
             break; // AppState dropped — app is exiting
@@ -451,7 +464,11 @@ mod tests {
         let counted = fx.update(cx, |state, _w, _cx| {
             // A minute later, still off: nothing more is credited.
             state.sample_usage_at(Instant::now() + Duration::from_secs(60));
-            state.usage.totals().seconds_for(Surface::Transcript)
+            state
+                .usage
+                .borrow()
+                .totals()
+                .seconds_for(Surface::Transcript)
         });
         assert!(
             (counted - 3.0).abs() < 0.5,
@@ -461,7 +478,11 @@ mod tests {
         fx.dispatch(SettingsAction::UpdateUsageCounting(true), cx);
         let resumed = fx.update(cx, |state, _w, _cx| {
             state.sample_usage_at(Instant::now() + Duration::from_secs(62));
-            state.usage.totals().seconds_for(Surface::Transcript)
+            state
+                .usage
+                .borrow()
+                .totals()
+                .seconds_for(Surface::Transcript)
         });
         assert!(resumed > counted, "turning it back on counts again");
     }
@@ -476,7 +497,7 @@ mod tests {
             state.window_focused = false;
             state.sample_usage_at(ago(10));
             state.sample_usage_at(Instant::now());
-            state.usage.totals().seconds_for(Surface::Claude)
+            state.usage.borrow().totals().seconds_for(Surface::Claude)
         });
         assert_eq!(got, 0.0);
     }
@@ -491,7 +512,7 @@ mod tests {
             state.right_panel.visible = true;
             state.sample_usage_at(ago(4));
             state.sample_usage_at(Instant::now());
-            state.usage.totals().seconds_for(Surface::Changes)
+            state.usage.borrow().totals().seconds_for(Surface::Changes)
         });
         assert!((got - 4.0).abs() < 0.5, "got {got}");
     }

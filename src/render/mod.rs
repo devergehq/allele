@@ -2123,14 +2123,7 @@ impl Render for AppState {
                                                 cx.listener(
                                                     |this: &mut Self, _event, _window, cx| {
                                                         this.confirming.quit = false;
-                                                        // What to reopen next
-                                                        // launch (DEV-1449).
-                                                        this.record_orderly_quit();
-                                                        // See the Quit action:
-                                                        // debounced writes must
-                                                        // land before exit.
-                                                        this.flush_persistence_blocking();
-                                                        cx.quit();
+                                                        this.quit_every_window(cx);
                                                     },
                                                 ),
                                             ),
