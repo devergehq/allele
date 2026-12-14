@@ -714,9 +714,15 @@ impl<'ast> Visit<'ast> for PanicSiteFinder {
 // §7.9 — requests from outside the process never raise the window
 // ---------------------------------------------------------------------------
 
-/// The only files that may bring Allele's window forward. Both are a person
-/// acting on the app — the dock icon, a menu item — never a request.
-const WINDOW_RAISE_ALLOWLIST: &[&str] = &["src/main.rs", "src/startup/actions.rs"];
+/// The only files that may bring Allele's window forward. Each is a person
+/// acting on the app — the dock icon, a menu item, ⌘N, a click in the welcome
+/// window, opening a workspace (DEV-1506) — never a request.
+const WINDOW_RAISE_ALLOWLIST: &[&str] = &[
+    "src/main.rs",
+    "src/startup/actions.rs",
+    "src/startup/window.rs",
+    "src/welcome.rs",
+];
 
 /// §7.9: neither `control.sock` nor a paired machine (DEV-1161) may bring the
 /// window forward. Both reach the app through `dispatch`, so the rule is

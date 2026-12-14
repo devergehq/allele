@@ -16,6 +16,7 @@
 //!
 //! [[project]]                   # one entry per project, in sidebar order
 //! path = "/Users/…/propertynow-api"   # absolute, anywhere on disk
+//! id   = "4f1c…"                      # what its sessions point at; written on first open
 //! [project.settings]            # overrides of the workspace's values
 //! remote = "upstream"
 //! ```
@@ -35,15 +36,15 @@
 //! sub-directory of `~/.allele/workspaces/<x>/` as a session folder left over
 //! from before DEV-1504 and moves it, so nothing here may create one.
 //!
-//! Nothing opens a workspace yet: windows and menus are DEV-1506/1507, and
-//! bringing today's projects in is DEV-1508. Until then the app resolves with
-//! no workspace layer, which is exactly today's behaviour.
+//! Each workspace opens in its own window (DEV-1506, `crate::startup::window`).
+//! Its sessions live in `~/.allele/state/<folder>.json`, and the welcome
+//! window's Recent list in `~/.allele/recent-workspaces.json` ([`recent`]).
 
-// The loading and saving API is consumed by DEV-1506 (one workspace per
-// window), DEV-1507 (the header menu) and DEV-1508 (bringing projects in).
-// Resolution is already used by session creation and the archive sweep.
+// Parts of the loading and saving API are for DEV-1507 (the header menu) and
+// DEV-1508 (bringing projects in).
 #![allow(dead_code)]
 
+pub mod recent;
 pub mod resolve;
 
 use std::path::{Path, PathBuf};
@@ -80,6 +81,15 @@ pub struct ProjectEntry {
     /// The project's source folder: absolute, anywhere on disk. The only
     /// thing two workspaces' entries for one project share.
     pub path: PathBuf,
+    /// The project's id in this workspace: what its sessions in the
+    /// workspace's state file point at (DEV-1506). Written the first time the
+    /// workspace opens when absent; DEV-1508 writes the id the project had in
+    /// `settings.json`, so its sessions carry over unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// The name shown in the sidebar. Absent, the folder's own name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     /// The entry's own settings: [`ProjectSettings`] fields (`remote`,
     /// `terminals`, …) and overrides of the workspace's values, in one table.
     #[serde(default, skip_serializing_if = "toml::Table::is_empty")]
@@ -91,8 +101,20 @@ impl ProjectEntry {
     pub fn new(path: impl Into<PathBuf>) -> Self {
         Self {
             path: path.into(),
+            id: None,
+            name: None,
             settings: toml::Table::new(),
         }
+    }
+
+    /// The name the sidebar shows: [`Self::name`], else the folder's name.
+    pub fn display_name(&self) -> String {
+        self.name.clone().unwrap_or_else(|| {
+            self.path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| self.path.display().to_string())
+        })
     }
 
     /// The entry's [`ProjectSettings`] fields, typed. A value of the wrong
@@ -244,6 +266,25 @@ impl Workspace {
         self.projects.iter_mut().find(|e| e.path == path)
     }
 
+    /// Give every entry without one an [`ProjectEntry::id`]. Returns whether
+    /// any was added, so the caller knows to save the file.
+    pub fn assign_ids(&mut self) -> bool {
+        let mut added = false;
+        for entry in &mut self.projects {
+            if entry.id.as_deref().is_none_or(str::is_empty) {
+                entry.id = Some(uuid::Uuid::new_v4().to_string());
+                added = true;
+            }
+        }
+        added
+    }
+
+    /// The header colour as `0xRRGGBB`: a palette name (`blue`, `teal`, …)
+    /// or `#rrggbb`. `None` for no colour or one this build does not know.
+    pub fn colour_rgb(&self) -> Option<u32> {
+        colour_rgb(self.colour.as_deref()?)
+    }
+
     /// Everything in the file that will be ignored, in words: settings a
     /// scope may not set, wrong-typed values, unknown keys, relative or
     /// repeated project paths. The file is still usable; these keys simply
@@ -271,6 +312,39 @@ impl Workspace {
         }
         out
     }
+}
+
+/// The workspace colours by name (Catppuccin Mocha, the app's palette), as
+/// `0xRRGGBB`.
+pub const PALETTE: &[(&str, u32)] = &[
+    ("blue", 0x89b4fa),
+    ("lavender", 0xb4befe),
+    ("sapphire", 0x74c7ec),
+    ("sky", 0x89dceb),
+    ("teal", 0x94e2d5),
+    ("green", 0xa6e3a1),
+    ("yellow", 0xf9e2af),
+    ("peach", 0xfab387),
+    ("maroon", 0xeba0ac),
+    ("red", 0xf38ba8),
+    ("mauve", 0xcba6f7),
+    ("pink", 0xf5c2e7),
+    ("flamingo", 0xf2cdcd),
+    ("rosewater", 0xf5e0dc),
+];
+
+/// [`Workspace::colour_rgb`] for a colour as written in the file.
+pub fn colour_rgb(colour: &str) -> Option<u32> {
+    let colour = colour.trim();
+    if let Some(hex) = colour.strip_prefix('#') {
+        return (hex.len() == 6)
+            .then(|| u32::from_str_radix(hex, 16).ok())
+            .flatten();
+    }
+    PALETTE
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(colour))
+        .map(|(_, rgb)| *rgb)
 }
 
 /// The folder a workspace called `name` lives in: lower-case, with every run

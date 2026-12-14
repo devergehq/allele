@@ -246,7 +246,7 @@ pub(crate) const SETTINGS: &[SettingDoc] = &[
     doc(
         "projects[].settings.rest_after_hours",
         "integer",
-        "This project's own `rest_after_hours`. Absent follows the global setting. The sidebar's fading still uses the global value for now.",
+        "This project's own `rest_after_hours`. Absent follows the workspace's, then the global setting. The sidebar's fading uses the resolved value.",
     ),
     doc(
         "projects[].settings.archive_retention_days",

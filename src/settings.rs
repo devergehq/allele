@@ -158,6 +158,16 @@ impl ProjectSettings {
             .map_or(allele.archive_retention_days, |r| r.value)
     }
 
+    /// How long this project's sessions idle before they fade and are judged
+    /// for rest: its own `rest_after_hours`, else `allele`'s (DEV-1506).
+    /// `allele` is the window's settings, its workspace's layer included.
+    pub fn rest_after(&self, allele: &Settings) -> std::time::Duration {
+        let hours = crate::workspace::resolve::Resolution::for_project(allele, self)
+            .get_as("rest_after_hours")
+            .map_or(allele.rest_after_hours, |r| r.value);
+        std::time::Duration::from_secs(hours.saturating_mul(60 * 60))
+    }
+
     /// The cleanup list for this project's sessions: the `global`
     /// `session_cleanup_paths` followed by this project's own, trimmed, with
     /// blanks and duplicates dropped. Global entries keep their order and come
@@ -667,13 +677,6 @@ impl Settings {
     pub fn drawer_park_idle(&self) -> Option<std::time::Duration> {
         (self.drawer_park_idle_mins > 0)
             .then(|| std::time::Duration::from_secs(self.drawer_park_idle_mins * 60))
-    }
-}
-
-impl Settings {
-    /// Idle time after which a session is judged for rest, or zero when off.
-    pub fn rest_after(&self) -> std::time::Duration {
-        std::time::Duration::from_secs(self.rest_after_hours.saturating_mul(60 * 60))
     }
 }
 

@@ -660,7 +660,11 @@ pub(crate) fn build_sidebar_items(
     let group_rename_focus = state.group_headers.rename_focus.clone();
     // One clock for the whole pass, so every row's fade and verdict agree.
     let rest_now = std::time::SystemTime::now();
-    let rest_after = state.user_settings.rest_after();
+    // Each project's own `rest_after_hours`, over its workspace's (DEV-1506).
+    let rest_scope = state.scope_settings();
+    let rest_after = |project: &crate::project::Project| {
+        crate::app_state::AppState::rest_after_for(&rest_scope, project)
+    };
 
     // Pure iteration over cached verdicts: no git runs here (DEV-1260).
     if !filtering {
@@ -1382,13 +1386,21 @@ pub(crate) fn build_sidebar_items(
             let is_confirming_discard = state.confirming.discard == Some(session_cursor);
             // What closing this session would lose, once it has been idle long
             // enough to be judged; the row dims further the longer it idles.
-            let loss_verdict =
-                rest::shown_verdict(session, project, &state.loss_verdicts, rest_now, rest_after)
-                    .cloned();
+            let loss_verdict = rest::shown_verdict(
+                session,
+                project,
+                &state.loss_verdicts,
+                rest_now,
+                rest_after(project),
+            )
+            .cloned();
             let row_opacity = if is_active || is_confirming_discard {
                 1.0
             } else {
-                rest::fade(rest::idle_for(session.last_active, rest_now), rest_after)
+                rest::fade(
+                    rest::idle_for(session.last_active, rest_now),
+                    rest_after(project),
+                )
             };
 
             let label_color = if is_suspended {

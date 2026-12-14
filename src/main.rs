@@ -37,6 +37,7 @@ mod memory_watchdog;
 mod naming;
 mod new_session_modal;
 mod open_windows;
+mod open_workspace;
 mod pairing_alert;
 mod paths;
 mod pending_actions;
@@ -78,6 +79,7 @@ mod transcript;
 mod trust;
 mod update;
 mod usage;
+mod welcome;
 mod workspace;
 
 use crate::theme::theme;
@@ -656,7 +658,7 @@ impl AppState {
         let Some(project) = self.projects.get(p_idx) else {
             return;
         };
-        let prefs = repo_prefs::RepoPrefs::for_project(&self.user_settings, &project.settings);
+        let prefs = repo_prefs::RepoPrefs::for_project(&self.scope_settings(), &project.settings);
         let source = project.source_path.clone();
         cx.spawn(async move |this, cx| {
             let resolved = cx
@@ -845,16 +847,22 @@ impl AppState {
             window_y: None,
             window_width: None,
             window_height: None,
-            projects: self
-                .projects
-                .iter()
-                .map(|p| ProjectSave {
-                    id: p.id.clone(),
-                    name: p.name.clone(),
-                    source_path: p.source_path.clone(),
-                    settings: p.settings.clone(),
-                })
-                .collect(),
+            // A workspace window's projects are its workspace's, written to
+            // its workspace.toml; settings.json's list is left as it is
+            // (DEV-1506).
+            projects: if self.workspace.is_some() {
+                self.user_settings.projects.clone()
+            } else {
+                self.projects
+                    .iter()
+                    .map(|p| ProjectSave {
+                        id: p.id.clone(),
+                        name: p.name.clone(),
+                        source_path: p.source_path.clone(),
+                        settings: p.settings.clone(),
+                    })
+                    .collect()
+            },
             drawer_height: self.drawer.height,
             drawer_visible: false,
             right_sidebar_visible: self.right_panel.visible,
@@ -868,10 +876,24 @@ impl AppState {
     ///
     /// Private to `checkpoint_persistence()` and the quit path — everything
     /// else must use `mark_settings_dirty()`, see ARCHITECTURE.md §4.4.
-    pub(crate) fn save_settings(&self) {
+    pub(crate) fn save_settings(&mut self) {
         if let Err(e) = self.repos.settings.save(&self.settings_snapshot()) {
             warn!("Failed to save settings.json: {e}");
         }
+        if let Some(open) = self.take_workspace_snapshot() {
+            crate::open_workspace::save_workspace(&open);
+        }
+    }
+
+    /// The workspace file as it should be written now, kept as this window's
+    /// copy (so ids and unknown keys carry into the next write). `None` in
+    /// the all-projects window.
+    pub(crate) fn take_workspace_snapshot(
+        &mut self,
+    ) -> Option<crate::open_workspace::OpenWorkspace> {
+        let open = self.workspace_snapshot()?;
+        self.workspace = Some(open.clone());
+        Some(open)
     }
 
     /// The in-memory snapshot that gets written to `state.json`.
@@ -916,6 +938,7 @@ impl AppState {
         });
         persisted.scratch_pad_history = self.scratch_pad_history.clone();
         persisted.reopen = Some(self.reopen.record());
+        persisted.window = self.saved_bounds;
         persisted
     }
 
@@ -1780,9 +1803,12 @@ fn main() {
 
     let application = Application::new().with_assets(crate::assets::Assets);
 
-    // macOS: clicking the dock icon while the app is hidden (window was
-    // closed via the red ✕) should bring the window back.
+    // macOS: clicking the dock icon with no window open brings the welcome
+    // window back (DEV-1506).
     application.on_reopen(|cx: &mut App| {
+        if cx.windows().is_empty() {
+            welcome::show(cx);
+        }
         cx.activate(true);
     });
 
@@ -1862,12 +1888,29 @@ fn main() {
         // these are pure filesystem/git operations with no UI interaction.
         // Orphan clones aren't in persisted state so the sidebar is
         // unaffected; the sweep just reclaims disk space.
-        let referenced = state::referenced_clone_paths(&loaded_state);
-        let project_sources: HashMap<String, PathBuf> = loaded_settings
+        //
+        // Every state file counts, not only state.json: a workspace that is
+        // not open still owns its sessions' folders (DEV-1506).
+        let mut referenced = state::referenced_clone_paths(&loaded_state);
+        for file in state::every_state_file() {
+            if Some(&file) != paths::state_file().as_ref() {
+                referenced.extend(state::referenced_clone_paths(&PersistedState::load_from(
+                    &file,
+                )));
+            }
+        }
+        let mut project_sources: HashMap<String, PathBuf> = loaded_settings
             .projects
             .iter()
             .map(|p| (p.name.clone(), p.source_path.clone()))
             .collect();
+        for ws in workspace::load_installed().workspaces {
+            for entry in &ws.workspace.projects {
+                project_sources
+                    .entry(entry.display_name())
+                    .or_insert_with(|| entry.path.clone());
+            }
+        }
         let rebuildable = loaded_settings.session_cleanup_paths.clone();
         std::thread::spawn(move || {
             match clone::sweep_orphans(&referenced, &project_sources, &rebuildable) {
@@ -1890,12 +1933,8 @@ fn main() {
         // endpoint, the updater, the app-scope actions (DEV-1506).
         app_services::start(cx, &loaded_settings, hooks_settings_path);
 
-        startup::window::open_legacy(
-            cx,
-            startup::window::Seed {
-                settings: loaded_settings,
-                state: loaded_state,
-            },
-        );
+        // Launch opens the welcome window and no workspace window (W1).
+        welcome::show(cx);
+        startup::window::test_open_from_env(cx);
     });
 }

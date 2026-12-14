@@ -247,17 +247,18 @@ pub fn shown_verdict<'a>(
 /// their current `last_active`. A session whose verdict is cached is never in
 /// this list, so a quiet sidebar costs no git at all. `allele` is the
 /// Allele-wide remote and base branch each project's own choices layer over.
+/// `threshold` is each project's resolved `rest_after_hours` (DEV-1506).
 pub fn verdict_jobs(
     projects: &[Project],
     allele: &ScopePrefs,
     cache: &VerdictCache,
     now: SystemTime,
-    threshold: Duration,
+    threshold: impl Fn(&Project) -> Duration,
 ) -> Vec<VerdictJob> {
     projects
         .iter()
         .flat_map(|p| p.sessions.iter().map(move |s| (p, s)))
-        .filter(|(p, s)| is_judged(s, p, now, threshold))
+        .filter(|(p, s)| is_judged(s, p, now, threshold(p)))
         .filter(|(_, s)| !cache.is_fresh(&s.id, s.last_active))
         .filter_map(|(p, s)| {
             Some(VerdictJob {
@@ -277,14 +278,15 @@ pub fn rest_candidates(
     projects: &[Project],
     cache: &VerdictCache,
     now: SystemTime,
-    threshold: Duration,
+    threshold: impl Fn(&Project) -> Duration,
 ) -> Vec<String> {
     projects
         .iter()
         .flat_map(|p| p.sessions.iter().map(move |s| (p, s)))
         .filter(|(_, s)| !s.pinned)
         .filter(|(p, s)| {
-            shown_verdict(s, p, cache, now, threshold).is_some_and(LossVerdict::is_nothing_unique)
+            shown_verdict(s, p, cache, now, threshold(p))
+                .is_some_and(LossVerdict::is_nothing_unique)
         })
         .map(|(_, s)| s.id.clone())
         .collect()
@@ -580,7 +582,13 @@ mod tests {
         let mut projects = vec![project_with(vec![session("a", idle_since, Some("/ws/a"))])];
         let mut cache = VerdictCache::default();
 
-        let jobs = verdict_jobs(&projects, &ScopePrefs::default(), &cache, now, DAY);
+        let jobs = verdict_jobs(
+            &projects,
+            &ScopePrefs::default(),
+            &cache,
+            now,
+            |_: &Project| DAY,
+        );
         assert_eq!(jobs.len(), 1, "an idle, unjudged session is owed a pass");
         assert_eq!(
             jobs[0].prefs.configured_base(),
@@ -592,7 +600,14 @@ mod tests {
 
         // Later ticks, same last_active: nothing to do, however often we ask.
         for later in [now + Duration::from_secs(15), now + 5 * DAY] {
-            assert!(verdict_jobs(&projects, &ScopePrefs::default(), &cache, later, DAY).is_empty());
+            assert!(verdict_jobs(
+                &projects,
+                &ScopePrefs::default(),
+                &cache,
+                later,
+                |_: &Project| DAY
+            )
+            .is_empty());
         }
 
         // The session did something: the cached verdict no longer applies,
@@ -604,7 +619,14 @@ mod tests {
             None
         );
         assert!(
-            verdict_jobs(&projects, &ScopePrefs::default(), &cache, touched, DAY).is_empty(),
+            verdict_jobs(
+                &projects,
+                &ScopePrefs::default(),
+                &cache,
+                touched,
+                |_: &Project| DAY
+            )
+            .is_empty(),
             "not idle yet"
         );
         let jobs = verdict_jobs(
@@ -612,7 +634,7 @@ mod tests {
             &ScopePrefs::default(),
             &cache,
             touched + 2 * DAY,
-            DAY,
+            |_: &Project| DAY,
         );
         assert_eq!(jobs.len(), 1);
         assert_eq!(jobs[0].last_active, touched);
@@ -635,7 +657,14 @@ mod tests {
             session("in-source", old, Some("/src/p")),
         ])];
         let cache = VerdictCache::default();
-        assert!(verdict_jobs(&projects, &ScopePrefs::default(), &cache, now, DAY).is_empty());
+        assert!(verdict_jobs(
+            &projects,
+            &ScopePrefs::default(),
+            &cache,
+            now,
+            |_: &Project| DAY
+        )
+        .is_empty());
     }
 
     #[test]
@@ -672,14 +701,14 @@ mod tests {
         cache.store("unknown", old, LossVerdict::Unknown);
 
         assert_eq!(
-            rest_candidates(&projects, &cache, now, DAY),
+            rest_candidates(&projects, &cache, now, |_: &Project| DAY),
             vec!["clean-1".to_string(), "clean-2".to_string()]
         );
 
         // A verdict from before the session's latest activity is not trusted.
         projects[0].sessions[0].last_active = now - 2 * DAY;
         assert_eq!(
-            rest_candidates(&projects, &cache, now, DAY),
+            rest_candidates(&projects, &cache, now, |_: &Project| DAY),
             vec!["clean-2".to_string()]
         );
     }
@@ -721,5 +750,52 @@ mod tests {
             assert_eq!(git(canonical, &["rev-parse", "HEAD"]), head);
             git(canonical, &["checkout", "-q", "master"]);
         }
+    }
+}
+
+#[cfg(test)]
+mod per_project_threshold {
+    use super::*;
+    use crate::session::Orchestration;
+
+    /// Each project is judged against its own resolved `rest_after_hours`
+    /// (DEV-1506): a session idle three hours is due in a project that rests
+    /// after two, and not in one that rests after a day.
+    #[test]
+    fn each_project_uses_its_own_threshold() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let idle = now - Duration::from_secs(3 * 60 * 60);
+        let project = |name: &str| {
+            let mut p = Project::new(name.into(), PathBuf::from(format!("/src/{name}")));
+            let mut s = Session::suspended_from_persisted(
+                format!("{name}-s"),
+                "s".into(),
+                idle,
+                idle,
+                Duration::ZERO,
+                Some(PathBuf::from(format!("/clones/{name}"))),
+                Orchestration::Full,
+            );
+            s.last_active = idle;
+            p.sessions.push(s);
+            p
+        };
+        let projects = vec![project("quick"), project("slow")];
+        let hours = |h: u64| Duration::from_secs(h * 60 * 60);
+        let jobs = verdict_jobs(
+            &projects,
+            &ScopePrefs::default(),
+            &VerdictCache::default(),
+            now,
+            |p: &Project| {
+                if p.name == "quick" {
+                    hours(2)
+                } else {
+                    hours(24)
+                }
+            },
+        );
+        let ids: Vec<_> = jobs.iter().map(|j| j.session_id.as_str()).collect();
+        assert_eq!(ids, ["quick-s"]);
     }
 }

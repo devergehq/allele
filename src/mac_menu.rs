@@ -32,6 +32,9 @@ pub(crate) const MENUS: &[(&str, &[Option<&str>])] = &[
             Some("allele.quit"),
         ],
     ),
+    // A menu item, not only a key binding, so ⌘N works while a terminal has
+    // focus (see the note above).
+    ("File", &[Some("allele.new_window")]),
     (
         "View",
         &[

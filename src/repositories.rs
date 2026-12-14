@@ -58,15 +58,34 @@ impl SettingsRepository for JsonFileSettingsRepo {
 }
 
 /// Production persisted-state backend — reads/writes `~/.allele/state.json`.
-pub(crate) struct JsonFileStateRepo;
+#[derive(Default)]
+pub(crate) struct JsonFileStateRepo {
+    /// `None` uses `state.json`; a workspace window passes its own file
+    /// (DEV-1506).
+    path: Option<PathBuf>,
+}
+
+impl JsonFileStateRepo {
+    /// A workspace's state file.
+    pub(crate) fn at(path: PathBuf) -> Self {
+        Self { path: Some(path) }
+    }
+}
 
 impl StateRepository for JsonFileStateRepo {
     fn load(&self) -> PersistedState {
-        PersistedState::load()
+        match &self.path {
+            Some(path) => PersistedState::load_from(path),
+            None => PersistedState::load(),
+        }
     }
 
     fn save(&self, state: &PersistedState) -> Result<()> {
-        state.save().map_err(|e| AlleleError::State(e.to_string()))
+        match &self.path {
+            Some(path) => state.save_to(path),
+            None => state.save(),
+        }
+        .map_err(|e| AlleleError::State(e.to_string()))
     }
 }
 
@@ -281,7 +300,7 @@ impl Repositories {
     pub(crate) fn production() -> Self {
         Self {
             settings: Arc::new(JsonFileSettingsRepo),
-            state: Arc::new(JsonFileStateRepo),
+            state: Arc::new(JsonFileStateRepo::default()),
             decisions: Arc::new(JsonFileDecisionsRepo::production()),
         }
     }

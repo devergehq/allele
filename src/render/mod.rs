@@ -1545,11 +1545,30 @@ impl Render for AppState {
                                     .flex_row()
                                     .items_center()
                                     .gap(px(8.0))
+                                    // A workspace window says which workspace
+                                    // it is, in its colour (DEV-1506).
+                                    .children(
+                                        self.workspace
+                                            .as_ref()
+                                            .and_then(|o| o.workspace.colour_rgb())
+                                            .map(|c| {
+                                                div()
+                                                    .size(px(8.0))
+                                                    .rounded_full()
+                                                    .bg(rgb(c))
+                                            }),
+                                    )
                                     .child(
                                         div()
                                             .text_size(px(13.0))
                                             .font_weight(FontWeight::BOLD)
-                                            .child("Allele"),
+                                            .child(
+                                                self.workspace
+                                                    .as_ref()
+                                                    .map_or("Allele".to_string(), |o| {
+                                                        o.workspace.name.clone()
+                                                    }),
+                                            ),
                                     )
                                     // Two identical windows side by side is its
                                     // own hazard, so a redirected root says so

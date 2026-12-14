@@ -19,15 +19,27 @@
 //! its slot is forgotten on the next look.
 
 use std::collections::HashSet;
+use std::path::PathBuf;
 
 use gpui::{AnyWindowHandle, App, Context, Entity, Global, WeakEntity, WindowHandle};
 
 use crate::app_state::AppState;
 
+/// What a window shows, so the same thing is never open in two.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Shows {
+    /// The workspace whose `workspace.toml` this is.
+    Workspace(PathBuf),
+    /// Every project in `settings.json`, as before workspaces.
+    AllProjects,
+}
+
 /// One open workspace window.
 struct Slot {
     handle: WindowHandle<AppState>,
     state: WeakEntity<AppState>,
+    /// `None` for a test fixture.
+    shows: Option<Shows>,
     /// Activation order: larger is more recent.
     activated: u64,
 }
@@ -58,7 +70,12 @@ impl OpenWindows {
 
 /// Record a newly opened workspace window. It counts as the most recently
 /// active one, since a window opens in front.
-pub(crate) fn register(cx: &mut App, handle: WindowHandle<AppState>, state: &Entity<AppState>) {
+pub(crate) fn register(
+    cx: &mut App,
+    handle: WindowHandle<AppState>,
+    state: &Entity<AppState>,
+    shows: Option<Shows>,
+) {
     let reg = OpenWindows::get(cx);
     reg.clock += 1;
     let activated = reg.clock;
@@ -66,8 +83,43 @@ pub(crate) fn register(cx: &mut App, handle: WindowHandle<AppState>, state: &Ent
     reg.slots.push(Slot {
         handle,
         state: state.downgrade(),
+        shows,
         activated,
     });
+}
+
+/// Forget a window that is closing. Its `AppState` may outlive the window by
+/// a moment; it must not be counted or routed to in that moment.
+pub(crate) fn unregister(cx: &mut App, handle: AnyWindowHandle) {
+    OpenWindows::get(cx)
+        .slots
+        .retain(|s| AnyWindowHandle::from(s.handle) != handle);
+}
+
+/// How many workspace windows are open.
+pub(crate) fn count(cx: &mut App) -> usize {
+    OpenWindows::get(cx).by_recency().len()
+}
+
+/// The open window showing `shows`, if any.
+pub(crate) fn showing(cx: &mut App, shows: &Shows) -> Option<WindowHandle<AppState>> {
+    OpenWindows::get(cx)
+        .by_recency()
+        .into_iter()
+        .find(|s| s.shows.as_ref() == Some(shows))
+        .map(|s| s.handle)
+}
+
+/// The `workspace.toml` of every open workspace window.
+pub(crate) fn open_workspaces(cx: &mut App) -> Vec<PathBuf> {
+    OpenWindows::get(cx)
+        .by_recency()
+        .into_iter()
+        .filter_map(|s| match &s.shows {
+            Some(Shows::Workspace(file)) => Some(file.clone()),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Note that `handle` came to the front.
@@ -285,5 +337,27 @@ mod tests {
             !seen,
             "the other window's copy was updated before either saved again"
         );
+    }
+
+    /// ISC-18: a workspace already open is found, so it is focused rather
+    /// than opened twice; once its window closes it is not.
+    #[gpui::test]
+    fn an_open_workspace_is_found_by_its_file(cx: &mut TestAppContext) {
+        let a = Fixture::new(cx);
+        let file = PathBuf::from("/w/pn/workspace.toml");
+        let shows = super::Shows::Workspace(file.clone());
+        let state = a.update(cx, |_, _, cx| cx.entity());
+        cx.update(|cx| super::register(cx, a.window, &state, Some(shows.clone())));
+        cx.update(|cx| {
+            assert_eq!(super::showing(cx, &shows), Some(a.window));
+            assert_eq!(super::open_workspaces(cx), vec![file.clone()]);
+            assert!(super::showing(cx, &super::Shows::AllProjects).is_none());
+            assert_eq!(super::count(cx), 1);
+        });
+        cx.update(|cx| super::unregister(cx, a.window.into()));
+        cx.update(|cx| {
+            assert!(super::showing(cx, &shows).is_none());
+            assert_eq!(super::count(cx), 0);
+        });
     }
 }

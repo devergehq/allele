@@ -1,10 +1,14 @@
 //! Opening a window and building its `AppState` (DEV-1506).
 //!
-//! Moved out of `fn main()` so a window can be opened more than once per run:
-//! each workspace window is its own `AppState`. What there must be one of per
-//! process is started once by `main` (see `crate::open_windows`).
+//! Each workspace window is its own `AppState`, built here from the
+//! workspace's file and its state file ([`open_workspace`]). The all-projects
+//! window ([`open_legacy`]) is built the same way from `settings.json` and
+//! `state.json`. What there must be one of per process is started once by
+//! `crate::app_services::start`.
 
 use std::collections::HashSet;
+use std::path::Path;
+use std::sync::Arc;
 
 use gpui::*;
 use tracing::warn;
@@ -14,10 +18,15 @@ use crate::app_state::{
     AppState, ChangesPanelState, ConfirmationState, DrawerState, MainTab, ReaderState, RichState,
     RightPanelState, SidebarState, DRAWER_MIN_HEIGHT, RIGHT_SIDEBAR_MIN_WIDTH, SIDEBAR_MIN_WIDTH,
 };
+use crate::open_windows::Shows;
+use crate::open_workspace::OpenWorkspace;
 use crate::project::Project;
+use crate::repositories::{JsonFileStateRepo, StateRepository};
 use crate::session::Session;
 use crate::settings::{ProjectSave, Settings};
 use crate::state::{ArchivedSession, PersistedState};
+use crate::workspace::recent::Recent;
+use crate::workspace::Workspace;
 use crate::{
     archive_retention, catch_up, conversations, git, keymap, paths, reopen, repositories, settings,
     startup, status_feed, text_input,
@@ -27,27 +36,168 @@ use crate::{
 pub(crate) struct Seed {
     pub(crate) settings: Settings,
     pub(crate) state: PersistedState,
+    /// The workspace it shows, or `None` for the all-projects window.
+    pub(crate) workspace: Option<OpenWorkspace>,
+    /// Where its sessions are kept: the workspace's state file, or
+    /// `state.json`.
+    pub(crate) state_repo: Arc<dyn StateRepository>,
 }
 
-/// Open the window that shows every registered project, as Allele did before
-/// workspaces.
-pub(crate) fn open_legacy(cx: &mut App, seed: Seed) {
+/// Bring a window to the front.
+fn focus(cx: &mut App, handle: WindowHandle<AppState>) {
+    let _ = handle.update(cx, |_, window, _| window.activate_window());
+}
+
+/// Allele's settings as they stand: an open window's copy, which may hold a
+/// change not yet written, else `settings.json`.
+fn current_settings(cx: &mut App) -> Settings {
+    match crate::open_windows::lead(cx).and_then(|w| w.upgrade()) {
+        Some(state) => state.read(cx).settings_snapshot(),
+        None => Settings::load(),
+    }
+}
+
+/// Open the window that shows every project in `settings.json`, as Allele
+/// did before workspaces, or bring it forward if it is open. Kept until
+/// DEV-1508 brings those projects into workspaces, so they stay reachable.
+pub(crate) fn open_legacy(cx: &mut App) -> AnyWindowHandle {
+    if let Some(handle) = crate::open_windows::showing(cx, &Shows::AllProjects) {
+        focus(cx, handle);
+        return handle.into();
+    }
+    let seed = Seed {
+        settings: current_settings(cx),
+        state: PersistedState::load(),
+        workspace: None,
+        state_repo: Arc::new(JsonFileStateRepo::default()),
+    };
+    open(cx, seed).into()
+}
+
+/// Open the workspace whose file is `file` in a window of its own, or bring
+/// its window forward if it is open: a workspace is never open twice. Every
+/// open goes to the top of Recent.
+///
+/// The entry point for everything that opens a workspace: the welcome
+/// window, and DEV-1507's header menu and Open workspace picker.
+pub(crate) fn open_workspace(cx: &mut App, file: &Path) -> Result<AnyWindowHandle, String> {
+    let shows = Shows::Workspace(file.to_path_buf());
+    if let Some(handle) = crate::open_windows::showing(cx, &shows) {
+        focus(cx, handle);
+        Recent::record_opened(file);
+        return Ok(handle.into());
+    }
+    let mut workspace = Workspace::load(file).map_err(|e| e.to_string())?;
+    // Sessions point at a project by id, so every entry needs one before
+    // the first session is made.
+    if workspace.assign_ids() {
+        workspace.save_to(file).map_err(|e| e.to_string())?;
+    }
+    let folder = crate::open_workspace::folder_of(file)
+        .ok_or_else(|| format!("{} is not in a workspace folder", file.display()))?;
+    let state_file = paths::workspace_state_file(&folder)
+        .ok_or_else(|| "no home directory for the workspace's state".to_string())?;
+    let seed = Seed {
+        settings: current_settings(cx),
+        state: PersistedState::load_from(&state_file),
+        workspace: Some(OpenWorkspace {
+            file: file.to_path_buf(),
+            workspace,
+        }),
+        state_repo: Arc::new(JsonFileStateRepo::at(state_file)),
+    };
+    let handle = open(cx, seed);
+    Recent::record_opened(file);
+    Ok(handle.into())
+}
+
+/// Debug builds only: open each `workspace.toml` named in this variable
+/// (separated by `:`) at launch, as if picked from the welcome window. How
+/// workspace windows are tested in a sandbox without driving the UI; a path
+/// named twice tests that the second open focuses the first window.
+pub(crate) const TEST_OPEN_ENV: &str = "ALLELE_TEST_OPEN_WORKSPACES";
+
+/// See [`TEST_OPEN_ENV`]. Does nothing in a release build.
+pub(crate) fn test_open_from_env(cx: &mut App) {
+    if !cfg!(debug_assertions) {
+        return;
+    }
+    let Ok(list) = std::env::var(TEST_OPEN_ENV) else {
+        return;
+    };
+    // After the welcome window has been on screen a moment, as when a person
+    // picks from it.
+    cx.spawn(async move |cx| {
+        cx.background_executor()
+            .timer(std::time::Duration::from_millis(1500))
+            .await;
+        cx.update(|cx| {
+            for file in list.split(':').filter(|f| !f.is_empty()) {
+                match open_workspace(cx, Path::new(file)) {
+                    Ok(_) => tracing::info!("{TEST_OPEN_ENV}: opened {file}"),
+                    Err(e) => warn!("{TEST_OPEN_ENV}: {file}: {e}"),
+                }
+            }
+            if crate::open_windows::count(cx) > 0 {
+                crate::welcome::give_way(cx);
+            }
+        });
+    })
+    .detach();
+}
+
+/// Close a workspace window: what was running reopens when it next opens
+/// (the same record a quit writes), its state is written, and when it was
+/// the last workspace window the welcome window comes back (W8).
+///
+/// DEV-1507 puts its confirmation in front of this.
+fn close_window(state: &mut AppState, window: &mut Window, cx: &mut Context<AppState>) {
+    state.record_orderly_quit();
+    state.flush_persistence_blocking();
+    crate::open_windows::unregister(cx, window.window_handle());
+    cx.defer(|cx| {
+        if crate::open_windows::count(cx) == 0 {
+            crate::welcome::show(cx);
+        }
+    });
+}
+
+/// Open a window from `seed` and register it.
+fn open(cx: &mut App, seed: Seed) -> WindowHandle<AppState> {
     let Seed {
         settings: loaded_settings,
         state: loaded_state,
+        workspace,
+        state_repo,
     } = seed;
-    let window_bounds = match (
-        loaded_settings.window_x,
-        loaded_settings.window_y,
-        loaded_settings.window_width,
-        loaded_settings.window_height,
-    ) {
-        (Some(x), Some(y), Some(w), Some(h)) => Some(WindowBounds::Windowed(Bounds::new(
-            point(px(x), px(y)),
-            size(px(w), px(h)),
-        ))),
-        _ => None,
+    let shows = match &workspace {
+        Some(open) => Shows::Workspace(open.file.clone()),
+        None => Shows::AllProjects,
     };
+    let saved = |x: f32, y: f32, w: f32, h: f32| {
+        WindowBounds::Windowed(Bounds::new(point(px(x), px(y)), size(px(w), px(h))))
+    };
+    let window_bounds = if workspace.is_some() {
+        // Each workspace keeps its own frame (DEV-1506).
+        loaded_state
+            .window
+            .map(|b| saved(b.x, b.y, b.width, b.height))
+    } else {
+        match (
+            loaded_settings.window_x,
+            loaded_settings.window_y,
+            loaded_settings.window_width,
+            loaded_settings.window_height,
+        ) {
+            (Some(x), Some(y), Some(w), Some(h)) => Some(saved(x, y, w, h)),
+            _ => None,
+        }
+    };
+    let title = crate::open_workspace::window_title(workspace.as_ref());
+    let projects_from_workspace = workspace
+        .as_ref()
+        .map(|o| crate::open_workspace::projects_of(&o.workspace));
+    let saved_bounds = loaded_state.window.filter(|_| workspace.is_some());
 
     let settings_for_window = loaded_settings.clone();
     let loaded_state_for_window = loaded_state.clone();
@@ -57,13 +207,7 @@ pub(crate) fn open_legacy(cx: &mut App, seed: Seed) {
         .open_window(
             WindowOptions {
                 titlebar: Some(TitlebarOptions {
-                    // The window title is the only marker visible when the
-                    // app is not focused, so it carries the sandbox flag too.
-                    title: Some(if paths::is_redirected() {
-                        "Allele — SANDBOX".into()
-                    } else {
-                        "Allele".into()
-                    }),
+                    title: Some(title.into()),
                     // Content extends under the titlebar; the 38px header/tab
                     // rows below center against the traffic lights.
                     appears_transparent: true,
@@ -79,6 +223,19 @@ pub(crate) fn open_legacy(cx: &mut App, seed: Seed) {
                 cx.new(|cx: &mut Context<AppState>| {
                     // Observe window bounds changes and persist them.
                     cx.observe_window_bounds(window, |this: &mut AppState, window, _cx| {
+                        if this.workspace.is_some() {
+                            // A workspace keeps its frame in its own state
+                            // file, origin included (DEV-1506).
+                            let b = window.bounds();
+                            this.saved_bounds = Some(crate::state::SavedBounds {
+                                x: f32::from(b.origin.x),
+                                y: f32::from(b.origin.y),
+                                width: f32::from(b.size.width),
+                                height: f32::from(b.size.height),
+                            });
+                            this.mark_state_dirty();
+                            return;
+                        }
                         let viewport = window.viewport_size();
                         let settings = Settings {
                             sidebar_width: this.sidebar.width,
@@ -116,17 +273,21 @@ pub(crate) fn open_legacy(cx: &mut App, seed: Seed) {
                     })
                     .detach();
 
-                    // Rehydrate projects from settings.
-                    let mut projects: Vec<Project> = settings_for_window
-                        .projects
-                        .iter()
-                        .map(|p| {
-                            let mut proj = Project::new(p.name.clone(), p.source_path.clone());
-                            proj.id = p.id.clone();
-                            proj.settings = p.settings.clone();
-                            proj
-                        })
-                        .collect();
+                    // A workspace's projects are its entries; the all-projects
+                    // window's are settings.json's.
+                    let mut projects: Vec<Project> = match projects_from_workspace {
+                        Some(projects) => projects,
+                        None => settings_for_window
+                            .projects
+                            .iter()
+                            .map(|p| {
+                                let mut proj = Project::new(p.name.clone(), p.source_path.clone());
+                                proj.id = p.id.clone();
+                                proj.settings = p.settings.clone();
+                                proj
+                            })
+                            .collect(),
+                    };
 
                     // Rehydrate each project's sidebar group order (DEV-853).
                     // Before the sessions below, so a restored session's group
@@ -253,12 +414,12 @@ pub(crate) fn open_legacy(cx: &mut App, seed: Seed) {
                     })
                     .detach();
 
-                    // macOS convention: the red ✕ hides the window rather
-                    // than quitting the app. Clicking the dock icon will
-                    // reactivate it (see on_reopen below).
-                    window.on_window_should_close(cx, move |_window, cx| {
-                        cx.hide();
-                        false // never actually close the window
+                    // The red ✕ closes the window and the workspace in it; the
+                    // last one to close brings the welcome window back.
+                    let this = cx.weak_entity();
+                    window.on_window_should_close(cx, move |window, cx| {
+                        this.update(cx, |state, cx| close_window(state, window, cx))
+                            .is_ok()
                     });
 
                     // Locate the session to auto-resume on launch. We look up
@@ -578,7 +739,10 @@ pub(crate) fn open_legacy(cx: &mut App, seed: Seed) {
                         state_gate: Default::default(),
                         settings_gate: Default::default(),
                         persist_flush_scheduled: false,
-                        repos: repositories::Repositories::production(),
+                        repos: repositories::Repositories {
+                            state: state_repo,
+                            ..repositories::Repositories::production()
+                        },
                         platform: crate::platform::global().clone_arcs(),
                         remote,
                         remote_tabs: Default::default(),
@@ -590,12 +754,15 @@ pub(crate) fn open_legacy(cx: &mut App, seed: Seed) {
                         main_window: None,
                         pending_dispatch_origins: Default::default(), // DEV-415
                         pending_session_groups: Default::default(),   // DEV-853
+                        workspace,
+                        saved_bounds,
                     }
                 })
             },
         )
         .expect("open main window");
     if let Ok(state) = handle.update(cx, |_, _, cx| cx.entity()) {
-        crate::open_windows::register(cx, handle, &state);
+        crate::open_windows::register(cx, handle, &state, Some(shows));
     }
+    handle
 }
