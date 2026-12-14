@@ -76,6 +76,11 @@ const CHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 /// How often the updater looks at session state and whether a check is due.
 const TICK: Duration = Duration::from_secs(1);
 
+/// Shown when the staged update has gone or failed its check just before
+/// quitting to install it (DEV-1498).
+pub(crate) const REDOWNLOADING: &str =
+    "The downloaded update is no longer available. Downloading it again\u{2026}";
+
 /// Why the updater is off.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Off {
@@ -129,6 +134,21 @@ pub(crate) struct Updater {
     /// Relaunch after the swap: set by "Update now" and "Quit and update",
     /// not by a plain ⌘Q.
     relaunch: bool,
+    /// The staged app is being checked before quitting to install it.
+    preparing: bool,
+    /// Why the last install failed, recorded by the previous run.
+    last_failure: Option<String>,
+    /// A note for the user while the update is downloaded again.
+    notice: Option<String>,
+}
+
+/// What to start as Allele quits.
+#[derive(Debug)]
+enum QuitPlan {
+    Nothing,
+    Swap(install::SwapRequest),
+    /// An update quit with nothing to install: reopen the installed app.
+    RelaunchOnly(PathBuf),
 }
 
 impl Updater {
@@ -152,6 +172,35 @@ impl Updater {
 
     pub(crate) fn busy(&self) -> usize {
         self.busy
+    }
+
+    /// Why the last install failed, if the previous run recorded it.
+    pub(crate) fn last_failure(&self) -> Option<&str> {
+        self.last_failure.as_deref()
+    }
+
+    /// A note to show while nothing is staged, e.g. [`REDOWNLOADING`].
+    pub(crate) fn notice(&self) -> Option<&str> {
+        self.notice.as_deref()
+    }
+
+    /// This build's update cache: a release build's own, never a test one.
+    fn cache_root(&self) -> Option<PathBuf> {
+        match &self.gate {
+            Gate::On { source, .. } => check::cache_root(source),
+            _ => None,
+        }
+    }
+
+    /// The staged app failed its check before quitting: forget it, say so,
+    /// and check again straight away. Allele stays open.
+    fn redownload(&mut self, why: &str) {
+        warn!("update: not installing, {why}; downloading it again");
+        self.staged = None;
+        self.confirming = false;
+        self.relaunch = false;
+        self.notice = Some(REDOWNLOADING.to_string());
+        self.request_check();
     }
 
     /// Where the "Release notes" link goes.
@@ -210,6 +259,9 @@ impl Updater {
             Gate::Off(Off::Location(_)) => return ui::MOVE_TO_APPLICATIONS.into(),
             Gate::On { .. } => {}
         }
+        if let Some(notice) = &self.notice {
+            return notice.clone();
+        }
         if self.checking {
             return "Checking for updates\u{2026}".into();
         }
@@ -229,6 +281,7 @@ impl Updater {
     /// Fold in a check's result. Returns whether the staged update changed.
     fn apply(&mut self, outcome: Outcome) -> bool {
         self.checking = false;
+        self.notice = None;
         self.last_check = Some(SystemTime::now());
         self.last_check_at = Some(Instant::now());
         match outcome {
@@ -246,23 +299,33 @@ impl Updater {
         false
     }
 
-    /// The helper to start at quit, if an update is staged.
-    fn swap_request(&self) -> Option<install::SwapRequest> {
+    /// What to start as Allele quits: the helper when an update is staged,
+    /// or, for an update quit that has nothing to install, a plain relaunch.
+    fn quit_plan(&self) -> QuitPlan {
         let Gate::On { bundle, .. } = &self.gate else {
-            return None;
+            return QuitPlan::Nothing;
         };
-        let staged = self.staged.as_ref()?;
-        let root = check::cache_root()?;
+        let relaunch_only = || {
+            if self.relaunch {
+                QuitPlan::RelaunchOnly(bundle.clone())
+            } else {
+                QuitPlan::Nothing
+            }
+        };
+        let (Some(staged), Some(root)) = (self.staged.as_ref(), self.cache_root()) else {
+            return relaunch_only();
+        };
         let log = crate::paths::logs_dir()
             .filter(|d| d.is_dir())
             .unwrap_or_else(|| root.clone())
             .join("update.log");
-        Some(install::SwapRequest {
+        QuitPlan::Swap(install::SwapRequest {
             pid: std::process::id(),
             target: bundle.clone(),
             staged: staged.app.clone(),
             relaunch: self.relaunch,
             script: root.join("apply-update.sh"),
+            failure: root.join(check::FAILURE_FILE),
             log,
         })
     }
@@ -308,29 +371,53 @@ pub(crate) fn spawn(cx: &mut Context<AppState>) {
     // these observers. The helper is started synchronously; the observer's
     // future has nothing left to do.
     cx.on_app_quit(|state: &mut AppState, _cx| {
-        if let Some(req) = state.update.swap_request() {
-            match install::spawn_helper(&req) {
+        match state.update.quit_plan() {
+            QuitPlan::Nothing => {}
+            QuitPlan::Swap(req) => match install::spawn_helper(&req) {
                 Ok(()) => info!(
                     "update: helper started to install {} over {} (relaunch: {})",
                     req.staged.display(),
                     req.target.display(),
                     req.relaunch
                 ),
-                Err(e) => warn!("update: could not start the helper: {e}"),
-            }
+                Err(e) => {
+                    warn!("update: could not start the helper: {e}");
+                    if let Some(dir) = req.failure.parent() {
+                        check::record_failure(dir, &format!("the installer did not start: {e}"));
+                    }
+                    // An update attempt never leaves Allele closed.
+                    if req.relaunch {
+                        relaunch(&req.target);
+                    }
+                }
+            },
+            QuitPlan::RelaunchOnly(bundle) => relaunch(&bundle),
         }
         async {}
     })
     .detach();
 
     cx.spawn(async move |this, cx| {
-        let gate = cx
+        let (gate, failure) = cx
             .background_executor()
-            .spawn(async move { decide_gate() })
+            .spawn(async move {
+                let gate = decide_gate();
+                let failure = match &gate {
+                    Gate::On { source, .. } => {
+                        check::cache_root(source).and_then(|root| check::take_failure(&root))
+                    }
+                    _ => None,
+                };
+                (gate, failure)
+            })
             .await;
         info!("update: {gate:?} (channel {CHANNEL:?})");
+        if let Some(why) = &failure {
+            warn!("update: the last install failed: {why}");
+        }
         let alive = this.update(cx, |state: &mut AppState, cx| {
             state.update.gate = gate;
+            state.update.last_failure = failure;
             refresh_settings_window(state, cx);
             cx.notify();
         });
@@ -434,6 +521,58 @@ fn test_auto(state: &mut AppState, cx: &mut Context<AppState>) {
     }
 }
 
+/// Reopen `bundle` once this process exits.
+fn relaunch(bundle: &std::path::Path) {
+    match install::spawn_relaunch(std::process::id(), bundle) {
+        Ok(()) => info!("update: will reopen {} after quitting", bundle.display()),
+        Err(e) => warn!("update: could not arrange the relaunch: {e}"),
+    }
+}
+
+/// "Update now", "Quit and update" and the confirmation's button: check the
+/// staged app is still there and still signed, then quit to install it. If it
+/// is not, stay open and download it again (DEV-1498).
+fn begin_update_quit(state: &mut AppState, cx: &mut Context<AppState>) {
+    if state.update.preparing {
+        return;
+    }
+    let Some(app) = state.update.staged.as_ref().map(|s| s.app.clone()) else {
+        return;
+    };
+    let requirement = match &state.update.gate {
+        Gate::On {
+            source: Source::GitHub,
+            ..
+        } => Some(verify::requirement()),
+        _ => None,
+    };
+    state.update.preparing = true;
+    cx.spawn(async move |this, cx| {
+        let result = cx
+            .background_executor()
+            .spawn(async move {
+                check::check_staged(&app, |app| {
+                    verify::codesign_verify(app, requirement.as_deref())
+                })
+            })
+            .await;
+        this.update(cx, |state: &mut AppState, cx| {
+            state.update.preparing = false;
+            match result {
+                Ok(()) => quit_for_update(state, cx),
+                Err(why) => {
+                    state.update.redownload(&why);
+                    crate::mac_menu::set_menus(cx, false);
+                    refresh_settings_window(state, cx);
+                    cx.notify();
+                }
+            }
+        })
+        .ok();
+    })
+    .detach();
+}
+
 /// Quit so the helper swaps the update in and relaunches. Everything that was
 /// open reopens, and a session cut off mid-task is marked interrupted by quit,
 /// as after any quit.
@@ -456,7 +595,7 @@ fn quit_and_update(state: &mut AppState, cx: &mut Context<AppState>) {
     }
     let busy = state.update.busy;
     match policy::force_step(busy) {
-        ForceStep::QuitNow => quit_for_update(state, cx),
+        ForceStep::QuitNow => begin_update_quit(state, cx),
         ForceStep::Confirm(_) => {
             state.update.confirming = true;
             cx.notify();
@@ -478,7 +617,7 @@ pub(crate) fn register_actions(cx: &mut Context<AppState>) {
     App::on_action::<QuitAndUpdate>(cx, move |_, cx| quit(cx));
     let now = run(quit_and_update);
     App::on_action::<UpdateNow>(cx, move |_, cx| now(cx));
-    let confirm = run(quit_for_update);
+    let confirm = run(begin_update_quit);
     App::on_action::<ConfirmQuitAndUpdate>(cx, move |_, cx| confirm(cx));
     let cancel = run(|state, cx| {
         state.update.confirming = false;
@@ -586,27 +725,77 @@ mod tests {
 
     #[test]
     fn nothing_is_installed_at_quit_without_a_staged_update() {
-        assert!(on().swap_request().is_none());
+        assert!(matches!(on().quit_plan(), QuitPlan::Nothing));
         let off = Updater {
             gate: Gate::Off(Off::Development),
             staged: Some(staged("0.12.0")),
             ..Default::default()
         };
-        assert!(off.swap_request().is_none());
+        assert!(matches!(off.quit_plan(), QuitPlan::Nothing));
+    }
+
+    fn swap(plan: QuitPlan) -> Option<install::SwapRequest> {
+        match plan {
+            QuitPlan::Swap(req) => Some(req),
+            _ => None,
+        }
     }
 
     #[test]
     fn a_plain_quit_installs_without_relaunching() {
         let mut u = on();
         u.apply(Outcome::Staged(staged("0.12.0")));
-        let req = u.swap_request();
+        let req = swap(u.quit_plan());
         assert_eq!(req.as_ref().map(|r| r.relaunch), Some(false));
         assert_eq!(
-            req.map(|r| r.target),
+            req.as_ref().map(|r| r.target.clone()),
             Some(PathBuf::from("/Applications/Allele.app"))
         );
+        // The helper records failures beside the script, in this build's cache.
+        let req = req.unwrap_or_else(|| panic!("a swap"));
+        assert_eq!(req.failure.parent(), req.script.parent());
         u.relaunch = true;
-        assert_eq!(u.swap_request().map(|r| r.relaunch), Some(true));
+        assert_eq!(swap(u.quit_plan()).map(|r| r.relaunch), Some(true));
+    }
+
+    #[test]
+    fn an_update_quit_with_nothing_to_install_still_relaunches() {
+        let mut u = on();
+        assert!(matches!(u.quit_plan(), QuitPlan::Nothing), "plain quit");
+        u.relaunch = true;
+        assert!(
+            matches!(u.quit_plan(), QuitPlan::RelaunchOnly(ref b) if b == std::path::Path::new("/Applications/Allele.app")),
+            "an update quit never leaves Allele closed"
+        );
+    }
+
+    #[test]
+    fn a_vanished_staged_app_keeps_allele_open_and_checks_again() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let mut u = on();
+        u.apply(Outcome::Staged(Staged {
+            app: dir.path().join("0.12.1/extract/Allele.app"),
+            ..staged("0.12.1")
+        }));
+        u.confirming = true;
+        assert!(!u.check_is_due(Instant::now()), "just checked");
+
+        // What `begin_update_quit` does with the pre-quit check's answer.
+        let staged_app = u.staged.as_ref().map(|s| s.app.clone()).unwrap_or_default();
+        let why = check::check_staged(&staged_app, |_| Ok(()))
+            .err()
+            .unwrap_or_else(|| panic!("the staged app is gone"));
+        u.redownload(&why);
+
+        assert!(!u.relaunch, "did not quit");
+        assert!(!u.is_staged());
+        assert!(!u.confirming());
+        assert!(u.check_is_due(Instant::now()), "checks again now");
+        assert_eq!(u.status_line(), REDOWNLOADING);
+        assert!(matches!(u.quit_plan(), QuitPlan::Nothing));
+        // The next check's result replaces the notice.
+        u.apply(Outcome::Staged(staged("0.12.1")));
+        assert_eq!(u.notice(), None);
     }
 
     #[test]

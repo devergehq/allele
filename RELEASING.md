@@ -204,7 +204,11 @@ To try the swap without publishing anything, use a debug build:
 `ALLELE_UPDATE_TEST_ZIP=/path/Allele-vX.Y.Z-macos.zip` (with the `.sha256`
 beside it) makes that zip the only source and skips the team check, and
 `ALLELE_UPDATE_TEST_AUTO=update-now` (or `quit`) acts on it once staged, without
-a click. Release builds ignore both variables.
+a click. Release builds ignore both variables. Debug builds, and any build
+using a test zip, stage into their own cache (`updates-test`, or
+`$ALLELE_HOME/.cache/allele-updates-test` in a sandbox), never the release
+cache at `~/Library/Caches/au.com.deverge.allele/updates`. A test run can then
+never delete a real staged update (DEV-1498).
 
 ## Windows / Linux
 

@@ -96,9 +96,22 @@ fn row() -> Div {
 
 /// The main-window banner: the confirmation before interrupting sessions, or
 /// the "Update now?" prompt.
+/// The line naming a failed install, for the prompt and Settings (DEV-1498).
+pub(crate) fn failure_text(why: &str) -> String {
+    format!("Last update failed: {why}")
+}
+
 pub(crate) fn render_banner(state: &AppState, cx: &mut Context<AppState>) -> Option<Div> {
     let u = &state.update;
-    let version = u.staged_version()?.to_string();
+    let Some(version) = u.staged_version().map(|v| v.to_string()) else {
+        // The staged update vanished before it could install: say it is
+        // being downloaded again (DEV-1498).
+        let notice = u.notice()?.to_string();
+        return Some(
+            banner(theme().bg_raised, theme().accent)
+                .child(banner_text(notice, theme().text_primary)),
+        );
+    };
     if u.confirming() {
         // Nothing busy any more: the confirmation is moot, but "Quit and
         // update" still quits straight away from it.
@@ -148,7 +161,21 @@ pub(crate) fn render_banner(state: &AppState, cx: &mut Context<AppState>) -> Opt
             crate::theme::with_alpha(theme().accent, 0.12),
             theme().accent,
         )
-        .child(banner_text(prompt_text(&version), theme().text_primary))
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.0))
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .child(banner_text(prompt_text(&version), theme().text_primary))
+                .children(u.last_failure().map(|why| {
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(theme().danger)
+                        .child(failure_text(why))
+                })),
+        )
         .child(
             row()
                 .child(button(
@@ -230,11 +257,16 @@ pub(crate) fn render_settings(
 ) -> Div {
     use crate::settings_window::widgets::{card, section_header};
 
-    let (status, last, can_check) = app
+    let (status, last, can_check, failure) = app
         .upgrade()
         .map(|app| {
             let u = &app.read(cx).update;
-            (u.status_line(), u.last_check(), u.can_check())
+            (
+                u.status_line(),
+                u.last_check(),
+                u.can_check(),
+                u.last_failure().map(failure_text),
+            )
         })
         .unwrap_or_default();
     let last = last
@@ -299,6 +331,12 @@ pub(crate) fn render_settings(
                 .text_color(theme().text_secondary)
                 .child(status),
         )
+        .children(failure.map(|text| {
+            div()
+                .text_size(px(12.0))
+                .text_color(theme().danger)
+                .child(text)
+        }))
         .child(
             row()
                 .justify_between()
@@ -315,7 +353,15 @@ pub(crate) fn render_settings(
 
 #[cfg(test)]
 mod tests {
-    use super::{pill_text, prompt_text};
+    use super::{failure_text, pill_text, prompt_text};
+
+    #[test]
+    fn a_failed_install_is_named() {
+        assert_eq!(
+            failure_text("the installer did not start"),
+            "Last update failed: the installer did not start"
+        );
+    }
 
     #[test]
     fn the_prompt_asks_with_the_version() {
