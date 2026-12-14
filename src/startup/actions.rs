@@ -232,7 +232,7 @@ pub(crate) fn register_all(cx: &mut App) {
             let Some(handle) = crate::open_windows::active(cx) else {
                 return;
             };
-            open_or_focus_settings(&handle, cx);
+            open_settings_at_workspace(&handle, cx);
         }
     });
     // The pairing banner's *Review* button (DEV-1188): Settings, at the
@@ -291,6 +291,15 @@ fn on_state<A: gpui::Action>(cx: &mut App, apply: fn(&mut AppState, &mut Context
             })
             .ok();
     });
+}
+
+/// Workspace settings (⌘,): Settings, focused or opened, at this window's
+/// workspace scope (DEV-1512). A window with no workspace shows Allele's.
+pub(crate) fn open_settings_at_workspace(handle: &WeakEntity<AppState>, cx: &mut App) {
+    if let Some(win) = open_or_focus_settings(handle, cx) {
+        win.update(cx, |state, _window, cx| state.show_own_workspace(cx))
+            .ok();
+    }
 }
 
 /// Focus the Settings window, opening it if needed, and return its handle.
@@ -377,15 +386,12 @@ pub(crate) fn quit(cx: &mut App) {
 /// Workspace settings… (⌘, in the header menu, W4): Settings, for the
 /// workspace window in front.
 ///
-/// DEV-1512 adds the scope switch to the Settings window. When it lands,
-/// this is where the window is turned to the workspace's scope (the
-/// workspace in front is `open_windows::active`'s `AppState.workspace`).
-/// Until then it opens Settings as ⌘, does.
+/// Settings opens, or comes forward, at that workspace's scope (DEV-1512).
 pub(crate) fn open_workspace_settings(cx: &mut App) {
     let Some(handle) = crate::open_windows::active(cx) else {
         return;
     };
-    open_or_focus_settings(&handle, cx);
+    open_settings_at_workspace(&handle, cx);
 }
 
 /// Exit the process once every window has written what it has.

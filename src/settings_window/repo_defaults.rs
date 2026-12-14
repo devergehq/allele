@@ -1,9 +1,6 @@
-//! Remote and base branch, the Allele-wide defaults every project inherits
-//! (DEV-1510, frame S2's "Defaults for every project" card), plus the
-//! resolved value for the project picked in the Projects pane.
-//!
-//! Kept in its own module so the Projects pane only places its rows; scopes
-//! (DEV-1512) will move them without untangling them from the project list.
+//! Remote and base branch (DEV-1510): Allele's defaults in the Projects pane,
+//! a workspace's in the same rows at workspace scope, and a project's own on
+//! its page at project scope (DEV-1512), with what its repo resolves them to.
 
 use gpui::*;
 
@@ -11,6 +8,8 @@ use super::row::{SettingRow, Source};
 use super::search::SettingSpec;
 use super::widgets::input_frame;
 use super::SettingsWindowState;
+use std::path::{Path, PathBuf};
+
 use crate::repo_prefs::{RepoPrefs, Resolved};
 use crate::text_input::{TextInput, TextInputEvent};
 use crate::AppState;
@@ -44,12 +43,12 @@ pub(super) const DEFAULT_BASE_BRANCH: SettingSpec = SettingSpec {
 /// Placeholder for an empty field: empty means "detect", never `origin`.
 const DETECT: &str = "Detect";
 
-/// What the selected project's remote and base branch resolve to. Detection
+/// What the shown project's remote and base branch resolve to. Detection
 /// runs git, so it is computed off the foreground and cached here.
 enum ResolvedState {
     Idle,
-    Loading(usize),
-    Ready(usize, Resolved),
+    Loading(PathBuf),
+    Ready(PathBuf, Resolved),
 }
 
 pub(super) struct RepoDefaultsSection {
@@ -78,8 +77,6 @@ impl RepoDefaultsSection {
             cx.subscribe(input, |this, _, event: &TextInputEvent, cx| {
                 if matches!(event, TextInputEvent::Changed | TextInputEvent::Submitted) {
                     this.repo_defaults.push(&this.app, cx);
-                    let selected = this.projects.selected_project();
-                    this.repo_defaults.refresh(selected, &this.app, cx);
                 }
             })
             .detach();
@@ -91,59 +88,40 @@ impl RepoDefaultsSection {
         }
     }
 
+    /// Save both fields at the scope being shown.
     fn push(&self, app: &WeakEntity<AppState>, cx: &mut Context<SettingsWindowState>) {
         let remote = non_blank(self.remote_input.read(cx).text());
         let base_branch = non_blank(self.base_input.read(cx).text());
-        app.update(cx, |state: &mut AppState, cx| {
-            // Applied now, not on the next action tick, so the refresh that
-            // follows resolves against the value just typed.
-            state.user_settings.git_remote = remote.clone();
-            state.user_settings.git_base_branch = base_branch.clone();
-            state.pending_action = Some(
-                crate::SettingsAction::UpdateRepoDefaults {
-                    remote,
-                    base_branch,
-                }
-                .into(),
-            );
-            cx.notify();
-        })
-        .ok();
+        super::push(
+            crate::SettingsAction::UpdateRepoDefaults {
+                remote,
+                base_branch,
+            },
+            app,
+            cx,
+        );
     }
 
-    /// Re-resolve the selected project's remote and base branch in the
-    /// background. A no-op without a selection.
-    pub(super) fn refresh(
+    /// Work out in the background what `prefs` resolve to in the repo at
+    /// `source`.
+    pub(super) fn resolve(
         &mut self,
-        selected: Option<usize>,
-        app: &WeakEntity<AppState>,
+        prefs: RepoPrefs,
+        source: PathBuf,
         cx: &mut Context<SettingsWindowState>,
     ) {
-        let Some(idx) = selected else {
-            self.resolved = ResolvedState::Idle;
-            return;
-        };
-        let Some((prefs, source)) = app.upgrade().and_then(|app| {
-            let state = app.read(cx);
-            state.projects.get(idx).map(|p| {
-                (
-                    RepoPrefs::for_project(&state.user_settings, &p.settings),
-                    p.source_path.clone(),
-                )
-            })
-        }) else {
-            return;
-        };
-        self.resolved = ResolvedState::Loading(idx);
+        self.resolved = ResolvedState::Loading(source.clone());
         cx.spawn(async move |this, cx| {
+            let repo = source.clone();
             let resolved = cx
                 .background_executor()
-                .spawn(async move { prefs.resolve(&source) })
+                .spawn(async move { prefs.resolve(&repo) })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                // A later selection supersedes this answer.
-                if matches!(this.repo_defaults.resolved, ResolvedState::Loading(i) if i == idx) {
-                    this.repo_defaults.resolved = ResolvedState::Ready(idx, resolved);
+                // A later project supersedes this answer.
+                if matches!(&this.repo_defaults.resolved, ResolvedState::Loading(p) if *p == source)
+                {
+                    this.repo_defaults.resolved = ResolvedState::Ready(source, resolved);
                     cx.notify();
                 }
             });
@@ -151,13 +129,13 @@ impl RepoDefaultsSection {
         .detach();
     }
 
-    /// The selected project's resolved values, as one line for its detail
-    /// column. Says "Detected" for a detected value, so a guess never reads
-    /// like a choice.
-    pub(super) fn resolved_line(&self, idx: usize) -> String {
+    /// What the project at `source` resolves to, as one line. Says
+    /// "Detected" for a detected value, so a guess never reads like a choice.
+    pub(super) fn resolved_line(&self, source: &Path) -> String {
         match &self.resolved {
-            ResolvedState::Ready(i, r) if *i == idx => r.to_string(),
-            _ => "Remote and base branch: checking…".to_string(),
+            ResolvedState::Ready(p, r) if p == source => r.to_string(),
+            ResolvedState::Idle => String::new(),
+            _ => "Remote and base branch: checking\u{2026}".to_string(),
         }
     }
 
@@ -184,8 +162,6 @@ impl RepoDefaultsSection {
                 .on_reset(cx.listener(move |this, _, _, cx| {
                     for_reset.update(cx, |i, cx| i.set_text_silent("", cx));
                     this.repo_defaults.push(&this.app, cx);
-                    let selected = this.projects.selected_project();
-                    this.repo_defaults.refresh(selected, &this.app, cx);
                 })),
         )
     }

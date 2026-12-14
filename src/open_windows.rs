@@ -110,6 +110,17 @@ pub(crate) fn showing(cx: &mut App, shows: &Shows) -> Option<WindowHandle<AppSta
         .map(|s| s.handle)
 }
 
+/// The `AppState` of the open window showing `shows`, if any. The Settings
+/// window writes a workspace's settings through it (DEV-1512), because that
+/// window rewrites `workspace.toml` from its own copy on every save.
+pub(crate) fn state_showing(cx: &mut App, shows: &Shows) -> Option<Entity<AppState>> {
+    OpenWindows::get(cx)
+        .by_recency()
+        .into_iter()
+        .find(|s| s.shows.as_ref() == Some(shows))
+        .and_then(|s| s.state.upgrade())
+}
+
 /// The `workspace.toml` of every open workspace window.
 pub(crate) fn open_workspaces(cx: &mut App) -> Vec<PathBuf> {
     OpenWindows::get(cx)

@@ -74,14 +74,15 @@ impl Agent {
 pub(super) struct NamingSection {
     claude_input: Entity<TextInput>,
     opencode_input: Entity<TextInput>,
+    /// The config as the scope shown sees it; edits start from this, not
+    /// from Allele's (DEV-1512).
+    config: NamingConfig,
 }
 
 impl NamingSection {
-    pub(super) fn new(
-        cx: &mut Context<SettingsWindowState>,
-        claude_initial: String,
-        opencode_initial: String,
-    ) -> Self {
+    pub(super) fn new(cx: &mut Context<SettingsWindowState>, config: NamingConfig) -> Self {
+        let claude_initial = config.claude.model.clone().unwrap_or_default();
+        let opencode_initial = config.opencode.model.clone().unwrap_or_default();
         let claude_input = cx.new(|cx| TextInput::new(cx, claude_initial, AGENT_PICKS));
         let opencode_input = cx.new(|cx| TextInput::new(cx, opencode_initial, AGENT_PICKS));
         for (input, agent) in [
@@ -91,7 +92,7 @@ impl NamingSection {
             cx.subscribe(input, move |this, input, event: &TextInputEvent, cx| {
                 if matches!(event, TextInputEvent::Changed | TextInputEvent::Submitted) {
                     let value = input.read(cx).text().to_string();
-                    set_model(agent, value, &this.app, cx);
+                    set_model(agent, value, this, cx);
                 }
             })
             .detach();
@@ -99,6 +100,7 @@ impl NamingSection {
         Self {
             claude_input,
             opencode_input,
+            config,
         }
     }
 
@@ -106,29 +108,26 @@ impl NamingSection {
     pub(super) fn setting(
         &self,
         id: &str,
-        app: &WeakEntity<AppState>,
+        _app: &WeakEntity<AppState>,
         cx: &mut Context<SettingsWindowState>,
     ) -> Option<SettingRow> {
         let row = match id {
             id if id == MODE.id => {
-                let mode = app
-                    .upgrade()
-                    .map(|app| app.read(cx).user_settings.naming.mode)
-                    .unwrap_or_default();
+                let mode = self.config.mode;
                 SettingRow::of(&MODE)
                     .help(format!("{}. {}", mode.description(), MODE.help))
                     .control(button(
                         "naming-mode-toggle",
                         mode.label(),
                         cx.listener(move |this, _, _, cx| {
-                            set_mode(next_mode(mode), &this.app, cx);
+                            set_mode(next_mode(mode), this, cx);
                         }),
                     ))
                     .source(Source::of(&mode, &NamingMode::default(), |d| {
                         d.label().to_string()
                     }))
                     .on_reset(cx.listener(|this, _, _, cx| {
-                        set_mode(NamingMode::default(), &this.app, cx);
+                        set_mode(NamingMode::default(), this, cx);
                     }))
             }
             id if id == CLAUDE_MODEL.id => {
@@ -160,7 +159,7 @@ impl NamingSection {
             .on_reset(cx.listener(move |this, _, _, cx| {
                 let model = agent.default_model();
                 for_reset.update(cx, |i, cx| i.set_text_silent(model.clone(), cx));
-                set_model(agent, model, &this.app, cx);
+                set_model(agent, model, this, cx);
                 cx.notify();
             }))
     }
@@ -189,34 +188,42 @@ fn next_mode(mode: NamingMode) -> NamingMode {
     }
 }
 
-/// Save `config` with `edit` applied, starting from the app's current one.
+/// Save the config with `edit` applied, starting from the scope's own.
 fn update_config(
-    app: &WeakEntity<AppState>,
+    this: &mut SettingsWindowState,
     cx: &mut Context<SettingsWindowState>,
     edit: impl FnOnce(&mut NamingConfig),
 ) {
-    let Some(strong) = app.upgrade() else {
-        return;
-    };
-    let mut config = strong.read(cx).user_settings.naming.clone();
-    edit(&mut config);
-    push(SettingsAction::UpdateNamingConfig(config), app, cx);
+    // At Allele scope start from the app's current config: another window
+    // may have changed it since this pane was built.
+    if this.scope.scope() == crate::workspace::resolve::Scope::Allele {
+        if let Some(app) = this.app.upgrade() {
+            this.naming.config = app.read(cx).user_settings.naming.clone();
+        }
+    }
+    edit(&mut this.naming.config);
+    let config = this.naming.config.clone();
+    push(SettingsAction::UpdateNamingConfig(config), &this.app, cx);
     cx.notify();
 }
 
-fn set_mode(mode: NamingMode, app: &WeakEntity<AppState>, cx: &mut Context<SettingsWindowState>) {
-    update_config(app, cx, |c| c.mode = mode);
+fn set_mode(
+    mode: NamingMode,
+    this: &mut SettingsWindowState,
+    cx: &mut Context<SettingsWindowState>,
+) {
+    update_config(this, cx, |c| c.mode = mode);
 }
 
 /// Blank stores no model, as before: naming then uses the default one.
 fn set_model(
     agent: Agent,
     value: String,
-    app: &WeakEntity<AppState>,
+    this: &mut SettingsWindowState,
     cx: &mut Context<SettingsWindowState>,
 ) {
     let model = (!value.trim().is_empty()).then(|| value.trim().to_string());
-    update_config(app, cx, |c| match agent {
+    update_config(this, cx, |c| match agent {
         Agent::Claude => c.claude.model = model,
         Agent::OpenCode => c.opencode.model = model,
     });

@@ -4,8 +4,8 @@
 
 use gpui::*;
 
-use super::row::{group, stepper, switch, SettingRow, Source};
-use super::search::{grouped, SettingSpec};
+use super::row::{stepper, switch, SettingRow, Source};
+use super::search::SettingSpec;
 use super::{push, SettingsWindowState};
 use crate::settings::Settings;
 use crate::terminal::{clamp_font_size, DEFAULT_FONT_SIZE, MAX_FONT_SIZE, MIN_FONT_SIZE};
@@ -178,16 +178,7 @@ impl AppearanceSection {
             "Text size and what the sidebar shows. Allele has one theme today.",
             super::settings_file_link(cx),
         );
-        grouped(SETTINGS)
-            .into_iter()
-            .fold(pane, |pane, (heading, specs)| {
-                let rows = specs
-                    .iter()
-                    .filter_map(|spec| self.setting(spec.id, cx))
-                    .map(IntoElement::into_any_element)
-                    .collect();
-                pane.child(group(heading, rows))
-            })
+        super::row::spec_groups(pane, SETTINGS, |spec| self.setting(spec.id, cx))
     }
 }
 

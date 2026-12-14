@@ -10,8 +10,8 @@ use std::path::Path;
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 
-use super::row::{button, group, on_off, switch, SettingRow, Source};
-use super::search::{grouped, SettingSpec};
+use super::row::{button, on_off, switch, SettingRow, Source};
+use super::search::SettingSpec;
 use super::SettingsWindowState;
 use crate::icon::{icon, name as icons};
 use crate::settings::AlertSettings;
@@ -132,12 +132,7 @@ impl AlertsSection {
     ) {
         change(&mut self.alerts);
         let alerts = self.alerts.clone();
-        app.update(cx, |state: &mut AppState, cx| {
-            state.pending_action = Some(SettingsAction::UpdateAlerts(alerts).into());
-            cx.notify();
-        })
-        .ok();
-        cx.notify();
+        super::push(SettingsAction::UpdateAlerts(alerts), app, cx);
     }
 
     /// The row `id` names, built as the pane shows it.
@@ -196,16 +191,7 @@ impl AlertsSection {
              sessions on paired Macs too.",
             super::settings_file_link(cx),
         );
-        grouped(SETTINGS)
-            .into_iter()
-            .fold(pane, |pane, (heading, specs)| {
-                let rows = specs
-                    .iter()
-                    .filter_map(|spec| self.setting(spec.id, cx))
-                    .map(IntoElement::into_any_element)
-                    .collect();
-                pane.child(group(heading, rows))
-            })
+        super::row::spec_groups(pane, SETTINGS, |spec| self.setting(spec.id, cx))
     }
 
     /// "Play a sound": the sound's list, ▶, and the on/off switch.

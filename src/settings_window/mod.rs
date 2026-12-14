@@ -12,6 +12,11 @@
 //! a `PendingAction::*`, so the main window remains the single source
 //! of truth for settings and persistence.
 //!
+//! The window shows one scope at a time (DEV-1512, frames S5, S6, S8): Allele,
+//! a workspace, or one project in it, picked with the control along the top.
+//! Every row then says where its value comes from, and an edit is saved at
+//! that scope. See [`scope`] and [`scope_ui`].
+//!
 //! The search box finds settings, not sections (DEV-1513, frame S7): while it
 //! holds a query the pane is replaced by the matching rows themselves, live,
 //! grouped by scope. See [`search`] for how panes join the index.
@@ -37,9 +42,12 @@ mod infrastructure;
 mod machines;
 mod naming;
 mod pairing;
+mod project_scope;
 mod projects;
 mod repo_defaults;
 pub(crate) mod row;
+pub(crate) mod scope;
+mod scope_ui;
 mod search;
 mod sessions;
 mod sync;
@@ -108,11 +116,15 @@ enum Section {
     Alerts,
     Sync,
     Machines,
+    /// One project's settings on one page (DEV-1512, frame S6). In the nav
+    /// only at project scope.
+    ProjectScope,
 }
 
 impl Section {
     fn label(self) -> &'static str {
         match self {
+            Section::ProjectScope => "This project",
             Section::General => "General",
             Section::Projects => "Projects",
             Section::Infrastructure => "Infrastructure",
@@ -137,6 +149,7 @@ impl Section {
     /// size", "chrome") rather than the drawer it happens to live in.
     fn keywords(self) -> &'static [&'static str] {
         match self {
+            Section::ProjectScope => &[],
             Section::General => &[
                 "general",
                 "update",
@@ -343,6 +356,12 @@ pub struct SettingsWindowState {
     sync: SyncSection,
     /// Machines section (machine name, machine id, relay URL).
     machines: MachinesSection,
+    /// One project's own settings, at project scope.
+    project_scope: project_scope::ProjectScopeSection,
+    /// The scope shown, and everything known to show it (DEV-1512).
+    scope: scope_ui::ScopeState,
+    /// The title last given to the window, so it is set only on a change.
+    title: String,
 }
 
 impl SettingsWindowState {
@@ -350,25 +369,71 @@ impl SettingsWindowState {
     /// app's current `user_settings`. The main window remains the source of
     /// truth; this just mirrors it into per-section state.
     pub fn new(cx: &mut Context<Self>, app: WeakEntity<AppState>) -> Self {
-        let settings = app
+        let scope = scope_ui::ScopeState::open(&app, cx);
+        Self::build(cx, app, scope, None)
+    }
+
+    /// Every section built from `scope`'s values. `search` keeps an existing
+    /// search box (and its subscription) when the panes are rebuilt.
+    fn build(
+        cx: &mut Context<Self>,
+        app: WeakEntity<AppState>,
+        scope: scope_ui::ScopeState,
+        search: Option<Entity<TextInput>>,
+    ) -> Self {
+        let allele = app
             .upgrade()
             .map(|app| app.read(cx).user_settings.clone())
             .unwrap_or_default();
+        // What the panes show and edit: this scope's values.
+        let settings = scope.effective(&allele);
+        let text = |key: &str| -> Option<String> {
+            scope
+                .value(key)
+                .and_then(|v| v.as_str().map(str::to_string))
+        };
+        let (remote, base_branch) = (text("git_remote"), text("git_base_branch"));
 
-        let settings_search_input = cx.new(|cx| TextInput::new(cx, "", "Search settings"));
-        cx.subscribe(
-            &settings_search_input,
-            |this: &mut Self, _, event: &TextInputEvent, cx| match event {
-                TextInputEvent::Changed => {
-                    this.search_cursor = 0;
-                    this.results_scroll.scroll_to_item(0);
-                    cx.notify();
+        let settings_search_input = search.unwrap_or_else(|| {
+            let input = cx.new(|cx| TextInput::new(cx, "", "Search settings"));
+            cx.subscribe(
+                &input,
+                |this: &mut Self, _, event: &TextInputEvent, cx| match event {
+                    TextInputEvent::Changed => {
+                        this.search_cursor = 0;
+                        this.results_scroll.scroll_to_item(0);
+                        cx.notify();
+                    }
+                    // ↩ (the input consumes Enter, so it arrives as Submitted).
+                    TextInputEvent::Submitted => this.open_cursor(false, cx),
+                },
+            )
+            .detach();
+            input
+        });
+
+        let mut sessions = SessionsSection::new(cx, &settings);
+        if scope.scope() != crate::workspace::resolve::Scope::Allele {
+            // Cleanup paths add up: this scope edits its own, and the rest
+            // are shown collapsed by where they come from.
+            let items = scope.resolution.cleanup_paths();
+            let here = scope.scope();
+            let own = items
+                .iter()
+                .filter(|r| r.scope == here)
+                .map(|r| r.value.clone())
+                .collect();
+            let mut inherited: Vec<(String, usize)> = Vec::new();
+            for item in items.iter().filter(|r| r.scope < here) {
+                let name = scope.name(item.scope);
+                match inherited.iter_mut().find(|(n, _)| *n == name) {
+                    Some((_, count)) => *count += 1,
+                    None => inherited.push((name, 1)),
                 }
-                // ↩ (the input consumes Enter, so it arrives as Submitted).
-                TextInputEvent::Submitted => this.open_cursor(false, cx),
-            },
-        )
-        .detach();
+            }
+            sessions.set_cleanup_scope(own, inherited);
+        }
+        let project_scope = project_scope::ProjectScopeSection::new(cx, |key| scope.value(key));
 
         let mut s = Self {
             app,
@@ -379,7 +444,7 @@ impl SettingsWindowState {
             focus: None,
             focus_generation: 0,
             scroll_to_focus: false,
-            sessions: SessionsSection::new(cx, &settings),
+            sessions,
             editor: EditorSection::new(
                 cx,
                 settings.external_editor_command.clone().unwrap_or_default(),
@@ -388,20 +453,19 @@ impl SettingsWindowState {
             agents: AgentsSection::new(settings.agents.clone(), settings.default_agent.clone()),
             appearance: AppearanceSection::new(&settings),
             alerts: AlertsSection::new(crate::settings::AlertSettings::from_settings(&settings)),
-            naming: NamingSection::new(
-                cx,
-                settings.naming.claude.model.clone().unwrap_or_default(),
-                settings.naming.opencode.model.clone().unwrap_or_default(),
-            ),
+            naming: NamingSection::new(cx, settings.naming.clone()),
             infrastructure: InfraSection::new(settings.base_infra_enabled),
             projects: ProjectsSection::new(cx),
             repo_defaults: repo_defaults::RepoDefaultsSection::new(
                 cx,
-                settings.git_remote.as_deref(),
-                settings.git_base_branch.as_deref(),
+                remote.as_deref(),
+                base_branch.as_deref(),
             ),
             sync: SyncSection::new(cx, &settings.sync),
             machines: MachinesSection::new(cx, &settings.remote),
+            project_scope,
+            scope,
+            title: String::new(),
         };
         s.agents.sync_inputs(cx);
         s
@@ -412,15 +476,35 @@ impl SettingsWindowState {
     /// reloaded after an outside edit (DEV-1278), so the window neither shows
     /// nor, on its next edit, pushes back the values from before it.
     pub(crate) fn reload_from_app(&mut self, cx: &mut Context<Self>) {
-        let selected = self.selected;
+        self.scope.reload(&self.app, cx);
+        self.rebuild_sections(cx);
+    }
+
+    /// Rebuild every section from the scope's current values, keeping the
+    /// selected section, the search, the scope and what is expanded.
+    pub(crate) fn rebuild_sections(&mut self, cx: &mut Context<Self>) {
+        let scope = std::mem::take(&mut self.scope);
         let search = self.settings_search_input.clone();
-        *self = Self::new(cx, self.app.clone());
-        self.selected = selected;
-        self.settings_search_input = search;
+        let next = Self::build(cx, self.app.clone(), scope, Some(search));
+        let old = std::mem::replace(self, next);
+        self.selected = old.selected;
+        self.search_cursor = old.search_cursor;
+        self.results_scroll = old.results_scroll;
+        self.focus = old.focus;
+        self.focus_generation = old.focus_generation;
+        self.title = old.title;
         // The rebuilt Machines section has not loaded its identity yet.
-        if selected == Section::Machines {
+        if self.selected == Section::Machines {
             let app = self.app.clone();
             self.machines.load(&app, cx);
+        }
+        // Nor has the project's resolved remote and base branch.
+        self.refresh_project_prefs(cx);
+        // A project that has gone falls back to Allele; its page goes too.
+        if self.selected == Section::ProjectScope
+            && self.scope.scope() != crate::workspace::resolve::Scope::Project
+        {
+            self.selected = Section::Projects;
         }
         cx.notify();
     }
@@ -439,7 +523,51 @@ impl SettingsWindowState {
             return None;
         }
         let results = search::search(&query, &search_index());
-        Some((query, results))
+        Some((query, self.scoped_results(results)))
+    }
+
+    /// Below Allele, the results this scope can set come first, under its
+    /// name, and the Allele-only ones after them under Allele, where ⌘↩
+    /// opens them (DEV-1512).
+    fn scoped_results(&self, results: Results) -> Results {
+        use crate::workspace::resolve::Scope;
+        let here = self.scope.scope();
+        if here == Scope::Allele {
+            return results;
+        }
+        let names = [Scope::Allele, Scope::Workspace, Scope::Project, Scope::Repo]
+            .map(|s| self.scope.name(s));
+        let name = |s: Scope| names[s as usize].clone();
+        let (mut mine, mut allele) = (Vec::new(), Vec::new());
+        for hit in results.flat() {
+            let section = hit.section();
+            let key = match hit {
+                Hit::Setting { spec, .. } => spec.key,
+                Hit::Pane { .. } => None,
+            };
+            let only_pane = scope_ui::allele_only_pane(section);
+            let locked = matches!(hit, Hit::Pane { .. }) && only_pane
+                || scope::row_state(
+                    &self.scope.resolution,
+                    here,
+                    self.scope.target.is_legacy_project(),
+                    key,
+                    only_pane,
+                    &name,
+                )
+                .is_some_and(|s| matches!(s, scope::RowState::Locked(scope::Lock::AlleleOnly)));
+            if locked {
+                allele.push(hit);
+            } else {
+                mine.push(hit);
+            }
+        }
+        let groups = [(here, mine), (Scope::Allele, allele)]
+            .into_iter()
+            .filter(|(_, hits)| !hits.is_empty())
+            .map(|(scope, hits)| search::ScopeGroup { scope, hits })
+            .collect();
+        Results { groups }
     }
 
     /// Show `section`, as a click in the nav does.
@@ -496,12 +624,11 @@ impl SettingsWindowState {
     }
 
     /// Switch the window's scope control to `scope`, for ⌘↩ on a result.
-    ///
-    /// The window shows only Allele's scope until DEV-1512 adds the scope
-    /// control; that ticket's workspace and project variants switch it here.
-    fn show_scope(&mut self, scope: search::Scope, _cx: &mut Context<Self>) {
-        match scope {
-            search::Scope::Allele => {}
+    /// A result is grouped under the scope being shown, or under Allele when
+    /// only Allele can set it.
+    fn show_scope(&mut self, scope: search::Scope, cx: &mut Context<Self>) {
+        if scope == search::Scope::Allele {
+            self.set_target(scope::Target::Allele, cx);
         }
     }
 
@@ -551,7 +678,8 @@ impl SettingsWindowState {
             Section::Browser => self.browser.setting(id, cx),
             Section::Infrastructure => self.infrastructure.setting(id, &self.app, cx),
             Section::Sync => self.sync.setting(id, cx),
-            _ => None,
+            Section::ProjectScope => self.project_scope.setting(id, cx),
+            Section::General => None,
         }
     }
 }
@@ -580,7 +708,13 @@ impl Render for SettingsWindowState {
                 focus.anchor.scroll_to(window, cx);
             }
         }
+        let title = self.title();
+        if title != self.title {
+            window.set_window_title(&title);
+            self.title = title;
+        }
         let results = self.results(cx);
+        let view = self.scope.view(cx.entity().downgrade());
         div()
             .flex()
             .flex_row()
@@ -588,7 +722,16 @@ impl Render for SettingsWindowState {
             .bg(theme().bg_base)
             .text_color(theme().text_primary)
             .child(render_sidebar(self, results.as_ref(), cx))
-            .child(render_pane(self, results, cx))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .h_full()
+                    .child(scope_ui::render_scope_bar(self, cx))
+                    .child(row::with_scope(view, || render_pane(self, results, cx))),
+            )
     }
 }
 
@@ -645,6 +788,21 @@ fn render_sidebar(
                 .child(this.settings_search_input.clone()),
         );
 
+    // At project scope its own page comes first (S6).
+    let lower = this.scope.scope() != crate::workspace::resolve::Scope::Allele;
+    if this.scope.scope() == crate::workspace::resolve::Scope::Project && results.is_none() {
+        list = list.child(nav_heading("This project", None));
+        let badge = scope_ui::set_here_badge(this.scope.set_here(Section::ProjectScope));
+        list = list.child(nav_row(
+            Section::ProjectScope,
+            this.scope.name(crate::workspace::resolve::Scope::Project),
+            selected == Section::ProjectScope,
+            false,
+            badge,
+            cx,
+        ));
+    }
+
     // While searching, every section stays listed so the layout holds still
     // as you type; sections without hits are dimmed and show no count (S7).
     for (heading, sections) in NAV {
@@ -652,37 +810,41 @@ fn render_sidebar(
             .map(|r| sections.iter().map(|s| r.count_in(*s)).sum())
             .unwrap_or(0);
         if let Some(heading) = heading {
-            let note = (results.is_some() && hits_in_group == 0).then(|| {
-                div()
-                    .text_size(px(10.0))
-                    .text_color(theme().text_ghost)
-                    .child("no matches")
-            });
-            list = list.child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .justify_between()
-                    .px(px(14.0))
-                    .pt(px(10.0))
-                    .pb(px(3.0))
-                    .text_size(px(10.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme().text_faint)
-                    .child(heading.to_uppercase())
-                    .children(note),
-            );
+            let note = if results.is_some() && hits_in_group == 0 {
+                Some("no matches")
+            } else if results.is_none() && lower && scope_ui::group_is_allele_only(sections) {
+                Some("set under Allele")
+            } else {
+                None
+            };
+            list = list.child(nav_heading(heading, note));
         }
         for section in sections.iter().copied() {
             let row = match results {
                 None => {
-                    let badge = nav_badge(this, section);
-                    nav_row(section, section == selected, false, badge, cx)
+                    // A waiting pairing request is news at any scope.
+                    let waiting = section == Section::Machines && this.machines.waiting();
+                    let badge = if lower && !waiting {
+                        scope_ui::set_here_badge(this.scope.set_here(section))
+                    } else {
+                        nav_badge(this, section)
+                    };
+                    // Below Allele, a pane only Allele can set is dimmed,
+                    // not hidden, so nothing silently disappears (S5).
+                    let dimmed = lower && scope_ui::allele_only_pane(section);
+                    nav_row(
+                        section,
+                        section.label(),
+                        section == selected,
+                        dimmed,
+                        badge,
+                        cx,
+                    )
                 }
                 Some(results) => {
                     let count = results.count_in(section);
                     let badge = (count > 0).then(|| count_badge(count));
-                    nav_row(section, false, count == 0, badge, cx)
+                    nav_row(section, section.label(), false, count == 0, badge, cx)
                 }
             };
             list = list.child(row);
@@ -690,6 +852,28 @@ fn render_sidebar(
     }
 
     list
+}
+
+/// A nav group's heading, with a quiet note on its right.
+fn nav_heading(heading: &str, note: Option<&'static str>) -> Div {
+    div()
+        .flex()
+        .flex_row()
+        .justify_between()
+        .px(px(14.0))
+        .pt(px(10.0))
+        .pb(px(3.0))
+        .text_size(px(10.0))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(theme().text_faint)
+        .child(heading.to_uppercase())
+        .children(note.map(|note| {
+            div()
+                .text_size(px(10.0))
+                .font_weight(FontWeight::NORMAL)
+                .text_color(theme().text_ghost)
+                .child(note)
+        }))
 }
 
 /// The number of results in a section, beside it in the nav while searching.
@@ -766,6 +950,7 @@ fn nav_badge(this: &SettingsWindowState, section: Section) -> Option<AnyElement>
 
 fn nav_row(
     section: Section,
+    label: impl Into<SharedString>,
     is_selected: bool,
     dimmed: bool,
     badge: Option<AnyElement>,
@@ -795,7 +980,7 @@ fn nav_row(
             theme().bg_surface
         })
         .hover(|s| s.bg(theme().bg_raised))
-        .child(section.label())
+        .child(label.into())
         .children(badge)
         .on_mouse_down(
             MouseButton::Left,
@@ -809,58 +994,67 @@ fn nav_row(
 
 /// The file a pane's values are saved in, with Reveal, for the pane header.
 fn settings_file_link(cx: &mut Context<SettingsWindowState>) -> Option<AnyElement> {
-    let path = crate::settings::Settings::path()?;
+    // At a workspace or project scope, the workspace's own file.
+    let path = match row::scope_file().flatten() {
+        Some(file) => file,
+        None => crate::settings::Settings::path()?,
+    };
+    Some(file_link(path, cx))
+}
+
+/// `path`, shortened under home, with Reveal.
+fn file_link(path: std::path::PathBuf, cx: &mut Context<SettingsWindowState>) -> AnyElement {
     let shown = match dirs::home_dir().and_then(|home| path.strip_prefix(home).ok()) {
         Some(rest) => format!("~/{}", rest.display()),
         None => path.display().to_string(),
     };
-    Some(
-        div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(8.0))
-            .flex_shrink_0()
-            .child(
-                div()
-                    .text_size(px(10.0))
-                    .font_family(crate::theme::FONT_MONO)
-                    .text_color(theme().text_faint)
-                    .child(shown),
-            )
-            .child(
-                div()
-                    .id("reveal-settings-file")
-                    .cursor_pointer()
-                    .text_size(px(11.0))
-                    .text_color(theme().accent)
-                    .hover(|s| s.text_color(theme().lavender))
-                    .child("Reveal")
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, _, cx| {
-                            if let Some(app) = this.app.upgrade() {
-                                let shell = app.read(cx).platform.clone_arcs().shell;
-                                shell.reveal_in_files(&path);
-                            }
-                        }),
-                    ),
-            )
-            .into_any_element(),
-    )
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .flex_shrink_0()
+        .child(
+            div()
+                .text_size(px(10.0))
+                .font_family(crate::theme::FONT_MONO)
+                .text_color(theme().text_faint)
+                .child(shown),
+        )
+        .child(
+            div()
+                .id("reveal-settings-file")
+                .cursor_pointer()
+                .text_size(px(11.0))
+                .text_color(theme().accent)
+                .hover(|s| s.text_color(theme().lavender))
+                .child("Reveal")
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        if let Some(app) = this.app.upgrade() {
+                            let shell = app.read(cx).platform.clone_arcs().shell;
+                            shell.reveal_in_files(&path);
+                        }
+                    }),
+                ),
+        )
+        .into_any_element()
 }
 
-/// Queue `action` on the app and redraw this window.
+/// Save `action` at the scope being shown: queued on the app at Allele
+/// scope, written to the workspace or project below it (DEV-1512). Deferred
+/// to the end of this update, since the window's own state is borrowed by
+/// the pane that called it.
 fn push(
     action: crate::SettingsAction,
-    app: &WeakEntity<AppState>,
+    _app: &WeakEntity<AppState>,
     cx: &mut Context<SettingsWindowState>,
 ) {
-    app.update(cx, |state: &mut AppState, cx| {
-        state.pending_action = Some(action.into());
-        cx.notify();
-    })
-    .ok();
+    let this = cx.entity().downgrade();
+    cx.defer(move |cx| {
+        this.update(cx, |this, cx| this.route(action, cx)).ok();
+    });
     cx.notify();
 }
 
@@ -885,10 +1079,13 @@ fn render_pane(
     // several sections carry min-content vectors of their own (Projects' fixed
     // detail column, Infrastructure's paths). Containing it once is what stops
     // this class of bug recurring each time a section gains a long string.
+    // A flex column under the scope bar, so the pane's own `flex_1` takes
+    // what is left of the height rather than the window's.
     div()
+        .flex()
+        .flex_col()
         .flex_1()
         .min_w(px(0.0))
-        .h_full()
         .min_h(px(0.0))
         .overflow_hidden()
         .child(content)
@@ -941,7 +1138,11 @@ fn render_results(
 
     let mut index = 0;
     for group in &results.groups {
-        let file = settings_file_link(cx);
+        let file = if group.scope == search::Scope::Allele {
+            crate::settings::Settings::path().map(|p| file_link(p, cx))
+        } else {
+            settings_file_link(cx)
+        };
         list = list.child(
             div()
                 .flex()
@@ -957,7 +1158,7 @@ fn render_results(
                         .text_color(theme().text_faint)
                         .child(format!(
                             "{} \u{b7} {}",
-                            group.scope.heading().to_uppercase(),
+                            this.scope.name(group.scope).to_uppercase(),
                             group.hits.len()
                         )),
                 )
@@ -965,7 +1166,10 @@ fn render_results(
         );
         let last = group.hits.len().saturating_sub(1);
         for (i, hit) in group.hits.iter().copied().enumerate() {
-            let row = result_row(this, hit, query, index == cursor, cx);
+            let only = scope_ui::allele_only_pane(hit.section());
+            let row = row::with_pane_allele_only(only, || {
+                result_row(this, hit, query, index == cursor, cx)
+            });
             list = list.child(card_piece(row, i == 0, i == last));
             index += 1;
         }
@@ -1117,11 +1321,22 @@ fn render_section_pane(
     this: &mut SettingsWindowState,
     cx: &mut Context<SettingsWindowState>,
 ) -> AnyElement {
+    let section = this.selected;
+    row::with_pane_allele_only(scope_ui::allele_only_pane(section), || {
+        render_section(this, cx)
+    })
+}
+
+fn render_section(
+    this: &mut SettingsWindowState,
+    cx: &mut Context<SettingsWindowState>,
+) -> AnyElement {
     match this.selected {
         Section::General => render_general(this, cx).into_any_element(),
+        Section::ProjectScope => project_scope::render(this, cx),
         Section::Projects => this
             .projects
-            .render(&this.app, &this.repo_defaults, cx)
+            .render(&this.scope, &this.repo_defaults, cx)
             .into_any_element(),
         Section::Infrastructure => this.infrastructure.render(&this.app, cx).into_any_element(),
         Section::Sessions => this.sessions.render(cx).into_any_element(),

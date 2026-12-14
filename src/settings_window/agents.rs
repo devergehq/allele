@@ -81,17 +81,14 @@ impl AgentsSection {
     fn push(&self, app: &WeakEntity<AppState>, cx: &mut Context<SettingsWindowState>) {
         let agents = self.list.clone();
         let default_agent = self.default_agent.clone();
-        app.update(cx, |state: &mut AppState, cx| {
-            state.pending_action = Some(
-                crate::SettingsAction::UpdateAgents {
-                    agents,
-                    default_agent,
-                }
-                .into(),
-            );
-            cx.notify();
-        })
-        .ok();
+        super::push(
+            crate::SettingsAction::UpdateAgents {
+                agents,
+                default_agent,
+            },
+            app,
+            cx,
+        );
     }
 
     fn ensure_default_valid(&mut self) {

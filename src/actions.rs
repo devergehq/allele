@@ -394,12 +394,6 @@ pub enum SettingsAction {
     /// Update the naming configuration (mode, models). Emitted by the
     /// Settings window naming section.
     UpdateNamingConfig(naming::NamingConfig),
-    /// Update a project's orchestration settings (terminals, startup, shutdown).
-    /// Emitted by the Settings window Projects section.
-    UpdateProjectSettings {
-        project_idx: usize,
-        settings: settings::ProjectSettings,
-    },
     /// Toggle the global base infrastructure (Traefik + shared network).
     /// When enabled, brings it up; when disabled, tears it down. Both run
     /// on a background task. Emitted by the Settings window.

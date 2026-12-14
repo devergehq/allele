@@ -166,6 +166,24 @@ const PROJECT_SPELLING: &[(&str, &str)] = &[
     ("git_base_branch", "default_branch"),
 ];
 
+/// How `key` (a `settings.json` key) is spelled in `scope`'s table: a project
+/// entry and `allele.json` say `remote`, not `git_remote` (DEV-1512 reads and
+/// writes each scope's own table by this).
+pub fn spelled_at(scope: Scope, key: &str) -> &str {
+    match scope {
+        Scope::Project | Scope::Repo => PROJECT_SPELLING
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map_or(key, |(_, field)| field),
+        Scope::Allele | Scope::Workspace => key,
+    }
+}
+
+/// Is `value` "not set here"? See the module docs.
+pub fn is_unset_value(value: &Value) -> bool {
+    is_unset(value)
+}
+
 /// Tables that replace whole instead of merging key by key (DEV-488).
 const REPLACE_WHOLE: &[&str] = &["env"];
 

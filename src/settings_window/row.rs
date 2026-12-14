@@ -16,19 +16,26 @@
 //! and a result adds a breadcrumb and marks the words that matched. A row
 //! opened from a result is highlighted and scrolled to through [`PaneFocus`].
 //!
-//! [`Source`] only knows *default* and *changed* today. Scopes (DEV-1512) add
-//! the places a value can come from — "From PropertyNow", "Overrides Allele:
-//! 24 hours", "From allele.json" — as further variants; the row renders
-//! whatever chip text and [`ChipTone`] a source gives it, so it needs no
-//! change when they arrive.
+//! At Allele scope a pane's [`Source`] says *default* or *changed*. At a
+//! workspace or project scope (DEV-1512) the row works out its own source from
+//! its key and the scope being shown ([`with_scope`], [`super::scope::RowState`]):
+//! "From PropertyNow", "Overrides Allele: 24 hours", "From allele.json",
+//! "Allele only". Reset then returns the key to the scope above, whatever
+//! the pane's own Reset would have done; an overridden row gets an accent bar;
+//! and any row can open its chain, Allele to project, to show which value
+//! wins. Like the search highlight, this is applied here, once: a pane on
+//! rows gets it free.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 
+use super::scope::{Lock, RowState, ScopeView, Target};
 use super::search::{highlight_ranges, SettingSpec};
 use crate::theme::{theme, with_alpha, FONT_MONO, TEXT_SM, TEXT_XS};
+use crate::workspace::resolve::{Scope, ADDITIVE};
 
 /// Width of the source-chip column, so chips line up down a pane.
 const CHIP_COLUMN: f32 = 176.0;
@@ -234,7 +241,83 @@ impl SettingRow {
         self
     }
 
-    fn build(self) -> Stateful<Div> {
+    /// Whether "Show only overrides" keeps this row: at Allele scope, a
+    /// value changed from its default; below it, one set at this scope.
+    /// Always, when the toggle is off.
+    pub(crate) fn shown(&self) -> bool {
+        let Some(view) = current_scope() else {
+            return true;
+        };
+        if !view.only_overrides {
+            return true;
+        }
+        match view.state(self.key, pane_allele_only()) {
+            Some(state) => state.is_own(),
+            None if view.scope() == Scope::Allele => self.changed,
+            None => false,
+        }
+    }
+
+    fn build(mut self) -> Stateful<Div> {
+        let view = current_scope();
+        let state = view
+            .as_ref()
+            .and_then(|v| v.state(self.key, pane_allele_only()));
+        let row_id = element_id_text(&self.id);
+        // Below Allele the scope, not the pane, says where the value comes
+        // from and what Reset does.
+        let mut action: Option<AnyElement> = None;
+        let mut expandable = false;
+        if let (Some(view), Some(state)) = (&view, &state) {
+            self.chip = Some((state.chip_text().into(), tone_of(state)));
+            self.changed = state.is_own();
+            self.on_reset = None;
+            if let (true, Some(key)) = (state.is_own(), self.key) {
+                let window = view.window.clone();
+                self.on_reset = Some(Box::new(move |_, _, cx| {
+                    window
+                        .update(cx, |this, cx| this.reset_scoped(key, cx))
+                        .ok();
+                }));
+            }
+            action = scope_action(view, state, &row_id);
+            if state.is_locked() {
+                self.control = self.control.map(locked);
+                self.body = self.body.map(locked);
+            }
+            expandable = self.key.is_some() && !matches!(state, RowState::Locked(_));
+        }
+        let open = expandable && view.as_ref().is_some_and(|v| v.expanded.contains(&row_id));
+        if open {
+            if let (Some(view), Some(key)) = (&view, self.key) {
+                let chain = chain_view(view, key, &row_id);
+                self.body = Some(match self.body.take() {
+                    Some(body) => div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.0))
+                        .child(body)
+                        .child(chain)
+                        .into_any_element(),
+                    None => chain.into_any_element(),
+                });
+            }
+        }
+        // At Allele scope, a value something overrides says who follows it.
+        let impact = view
+            .as_ref()
+            .filter(|v| v.scope() == Scope::Allele)
+            .zip(self.key)
+            .and_then(|(v, key)| {
+                v.impact
+                    .get(key)
+                    .and_then(|i| i.line(ADDITIVE.contains(&key)))
+            });
+        let own = state.as_ref().is_some_and(RowState::is_own);
+        let dimmed = state
+            .as_ref()
+            .is_some_and(|s| matches!(s, RowState::Locked(_)));
+
         let query = self.query.as_deref();
         let mut title = div().flex().flex_row().items_center().gap(px(6.0)).child(
             div()
@@ -271,24 +354,59 @@ impl SettingRow {
                     .child(marked(key.into(), query)),
             );
         }
+        if let Some(impact) = impact {
+            text = text.child(
+                div()
+                    .text_size(px(TEXT_XS))
+                    .text_color(theme().accent)
+                    .child(impact),
+            );
+        }
 
         let changed = self.changed;
+        let chip_id = SharedString::from(format!("{row_id}-chip"));
+        let toggle = view
+            .as_ref()
+            .filter(|_| expandable)
+            .map(|v| (v.window.clone(), row_id.clone()));
         let chip_column = div()
+            .id(chip_id)
             .w(px(CHIP_COLUMN))
             .flex_shrink_0()
             .flex()
+            .flex_row()
+            .items_center()
             .justify_center()
-            .children(self.chip.map(|(text, tone)| chip(text, tone)));
+            .gap(px(4.0))
+            .children(self.chip.map(|(text, tone)| chip(text, tone)))
+            .when_some(toggle, |d, (window, id)| {
+                d.cursor_pointer()
+                    .child(
+                        div()
+                            .text_size(px(10.0))
+                            .text_color(theme().text_faint)
+                            .child(if open { "\u{2303}" } else { "\u{2304}" }),
+                    )
+                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        cx.stop_propagation();
+                        let id = id.clone();
+                        window
+                            .update(cx, |this, cx| this.toggle_expanded(id, cx))
+                            .ok();
+                    })
+            });
         let reset_id = SharedString::from(format!("{}-reset", element_id_text(&self.id)));
         let reset = div()
             .w(px(RESET_COLUMN))
             .flex_shrink_0()
             .flex()
             .justify_end();
-        let reset = match (changed, self.on_reset) {
-            (true, Some(handler)) => reset.child(
+        let reset = match (changed, self.on_reset, action) {
+            (_, _, Some(action)) => reset.child(action),
+            (true, Some(handler), None) => reset.child(
                 div()
-                    .id(reset_id)
+                    .id(reset_id.clone())
+                    .debug_selector(move || reset_id.to_string())
                     .cursor_pointer()
                     .text_size(px(TEXT_XS))
                     .text_color(theme().text_muted)
@@ -337,8 +455,10 @@ impl SettingRow {
             None
         };
 
+        let selector = format!("row-{row_id}");
         div()
             .id(self.id)
+            .debug_selector(move || selector)
             .flex()
             .flex_col()
             .w_full()
@@ -348,9 +468,212 @@ impl SettingRow {
             .py(px(10.0))
             .when_some(tint, |d, alpha| d.bg(with_alpha(theme().accent, alpha)))
             .anchor_scroll(focused)
+            .when(own, |d| {
+                d.border_l_2()
+                    .border_color(theme().accent)
+                    .when(tint.is_none(), |d| d.bg(with_alpha(theme().accent, 0.06)))
+            })
+            .when(dimmed, |d| d.opacity(0.6))
             .child(top)
             .children(self.body)
     }
+}
+
+/// The chip's look for a scope state.
+fn tone_of(state: &RowState) -> ChipTone {
+    match state {
+        RowState::Overrides { .. } | RowState::SetHere { .. } | RowState::Adds { .. } => {
+            ChipTone::Accent
+        }
+        RowState::FromRepo => ChipTone::Teal,
+        RowState::Inherited { .. } | RowState::NotSet | RowState::Locked(_) => ChipTone::Plain,
+    }
+}
+
+/// What sits in the Reset column of a row this scope cannot change: Open ›
+/// to the scope that can, or Repo › to the repo's allele.json.
+fn scope_action(view: &ScopeView, state: &RowState, row_id: &str) -> Option<AnyElement> {
+    let target = match state {
+        RowState::Locked(Lock::AlleleOnly) => Some(Target::Allele),
+        RowState::Locked(Lock::WorkspaceOnly) => view
+            .target
+            .workspace()
+            .map(|file| Target::Workspace(file.to_path_buf())),
+        RowState::FromRepo => None,
+        _ => return None,
+    };
+    let window = view.window.clone();
+    let (label, suffix) = match target {
+        Some(_) => ("Open \u{203a}", "open"),
+        None => ("Repo \u{203a}", "repo"),
+    };
+    let id = format!("{row_id}-{suffix}");
+    Some(
+        div()
+            .id(SharedString::from(id.clone()))
+            .debug_selector(move || id)
+            .cursor_pointer()
+            .text_size(px(TEXT_XS))
+            .text_color(theme().accent)
+            .hover(|s| s.text_color(theme().lavender))
+            .child(label)
+            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                cx.stop_propagation();
+                let target = target.clone();
+                window
+                    .update(cx, |this, cx| match target {
+                        Some(target) => this.set_target(target, cx),
+                        None => this.open_repo_file(cx),
+                    })
+                    .ok();
+            })
+            .into_any_element(),
+    )
+}
+
+/// `element`, shown but not usable: the scope cannot change it.
+fn locked(element: AnyElement) -> AnyElement {
+    div()
+        .relative()
+        .child(element)
+        .child(div().absolute().top_0().left_0().size_full().occlude())
+        .into_any_element()
+}
+
+/// The whole chain for `key`: each scope's value, which one is in use, and a
+/// way to that scope (S8, "Where this value comes from").
+fn chain_view(view: &ScopeView, key: &'static str, row_id: &str) -> Div {
+    let scope = view.scope();
+    let links: Vec<_> = super::scope::chain(&view.resolution, key)
+        .into_iter()
+        .filter(|l| l.scope <= scope || (l.scope == Scope::Repo && l.value.is_some()))
+        .collect();
+    let winner = links
+        .iter()
+        .rposition(|l| l.value.is_some())
+        .unwrap_or_default();
+    let additive = ADDITIVE.contains(&key);
+    let mut row = div()
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap(px(6.0));
+    for (i, link) in links.iter().enumerate() {
+        if i > 0 {
+            row = row.child(
+                div()
+                    .text_size(px(TEXT_XS))
+                    .text_color(theme().text_ghost)
+                    .child("\u{2192}"),
+            );
+        }
+        let used = if additive {
+            link.value.is_some()
+        } else {
+            i == winner
+        };
+        let value = match &link.value {
+            Some(v) => super::scope::describe(key, Some(v)),
+            None => "not set".into(),
+        };
+        let go = match link.scope {
+            Scope::Allele if scope != Scope::Allele => Some(Target::Allele),
+            Scope::Workspace if scope == Scope::Project => view
+                .target
+                .workspace()
+                .map(|f| Target::Workspace(f.to_path_buf())),
+            _ => None,
+        };
+        let note = match (&go, used) {
+            (Some(_), true) => "in use \u{b7} go there \u{203a}",
+            (Some(_), false) => "go there \u{203a}",
+            (None, true) if link.scope == scope => "in use \u{b7} set here",
+            (None, true) => "in use",
+            (None, false) if link.scope == scope => "inherits",
+            (None, false) => "",
+        };
+        let window = view.window.clone();
+        let step_id = format!("{row_id}-chain-{}", link.scope as usize);
+        let mut step = div()
+            .id(SharedString::from(step_id.clone()))
+            .debug_selector(move || step_id)
+            .flex()
+            .flex_col()
+            .gap(px(1.0))
+            .min_w(px(120.0))
+            .px(px(10.0))
+            .py(px(6.0))
+            .rounded(px(6.0))
+            .border_1()
+            .border_color(if used {
+                theme().accent
+            } else {
+                with_alpha(theme().border_subtle, 0.8)
+            })
+            .bg(if used {
+                with_alpha(theme().accent, 0.08)
+            } else {
+                theme().bg_sunken
+            })
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .justify_between()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .text_size(px(TEXT_XS))
+                            .text_color(theme().text_primary)
+                            .child(view.name(link.scope)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(TEXT_XS))
+                            .font_family(FONT_MONO)
+                            .text_color(if link.value.is_some() {
+                                theme().text_secondary
+                            } else {
+                                theme().text_ghost
+                            })
+                            .child(value),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(10.0))
+                    .text_color(if used {
+                        theme().accent
+                    } else {
+                        theme().text_faint
+                    })
+                    .child(note),
+            );
+        if let Some(target) = go {
+            step = step
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    cx.stop_propagation();
+                    let target = target.clone();
+                    window
+                        .update(cx, |this, cx| this.set_target(target, cx))
+                        .ok();
+                });
+        }
+        row = row.child(step);
+    }
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(4.0))
+        .child(
+            div()
+                .text_size(px(10.0))
+                .text_color(theme().text_faint)
+                .child("Where this value comes from"),
+        )
+        .child(row)
 }
 
 /// `text` with the words of `query` marked, or plain when there is no query.
@@ -400,6 +723,39 @@ impl PaneFocus {
 
 thread_local! {
     static PANE_FOCUS: RefCell<Option<PaneFocus>> = const { RefCell::new(None) };
+    static SCOPE: RefCell<Option<Rc<ScopeView>>> = const { RefCell::new(None) };
+    static PANE_ALLELE_ONLY: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Run `render` with rows drawn at `view`'s scope (DEV-1512).
+pub(crate) fn with_scope<R>(view: Rc<ScopeView>, render: impl FnOnce() -> R) -> R {
+    struct Reset(Option<Rc<ScopeView>>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            let previous = self.0.take();
+            SCOPE.with(|s| *s.borrow_mut() = previous);
+        }
+    }
+    let previous = SCOPE.with(|s| s.borrow_mut().replace(view));
+    let _reset = Reset(previous);
+    render()
+}
+
+/// Run `render` with its rows belonging to a pane about this Mac, so a row
+/// with no key is Allele-only too (Machines, Sync, Browser, Infrastructure).
+pub(crate) fn with_pane_allele_only<R>(allele_only: bool, render: impl FnOnce() -> R) -> R {
+    let previous = PANE_ALLELE_ONLY.with(|c| c.replace(allele_only));
+    let result = render();
+    PANE_ALLELE_ONLY.with(|c| c.set(previous));
+    result
+}
+
+fn current_scope() -> Option<Rc<ScopeView>> {
+    SCOPE.with(|s| s.borrow().clone())
+}
+
+fn pane_allele_only() -> bool {
+    PANE_ALLELE_ONLY.with(Cell::get)
 }
 
 /// Run `render` with `focus` applied to the pane and rows it builds.
@@ -671,6 +1027,7 @@ pub(crate) fn spec_groups(
             let rows: Vec<AnyElement> = specs
                 .into_iter()
                 .filter_map(&mut build)
+                .filter(SettingRow::shown)
                 .map(IntoElement::into_any_element)
                 .collect();
             if rows.is_empty() {
@@ -705,7 +1062,7 @@ pub(crate) fn step_ladder(ladder: &[u64], current: u64, up: bool) -> u64 {
 /// one-line description of what the pane is for.
 pub(crate) fn pane(
     id: &'static str,
-    title: &'static str,
+    title: impl Into<SharedString>,
     description: impl Into<SharedString>,
     file: Option<AnyElement>,
 ) -> Stateful<Div> {
@@ -738,7 +1095,7 @@ pub(crate) fn pane(
                         .items_center()
                         .justify_between()
                         .gap(px(12.0))
-                        .child(super::widgets::section_title(title))
+                        .child(super::widgets::section_title(title.into()))
                         .children(file),
                 )
                 .child(
@@ -746,8 +1103,57 @@ pub(crate) fn pane(
                         .text_size(px(TEXT_SM))
                         .text_color(theme().text_secondary)
                         .child(description.into()),
-                ),
+                )
+                .children(scope_line()),
         )
+}
+
+/// Under a pane's description below Allele: whose values these are, and
+/// where the rest come from.
+fn scope_line() -> Option<Div> {
+    let view = current_scope()?;
+    let line = match view.scope() {
+        Scope::Allele => return None,
+        Scope::Workspace => format!(
+            "Showing {}'s values. Anything not set here comes from Allele.",
+            view.name(Scope::Workspace)
+        ),
+        Scope::Project | Scope::Repo => format!(
+            "Showing {}'s values. Anything not set here comes from {}.",
+            view.name(Scope::Project),
+            match view.target.workspace() {
+                Some(_) => view.name(Scope::Workspace),
+                None => "Allele".into(),
+            }
+        ),
+    };
+    Some(
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(6.0))
+            .text_size(px(TEXT_XS))
+            .text_color(theme().accent)
+            .child(div().size(px(6.0)).rounded_full().bg(theme().accent))
+            .child(line),
+    )
+}
+
+/// The file the scope being shown is saved in, when it is not Allele's.
+pub(crate) fn scope_file() -> Option<Option<std::path::PathBuf>> {
+    let view = current_scope()?;
+    Some(match &view.target {
+        Target::Allele
+        | Target::Project {
+            workspace: None, ..
+        } => None,
+        Target::Workspace(file)
+        | Target::Project {
+            workspace: Some(file),
+            ..
+        } => Some(file.clone()),
+    })
 }
 
 #[cfg(test)]
