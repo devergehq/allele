@@ -9,7 +9,9 @@
 
 use gpui::*;
 
-use super::widgets::{card, input_frame, labeled_row, section_note, section_title};
+use super::row::{button, pane, spec_groups, text_field, SettingRow, Source};
+use super::search::SettingSpec;
+use super::widgets::{input_frame, labeled_row, section_note};
 use super::SettingsWindowState;
 use crate::settings::SyncSettings;
 use crate::sync::crypto::{self, DataKey, KEYRING_OBJECT_KEY};
@@ -18,6 +20,70 @@ use crate::sync::store::SyncStore;
 use crate::text_input::{TextInput, TextInputEvent};
 use crate::theme::theme;
 use crate::AppState;
+
+const PROFILE: SettingSpec = SettingSpec {
+    id: "sync-profile",
+    group: "Bucket",
+    label: "AWS profile",
+    help: "A profile in ~/.aws/credentials. Allele stores no credentials; keep the \
+           profile's session valid.",
+    key: Some("sync.profile"),
+    keywords: &["aws", "credentials", "profile", "s3", "sync"],
+};
+const BUCKET: SettingSpec = SettingSpec {
+    id: "sync-bucket",
+    group: "Bucket",
+    label: "Bucket",
+    help: "The S3 bucket sessions are pushed to.",
+    key: Some("sync.bucket"),
+    keywords: &[
+        "s3", "bucket", "store", "sync", "backup", "restore", "remote", "share",
+    ],
+};
+const ENDPOINT: SettingSpec = SettingSpec {
+    id: "sync-endpoint",
+    group: "Bucket",
+    label: "Endpoint",
+    help: "For an S3-compatible store that is not AWS: R2, MinIO or a NAS.",
+    key: Some("sync.endpoint"),
+    keywords: &["endpoint", "r2", "minio", "nas", "cloudflare"],
+};
+const REGION: SettingSpec = SettingSpec {
+    id: "sync-region",
+    group: "Bucket",
+    label: "Region",
+    help: "The bucket's region. Test connection fills it in.",
+    key: Some("sync.region"),
+    keywords: &["region", "aws"],
+};
+const TEST: SettingSpec = SettingSpec {
+    id: "sync-test",
+    group: "Bucket",
+    label: "Connection",
+    help: "Checks the profile can reach the bucket, and finds its region.",
+    key: None,
+    keywords: &["test", "connection", "connect"],
+};
+const ENCRYPTION: SettingSpec = SettingSpec {
+    id: "sync-encryption",
+    group: "Encryption",
+    label: "End-to-end encryption",
+    help: "A passphrase wraps this device's key in the bucket. The key itself stays in the \
+           macOS Keychain, so the bucket only ever holds ciphertext.",
+    key: None,
+    keywords: &[
+        "encryption",
+        "passphrase",
+        "keychain",
+        "key",
+        "e2e",
+        "age",
+        "unlock",
+    ],
+};
+
+/// Every Sync row, in pane order (DEV-1513).
+pub(super) const SETTINGS: &[SettingSpec] = &[PROFILE, BUCKET, ENDPOINT, REGION, TEST, ENCRYPTION];
 
 /// Result of the last connection test.
 enum TestStatus {
@@ -118,22 +184,18 @@ impl SyncSection {
         let profile_input = mk(
             cx,
             &settings.profile.clone().unwrap_or_default(),
-            "AWS profile (e.g. deverge-sandbox)",
+            "Profile name",
         );
         let bucket_input = mk(
             cx,
             &settings.bucket.clone().unwrap_or_default(),
             "Bucket name",
         );
-        let endpoint_input = mk(
-            cx,
-            &settings.endpoint.clone().unwrap_or_default(),
-            "Custom endpoint (R2/MinIO/NAS) — leave blank for AWS",
-        );
+        let endpoint_input = mk(cx, &settings.endpoint.clone().unwrap_or_default(), "AWS");
         let region_input = mk(
             cx,
             &settings.region.clone().unwrap_or_default(),
-            "Bucket region (e.g. ap-southeast-2)",
+            "e.g. ap-southeast-2",
         );
 
         let passphrase_input = cx.new(|cx| TextInput::new(cx, "", "Sync passphrase").masked());
@@ -505,7 +567,9 @@ impl SyncSection {
         }
     }
 
-    fn encryption_card(&self, cx: &mut Context<SettingsWindowState>) -> AnyElement {
+    /// Where this device is in setting up end-to-end encryption, with the
+    /// form for its next step.
+    fn encryption_body(&self, cx: &mut Context<SettingsWindowState>) -> AnyElement {
         let t = theme();
         let body: AnyElement = match self.enc_state {
             EncState::Unknown => div()
@@ -534,92 +598,74 @@ impl SyncSection {
             EncState::NeedsUnlock => self.unlock_form(cx),
         };
 
-        card()
-            .child(section_title("Encryption"))
-            .child(body)
-            .into_any_element()
+        body
+    }
+
+    /// The row `id` names, built as the pane shows it.
+    pub(super) fn setting(
+        &self,
+        id: &str,
+        cx: &mut Context<SettingsWindowState>,
+    ) -> Option<SettingRow> {
+        let field = |spec: &'static SettingSpec, input: &Entity<TextInput>| {
+            SettingRow::of(spec).control(text_field(input.clone()))
+        };
+        let row = match id {
+            id if id == PROFILE.id => field(&PROFILE, &self.profile_input),
+            id if id == BUCKET.id => field(&BUCKET, &self.bucket_input),
+            id if id == REGION.id => field(&REGION, &self.region_input),
+            id if id == ENDPOINT.id => {
+                let typed = self.endpoint_input.read(cx).text().trim().to_string();
+                let input = self.endpoint_input.clone();
+                field(&ENDPOINT, &self.endpoint_input)
+                    .source(Source::of(&typed.is_empty(), &true, |_| "AWS".to_string()))
+                    .on_reset(cx.listener(move |this, _, _, cx| {
+                        input.update(cx, |i, cx| i.set_text_silent("", cx));
+                        this.sync.persist(&this.app, cx);
+                        cx.notify();
+                    }))
+            }
+            id if id == TEST.id => {
+                let (status_text, status_color) = match &self.status {
+                    TestStatus::Idle => (String::new(), theme().text_faint),
+                    TestStatus::Testing => ("Testing\u{2026}".to_string(), theme().text_secondary),
+                    TestStatus::Ok(region) => {
+                        (format!("Connected, region {region}"), theme().success)
+                    }
+                    TestStatus::Failed(msg) => (msg.clone(), theme().danger),
+                };
+                let mut row = SettingRow::of(&TEST).control(button(
+                    "sync-test-connection",
+                    "Test connection",
+                    cx.listener(|this, _, _, cx| {
+                        let app = this.app.clone();
+                        this.sync.test_connection(app, cx);
+                    }),
+                ));
+                if !status_text.is_empty() {
+                    row = row.body(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(status_color)
+                            .child(status_text),
+                    );
+                }
+                row
+            }
+            id if id == ENCRYPTION.id => SettingRow::of(&ENCRYPTION).body(self.encryption_body(cx)),
+            _ => return None,
+        };
+        Some(row)
     }
 
     pub(super) fn render(&self, cx: &mut Context<SettingsWindowState>) -> impl IntoElement {
-        let (status_text, status_color) = match &self.status {
-            TestStatus::Idle => (String::new(), theme().text_faint),
-            TestStatus::Testing => ("Testing…".to_string(), theme().text_secondary),
-            TestStatus::Ok(region) => (format!("✓ Connected — region {region}"), theme().success),
-            TestStatus::Failed(msg) => (format!("✗ {msg}"), theme().danger),
-        };
-
-        let test_button = Self::button(
-            "sync-test-connection",
-            "Test connection",
-            theme().accent,
-            theme().text_on_accent,
-        )
-        .hover(|s| s.bg(theme().lavender))
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(|this, _event, _window, cx| {
-                cx.stop_propagation();
-                let app = this.app.clone();
-                this.sync.test_connection(app, cx);
-            }),
+        let pane = pane(
+            "sync-pane",
+            "Sync",
+            "Push a session (its row and Claude conversation) from this Mac and resume it on \
+             another, through an S3-compatible bucket.",
+            super::settings_file_link(cx),
         );
-
-        div()
-            .id("sync-pane")
-            // The section fills the window and scrolls inside it. Without
-            // `min_h`, `min-height: auto` stops this flex item shrinking below
-            // its content, so it lays out at content height — taller than the
-            // window — and `overflow_y_scroll` above has nothing to scroll,
-            // leaving the lower fields clipped and unreachable. See DEV-399.
-            .h_full()
-            .min_h(px(0.0))
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_w(px(0.0))
-            .overflow_y_scroll()
-            .p(px(20.0))
-            .gap(px(12.0))
-            .child(section_title("Session Sync"))
-            .child(section_note(
-                "Push a session (its list row + Claude conversation) from this Mac and \
-                     resume it on another, via an S3-compatible bucket. No credentials are \
-                     stored — supply an AWS profile name; sync resolves it from \
-                     ~/.aws/credentials. Keep the profile's session valid.",
-            ))
-            .child(
-                card()
-                    .child(labeled_row(
-                        "Profile",
-                        input_frame(self.profile_input.clone()),
-                    ))
-                    .child(labeled_row(
-                        "Bucket",
-                        input_frame(self.bucket_input.clone()),
-                    ))
-                    .child(labeled_row(
-                        "Endpoint",
-                        input_frame(self.endpoint_input.clone()),
-                    ))
-                    .child(labeled_row(
-                        "Region",
-                        input_frame(self.region_input.clone()),
-                    ))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(10.0))
-                            .child(test_button)
-                            .child(
-                                div()
-                                    .text_size(px(11.0))
-                                    .text_color(status_color)
-                                    .child(status_text),
-                            ),
-                    ),
-            )
-            .child(self.encryption_card(cx))
+        spec_groups(pane, SETTINGS, |spec| self.setting(spec.id, cx))
     }
 }

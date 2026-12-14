@@ -358,8 +358,20 @@ mod tests {
 
     #[test]
     fn panes_not_on_rows_are_found_by_their_keywords() {
-        assert_eq!(panes("traefik"), [Section::Infrastructure]);
-        assert!(ids("traefik").is_empty());
+        // General is the one pane left off rows (its update panel lives in
+        // `update::ui`).
+        assert_eq!(panes("upgrade"), [Section::General]);
+        assert!(ids("upgrade").is_empty());
+    }
+
+    #[test]
+    fn the_last_panes_answer_with_rows() {
+        assert_eq!(ids("traefik").first(), Some(&"base-infra"));
+        assert_eq!(ids("external_editor_command"), ["external-editor"]);
+        assert!(ids("chrome").contains(&"browser-integration"));
+        assert!(ids("passphrase").contains(&"sync-encryption"));
+        assert!(ids("haiku").contains(&"naming-claude-model"));
+        assert!(ids("default agent").contains(&"default-agent"));
     }
 
     #[test]

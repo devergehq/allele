@@ -1,11 +1,33 @@
-//! Browser settings section — the Chrome tab-integration toggle.
+//! Settings → Browser: linking each session to a Chrome tab (DEV-1511 moves
+//! it onto a row).
 
 use gpui::*;
 
-use super::widgets::{card, section_note, section_title, toggle_switch};
-use super::SettingsWindowState;
-use crate::theme::theme;
-use crate::AppState;
+use super::row::{pane, spec_groups, switch, SettingRow, Source};
+use super::search::SettingSpec;
+use super::{push, SettingsWindowState};
+use crate::SettingsAction;
+
+const CHROME: SettingSpec = SettingSpec {
+    id: "browser-integration",
+    group: "Chrome",
+    label: "Link sessions to Chrome tabs",
+    help: "Switching sessions brings its tab forward, and a new session opens a tab at the \
+           project's allele.json preview URL. Uses AppleScript against your Chrome; the first \
+           use asks for Automation permission. Off, preview URLs open in your default browser.",
+    key: Some("browser_integration_enabled"),
+    keywords: &[
+        "browser",
+        "chrome",
+        "tab",
+        "preview",
+        "applescript",
+        "automation",
+    ],
+};
+
+/// Every Browser row, in pane order (DEV-1513).
+pub(super) const SETTINGS: &[SettingSpec] = &[CHROME];
 
 /// Owns the mirrored browser-integration toggle.
 pub(super) struct BrowserSection {
@@ -17,70 +39,52 @@ impl BrowserSection {
         Self { enabled }
     }
 
-    fn push(&self, app: &WeakEntity<AppState>, cx: &mut Context<SettingsWindowState>) {
-        let value = self.enabled;
-        app.update(cx, |state: &mut AppState, cx| {
-            state.pending_action =
-                Some(crate::SettingsAction::UpdateBrowserIntegration(value).into());
-            cx.notify();
-        })
-        .ok();
+    fn set(
+        &mut self,
+        enabled: bool,
+        app: &WeakEntity<crate::AppState>,
+        cx: &mut Context<SettingsWindowState>,
+    ) {
+        self.enabled = enabled;
+        push(SettingsAction::UpdateBrowserIntegration(enabled), app, cx);
+        cx.notify();
+    }
+
+    /// The row `id` names, built as the pane shows it.
+    pub(super) fn setting(
+        &self,
+        id: &str,
+        cx: &mut Context<SettingsWindowState>,
+    ) -> Option<SettingRow> {
+        if id != CHROME.id {
+            return None;
+        }
+        let enabled = self.enabled;
+        Some(
+            SettingRow::of(&CHROME)
+                .control(switch(
+                    "browser-toggle",
+                    enabled,
+                    cx.listener(move |this, _, _, cx| {
+                        let app = this.app.clone();
+                        this.browser.set(!enabled, &app, cx);
+                    }),
+                ))
+                .source(Source::of_bool(enabled, false))
+                .on_reset(cx.listener(|this, _, _, cx| {
+                    let app = this.app.clone();
+                    this.browser.set(false, &app, cx);
+                })),
+        )
     }
 
     pub(super) fn render(&self, cx: &mut Context<SettingsWindowState>) -> impl IntoElement {
-        let enabled = self.enabled;
-        let toggle = div()
-            .id("browser-toggle")
-            .cursor_pointer()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(8.0))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _event, _window, cx| {
-                    this.browser.enabled = !this.browser.enabled;
-                    this.browser.push(&this.app, cx);
-                    cx.notify();
-                }),
-            )
-            .child(toggle_switch("browser-knob", enabled))
-            .child(
-                div()
-                    .text_size(px(12.0))
-                    .text_color(theme().text_primary)
-                    .child(if enabled { "Enabled" } else { "Disabled" }),
-            );
-
-        div()
-            .id("browser-pane")
-            // The section fills the window and scrolls inside it. Without
-            // `min_h`, `min-height: auto` stops this flex item shrinking below
-            // its content, so it lays out at content height — taller than the
-            // window — and `overflow_y_scroll` above has nothing to scroll,
-            // leaving the lower fields clipped and unreachable. See DEV-399.
-            .h_full()
-            .min_h(px(0.0))
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_w(px(0.0))
-            // Horizontal stays clipped as before; vertical scrolls so a short
-            // window can still reach the bottom of the section (DEV-399).
-            .overflow_x_hidden()
-            .overflow_y_scroll()
-            .p(px(20.0))
-            .gap(px(12.0))
-            .child(section_title("Browser"))
-            .child(section_note(
-                "Link each Allele session to a tab in your running \
-                     Google Chrome. Switching sessions activates the \
-                     matching tab; new sessions open a tab at the project's \
-                     allele.json preview URL. Uses AppleScript against your \
-                     real Chrome (first use prompts for Automation \
-                     permission). When disabled, preview URLs fall back to \
-                     your system default browser.",
-            ))
-            .child(card().child(toggle))
+        let pane = pane(
+            "browser-pane",
+            "Browser",
+            "Keep each session beside its own browser tab.",
+            super::settings_file_link(cx),
+        );
+        spec_groups(pane, SETTINGS, |spec| self.setting(spec.id, cx))
     }
 }
