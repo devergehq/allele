@@ -23,7 +23,8 @@
 //! `ALLELE_UPDATE_TEST_ZIP=/path/Allele-vX.Y.Z-macos.zip` (with its `.sha256`
 //! beside it) turns the updater on with that zip as the only source, and
 //! skips the team check. `ALLELE_UPDATE_TEST_AUTO=update-now` (or `quit`)
-//! then acts on the staged update without a click, and `confirm` opens the
+//! then acts on the staged update without a click (`update-now-after-10s`
+//! waits first, to leave time to tamper with it), and `confirm` opens the
 //! Quit and update confirmation so it can be looked at. Release builds ignore
 //! both variables.
 
@@ -513,6 +514,17 @@ fn test_auto(state: &mut AppState, cx: &mut Context<AppState>) {
         Ok("update-now") => {
             info!("update: {TEST_AUTO_ENV}=update-now");
             quit_and_update(state, cx);
+        }
+        Ok("update-now-after-10s") => {
+            // Time to tamper with the staged app first (DEV-1498 tests).
+            info!("update: {TEST_AUTO_ENV}=update-now-after-10s");
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_secs(10))
+                    .await;
+                this.update(cx, quit_and_update).ok();
+            })
+            .detach();
         }
         Ok("quit") => {
             info!("update: {TEST_AUTO_ENV}=quit");
