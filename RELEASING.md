@@ -135,13 +135,15 @@ receive them.
 Keep the `.p12`, its password and the `.p8` in 1Password. Apple lets you download the
 `.p8` only once, and only the Account Holder can create Developer ID certificates. Set
 the secrets from the terminal. A `gh secret set` without a pipe prompts for the value,
-so nothing lands in shell history:
+so nothing lands in shell history. The commands call macOS's own `/usr/bin/base64`
+because Homebrew's `base64`, if it comes first on `PATH`, rejects `-i`; the pipe then
+hands `gh secret set` nothing, and it saves an empty secret without complaint:
 
 ```sh
-base64 -i DeveloperID.p12 | gh secret set MACOS_CERT_P12 -R devergehq/allele
+/usr/bin/base64 -i DeveloperID.p12 | gh secret set MACOS_CERT_P12 -R devergehq/allele
 gh secret set MACOS_CERT_PASSWORD -R devergehq/allele
 gh secret set APPLE_TEAM_ID       -R devergehq/allele
-base64 -i AuthKey_XXXX.p8 | gh secret set ASC_KEY_P8 -R devergehq/allele
+/usr/bin/base64 -i AuthKey_XXXX.p8 | gh secret set ASC_KEY_P8 -R devergehq/allele
 gh secret set ASC_KEY_ID          -R devergehq/allele
 gh secret set ASC_ISSUER_ID       -R devergehq/allele
 ```
