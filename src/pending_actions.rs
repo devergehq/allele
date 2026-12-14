@@ -1493,16 +1493,6 @@ impl AppState {
                 self.user_settings.naming = config;
                 self.mark_settings_dirty();
             }
-            SettingsAction::UpdateProjectSettings {
-                project_idx,
-                settings,
-            } => {
-                *skip_refocus = true;
-                if let Some(project) = self.projects.get_mut(project_idx) {
-                    project.settings = settings;
-                }
-                self.mark_settings_dirty();
-            }
             SettingsAction::UpdateMachineName(name) => {
                 *skip_refocus = true;
                 self.user_settings.remote.machine_name = non_blank(name);
@@ -1753,7 +1743,7 @@ mod tests {
     use crate::app_state::fixture::{Fixture, FixtureSpec};
     use crate::project::Project;
     use crate::session::Session;
-    use crate::settings::{ProjectSettings, Settings};
+    use crate::settings::Settings;
     use crate::state::ArchivedSession;
     use gpui::TestAppContext;
     use std::path::PathBuf;
@@ -1897,35 +1887,6 @@ mod tests {
         );
         assert_eq!(fx.settings.save_count(), 1);
         assert_eq!(fx.state.save_count(), 1);
-    }
-
-    /// Settings family. Per-project orchestration settings live in
-    /// settings.json; state.json must not be touched.
-    #[gpui::test]
-    fn update_project_settings_persists_to_settings_json_only(cx: &mut TestAppContext) {
-        let fx = Fixture::with_projects(vec![project_named("alpha")], cx);
-
-        let dirty = fx.dispatch(
-            SettingsAction::UpdateProjectSettings {
-                project_idx: 0,
-                settings: ProjectSettings {
-                    default_branch: Some("develop".into()),
-                    ..ProjectSettings::default()
-                },
-            },
-            cx,
-        );
-
-        assert_eq!(dirty, (false, true));
-
-        fx.checkpoint(cx);
-
-        let saved = fx.settings.snapshot();
-        assert_eq!(
-            saved.projects[0].settings.default_branch.as_deref(),
-            Some("develop")
-        );
-        assert_eq!(fx.state.save_count(), 0);
     }
 
     /// Settings family (DEV-1159). The machine name persists to

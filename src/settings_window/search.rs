@@ -11,10 +11,9 @@
 //! A pane that has not moved onto rows yet is still found as a whole, by its
 //! name and its `Section::keywords`, and its result opens the pane.
 //!
-//! Results are grouped by [`Scope`]. Only [`Scope::Allele`] exists until
-//! DEV-1512 adds workspace and project scopes; those add variants and the
-//! rows each scope holds, and the grouping, counting and rendering here
-//! already iterate over whatever groups `search` returns.
+//! Results are grouped by [`Scope`]. `search` puts every hit under Allele;
+//! below Allele the window splits them into the scope it shows and Allele
+//! (DEV-1512, `SettingsWindowState::scoped_results`).
 
 use std::ops::Range;
 
@@ -57,21 +56,9 @@ impl SettingSpec {
     }
 }
 
-/// Where a result's value lives. DEV-1512 adds the current workspace and its
-/// projects, which sort after Allele in that order.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) enum Scope {
-    Allele,
-}
-
-impl Scope {
-    /// The heading over this scope's results.
-    pub(super) fn heading(self) -> &'static str {
-        match self {
-            Scope::Allele => "Allele",
-        }
-    }
-}
+/// Where a result's value lives: the scope being shown, or Allele for what
+/// only Allele can set. The window regroups by the scope it shows (DEV-1512).
+pub(super) use crate::workspace::resolve::Scope;
 
 /// One search result.
 #[derive(Clone, Copy, Debug)]

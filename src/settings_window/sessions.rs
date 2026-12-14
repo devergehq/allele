@@ -5,8 +5,8 @@
 
 use gpui::*;
 
-use super::row::{group, on_off, step_ladder, stepper, switch, SettingRow, Source};
-use super::search::{grouped, SettingSpec};
+use super::row::{on_off, step_ladder, stepper, switch, SettingRow, Source};
+use super::search::SettingSpec;
 use super::widgets::input_frame;
 use super::{push, SettingsWindowState};
 use crate::archive_retention::MAX_RETENTION_DAYS_IN_UI;
@@ -107,7 +107,12 @@ pub(super) const SETTINGS: &[SettingSpec] = &[
 
 /// Mirrors the Sessions settings and pushes each edit back to the app.
 pub(super) struct SessionsSection {
+    /// The cleanup paths this scope edits: all of Allele's at Allele scope,
+    /// only the scope's own below it.
     cleanup_paths: Vec<String>,
+    /// Below Allele, the paths that come from above, counted by where they
+    /// come from ("7 from Allele"), shown collapsed (DEV-1512).
+    cleanup_inherited: Vec<(String, usize)>,
     draft_input: Entity<TextInput>,
     git_pull_before_new_session: bool,
     pub(super) promote_attention_sessions: bool,
@@ -135,6 +140,7 @@ impl SessionsSection {
 
         Self {
             cleanup_paths: settings.session_cleanup_paths.clone(),
+            cleanup_inherited: Vec::new(),
             draft_input,
             git_pull_before_new_session: settings.git_pull_before_new_session,
             promote_attention_sessions: settings.promote_attention_sessions,
@@ -146,6 +152,13 @@ impl SessionsSection {
             drawer_park_idle_mins: settings.drawer_park_idle_mins,
             defaults: Settings::default(),
         }
+    }
+
+    /// Below Allele: this scope's own cleanup paths, and how many come from
+    /// each scope above.
+    pub(super) fn set_cleanup_scope(&mut self, own: Vec<String>, inherited: Vec<(String, usize)>) {
+        self.cleanup_paths = own;
+        self.cleanup_inherited = inherited;
     }
 
     /// Rows whose value differs from Allele's default, for the nav badge.
@@ -331,16 +344,7 @@ impl SessionsSection {
             "How new sessions start, how idle ones fade, and how long discarded ones are kept.",
             super::settings_file_link(cx),
         );
-        grouped(SETTINGS)
-            .into_iter()
-            .fold(pane, |pane, (heading, specs)| {
-                let rows = specs
-                    .iter()
-                    .filter_map(|spec| self.setting(spec.id, cx))
-                    .map(IntoElement::into_any_element)
-                    .collect();
-                pane.child(group(heading, rows))
-            })
+        super::row::spec_groups(pane, SETTINGS, |spec| self.setting(spec.id, cx))
     }
 
     fn retention_row(&self, source: Source, cx: &mut Context<SettingsWindowState>) -> SettingRow {
@@ -393,6 +397,21 @@ impl SessionsSection {
             .flex_wrap()
             .items_center()
             .gap(px(6.0));
+        for (from, n) in &self.cleanup_inherited {
+            chips = chips.child(
+                div()
+                    .px(px(8.0))
+                    .py(px(2.0))
+                    .rounded(px(5.0))
+                    .border_1()
+                    .border_color(theme().border_subtle)
+                    .text_size(px(11.0))
+                    .font_family(FONT_MONO)
+                    .text_color(theme().text_faint)
+                    .child(format!("{n} from {from}")),
+            );
+        }
+        let own_tint = !self.cleanup_inherited.is_empty();
         for (idx, path) in self.cleanup_paths.iter().enumerate() {
             chips = chips.child(
                 div()
@@ -404,7 +423,11 @@ impl SessionsSection {
                     .pr(px(4.0))
                     .py(px(2.0))
                     .rounded(px(5.0))
-                    .bg(theme().bg_surface)
+                    .bg(if own_tint {
+                        crate::theme::with_alpha(theme().accent, 0.12)
+                    } else {
+                        theme().bg_surface
+                    })
                     .border_1()
                     .border_color(theme().border_subtle)
                     .child(

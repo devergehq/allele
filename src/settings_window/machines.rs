@@ -446,7 +446,11 @@ impl MachinesSection {
                         rows.extend(super::pairing::peer_rows(status, self.confirm_remove, cx));
                     }
                 }
-                rows.extend(self.setting(spec.id, cx).map(IntoElement::into_any_element));
+                rows.extend(
+                    self.setting(spec.id, cx)
+                        .filter(SettingRow::shown)
+                        .map(IntoElement::into_any_element),
+                );
             }
             if rows.is_empty() {
                 continue;
