@@ -11,6 +11,7 @@ use std::time::Duration;
 use gpui::*;
 
 use super::row::{switch, SettingRow, Source};
+use super::search::SettingSpec;
 use super::widgets::{card, input_frame};
 use super::SettingsWindowState;
 use crate::remote::pairing::{HostView, Outcome, PairingRequest};
@@ -44,16 +45,14 @@ pub(super) fn approval_banner(
     )
 }
 
-/// The "Paired machines" rows: the remote-connections switch, each paired
-/// Mac with its access and Remove, then pairing a new one.
-pub(super) fn paired_rows(
+/// Each paired Mac with its access and Remove, after a line if peers.json
+/// cannot be read. These are data, not settings, so search does not list them.
+pub(super) fn peer_rows(
     status: &RemoteStatus,
-    allow: bool,
-    code_input: &Entity<TextInput>,
     confirm_remove: Option<PeerId>,
     cx: &mut Context<SettingsWindowState>,
 ) -> Vec<AnyElement> {
-    let mut rows = vec![allow_row(status, allow, cx)];
+    let mut rows = Vec::new();
     if let Some(e) = &status.peers_error {
         rows.push(
             SettingRow::new("peers-error", "Paired machines could not be read")
@@ -66,15 +65,16 @@ pub(super) fn paired_rows(
     for (i, peer) in status.peers.iter().enumerate() {
         rows.push(peer_row(i, peer, confirm_remove == Some(peer.peer.id), cx));
     }
-    rows.push(pair_row(status, code_input, cx));
     rows
 }
 
-fn allow_row(
+/// *Allow remote connections*, with whether paired Macs can connect now.
+pub(super) fn allow_row(
+    spec: &'static SettingSpec,
     status: &RemoteStatus,
     allow: bool,
     cx: &mut Context<SettingsWindowState>,
-) -> AnyElement {
+) -> SettingRow {
     let state = match (allow, status.listening) {
         (true, true) => Some(("Paired machines can connect.", theme().success)),
         (true, false) => Some(("Starting\u{2026}", theme().text_faint)),
@@ -90,12 +90,7 @@ fn allow_row(
     if let Some(e) = &status.error {
         body = body.child(danger_line(e.clone()));
     }
-    SettingRow::new("allow-remote", "Allow remote connections")
-        .help(
-            "Off means no paired Mac can connect. Pairing still works. Turns on by itself \
-             when you approve your first Mac.",
-        )
-        .key("remote.allow_connections")
+    SettingRow::of(spec)
         .control(switch(
             "allow-remote-toggle",
             allow,
@@ -108,7 +103,6 @@ fn allow_row(
         .on_reset(cx.listener(|this, _, _, cx| {
             this.push_settings(SettingsAction::SetAllowRemoteConnections(false), cx);
         }))
-        .into_any_element()
 }
 
 /// One paired Mac: when it was paired, whether it is connected, the start
@@ -200,20 +194,18 @@ fn peer_row(
 
 /// "Pair a new machine": enter another Mac's code, or show this Mac's. A
 /// pairing under way shows its step under the row.
-fn pair_row(
+pub(super) fn pair_row(
+    spec: &'static SettingSpec,
     status: &RemoteStatus,
     code_input: &Entity<TextInput>,
     cx: &mut Context<SettingsWindowState>,
-) -> AnyElement {
+) -> SettingRow {
     let host_idle = matches!(
         status.host,
         HostView::Idle | HostView::AwaitingApproval { .. }
     );
     let client_idle = matches!(status.client, ClientView::Idle | ClientView::Failed(_));
-    let mut row = SettingRow::new("pair-new", "Pair a new machine").help(
-        "Enter the code another Mac is showing, or show this Mac's code there. Nothing is \
-         trusted until it is approved. A code works once and expires after five minutes.",
-    );
+    let mut row = SettingRow::of(spec);
     let mut body = div().flex().flex_col().gap(px(10.0));
     let mut has_body = false;
     if host_idle && client_idle {
@@ -261,7 +253,7 @@ fn pair_row(
     if has_body {
         row = row.body(body);
     }
-    row.into_any_element()
+    row
 }
 
 /// This Mac's side of a pairing under way, if one is.

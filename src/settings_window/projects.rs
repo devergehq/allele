@@ -6,8 +6,9 @@
 
 use gpui::*;
 
-use super::repo_defaults::RepoDefaultsSection;
+use super::repo_defaults::{RepoDefaultsSection, DEFAULT_BASE_BRANCH, DEFAULT_REMOTE};
 use super::row::{group, rows_card, ChipTone, SettingRow};
+use super::search::SettingSpec;
 use super::widgets::input_frame;
 use super::SettingsWindowState;
 use crate::icon::{icon, name as icons};
@@ -48,6 +49,36 @@ fn remove_path_prepend(settings: &mut crate::settings::ProjectSettings, idx: usi
         settings.path_prepend.remove(idx);
     }
 }
+
+/// What a project can set for itself. Not a row of its own: each project's
+/// values open under its *Edit*. It stands for them in search, so "startup"
+/// or "env" still finds this pane.
+const PROJECT_OWN: SettingSpec = SettingSpec {
+    id: "project-own-settings",
+    group: "Projects",
+    label: "Each project's own settings",
+    help: "Startup and shutdown commands, drawer terminals, environment and PATH. Edit a \
+           project to set them; allele.json in its repo wins where it sets a value.",
+    key: None,
+    keywords: &[
+        "project",
+        "repository",
+        "repo",
+        "per-project",
+        "orchestration",
+        "precedence",
+        "source",
+        "terminal",
+        "env",
+        "variable",
+        "config",
+        "allele.json",
+    ],
+};
+
+/// Every Projects row search knows, in pane order (DEV-1513). The projects
+/// themselves are data, listed under [`PROJECT_OWN`]'s heading.
+pub(super) const SETTINGS: &[SettingSpec] = &[DEFAULT_REMOTE, DEFAULT_BASE_BRANCH, PROJECT_OWN];
 
 /// Owns the project selection + the startup/shutdown/terminal draft inputs.
 pub(super) struct ProjectsSection {
@@ -288,8 +319,15 @@ impl ProjectsSection {
 
         super::row::pane("projects-pane", "Projects", description, None)
             .child(self.filters(&projects, cx))
-            .child(group("Defaults for every project", repo_defaults.rows(cx)))
-            .child(group("Projects", rows))
+            .child(group(
+                DEFAULT_REMOTE.group,
+                [&DEFAULT_REMOTE, &DEFAULT_BASE_BRANCH]
+                    .iter()
+                    .filter_map(|spec| repo_defaults.setting(spec.id, cx))
+                    .map(IntoElement::into_any_element)
+                    .collect(),
+            ))
+            .child(group(PROJECT_OWN.group, rows))
     }
 
     /// What `source`'s allele.json does, read once per window.

@@ -315,6 +315,24 @@ mod tests {
     }
 
     #[test]
+    fn machines_rows_answer_to_their_words() {
+        assert_eq!(ids("relay"), ["relay-url"]);
+        assert!(ids("pair").contains(&"pair-new"));
+        assert!(ids("computer name").contains(&"machine-name"));
+        assert_eq!(ids("remote.allow_connections"), ["allow-remote"]);
+    }
+
+    #[test]
+    fn projects_rows_answer_to_their_words() {
+        assert_eq!(ids("git_base_branch"), ["default-base-branch"]);
+        assert!(ids("origin").contains(&"default-remote"));
+        // A project's own settings have no row of their own, but still find
+        // the pane by name.
+        assert!(ids("startup").contains(&"project-own-settings"));
+        assert!(ids("path").contains(&"project-own-settings"));
+    }
+
+    #[test]
     fn a_settings_json_key_alone_finds_its_row() {
         assert_eq!(ids("rest_after_hours"), ["rest-after"]);
         assert_eq!(ids("archive_retention_days"), ["archive-retention"]);

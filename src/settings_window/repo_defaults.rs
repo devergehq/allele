@@ -8,11 +8,38 @@
 use gpui::*;
 
 use super::row::{SettingRow, Source};
+use super::search::SettingSpec;
 use super::widgets::input_frame;
 use super::SettingsWindowState;
 use crate::repo_prefs::{RepoPrefs, Resolved};
 use crate::text_input::{TextInput, TextInputEvent};
 use crate::AppState;
+
+pub(super) const DEFAULT_REMOTE: SettingSpec = SettingSpec {
+    id: "default-remote",
+    group: "Defaults for every project",
+    label: "Remote",
+    help: "Used for fetch, rebase and sync. Empty detects the repo's only remote; a repo with \
+           several asks you to choose one.",
+    key: Some("git_remote"),
+    keywords: &["remote", "origin", "upstream", "fetch", "git"],
+};
+pub(super) const DEFAULT_BASE_BRANCH: SettingSpec = SettingSpec {
+    id: "default-base-branch",
+    group: "Defaults for every project",
+    label: "Base branch",
+    help: "Empty detects it from the remote's HEAD, and leaves it unset if that is missing. A \
+           project can name its own.",
+    key: Some("git_base_branch"),
+    keywords: &[
+        "base branch",
+        "default branch",
+        "main",
+        "master",
+        "trunk",
+        "git",
+    ],
+};
 
 /// Placeholder for an empty field: empty means "detect", never `origin`.
 const DETECT: &str = "Detect";
@@ -134,22 +161,24 @@ impl RepoDefaultsSection {
         }
     }
 
-    /// The "Defaults for every project" rows. Empty is the default: it
-    /// detects, so the chip says what Reset goes back to.
-    pub(super) fn rows(&self, cx: &mut Context<SettingsWindowState>) -> Vec<AnyElement> {
-        let row = |id: &'static str,
-                   label: &'static str,
-                   help: &'static str,
-                   key: &'static str,
-                   input: Entity<TextInput>,
-                   cx: &mut Context<SettingsWindowState>| {
-            let source = Source::of(&non_blank(input.read(cx).text()), &None, |_| {
-                DETECT.to_string()
-            });
-            let for_reset = input.clone();
-            SettingRow::new(id, label)
-                .help(help)
-                .key(key)
+    /// The row `id` names, built as the pane shows it. Empty is the default:
+    /// it detects, so the chip says what Reset goes back to.
+    pub(super) fn setting(
+        &self,
+        id: &str,
+        cx: &mut Context<SettingsWindowState>,
+    ) -> Option<SettingRow> {
+        let (spec, input) = match id {
+            id if id == DEFAULT_REMOTE.id => (&DEFAULT_REMOTE, self.remote_input.clone()),
+            id if id == DEFAULT_BASE_BRANCH.id => (&DEFAULT_BASE_BRANCH, self.base_input.clone()),
+            _ => return None,
+        };
+        let source = Source::of(&non_blank(input.read(cx).text()), &None, |_| {
+            DETECT.to_string()
+        });
+        let for_reset = input.clone();
+        Some(
+            SettingRow::of(spec)
                 .control(div().w(px(180.0)).flex().child(input_frame(input)))
                 .source(source)
                 .on_reset(cx.listener(move |this, _, _, cx| {
@@ -157,29 +186,8 @@ impl RepoDefaultsSection {
                     this.repo_defaults.push(&this.app, cx);
                     let selected = this.projects.selected_project();
                     this.repo_defaults.refresh(selected, &this.app, cx);
-                }))
-                .into_any_element()
-        };
-        vec![
-            row(
-                "default-remote",
-                "Remote",
-                "Used for fetch, rebase and sync. Empty detects the repo's only remote; a repo \
-                 with several asks you to choose one.",
-                "git_remote",
-                self.remote_input.clone(),
-                cx,
-            ),
-            row(
-                "default-base-branch",
-                "Base branch",
-                "Empty detects it from the remote's HEAD, and leaves it unset if that is \
-                 missing. A project can name its own.",
-                "git_base_branch",
-                self.base_input.clone(),
-                cx,
-            ),
-        ]
+                })),
+        )
     }
 }
 

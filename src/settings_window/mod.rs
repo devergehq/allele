@@ -67,8 +67,10 @@ const HIGHLIGHT_FOR: Duration = Duration::from_secs(3);
 /// by its [`Section::keywords`].
 const SEARCHABLE: &[(Section, &[SettingSpec])] = &[
     (Section::Sessions, sessions::SETTINGS),
+    (Section::Projects, projects::SETTINGS),
     (Section::Appearance, appearance::SETTINGS),
     (Section::Alerts, alerts::SETTINGS),
+    (Section::Machines, machines::SETTINGS),
 ];
 
 /// Every section in nav order, with its rows when it is on rows. What
@@ -535,6 +537,8 @@ impl SettingsWindowState {
             Section::Sessions => self.sessions.setting(id, cx),
             Section::Appearance => self.appearance.setting(id, cx),
             Section::Alerts => self.alerts.setting(id, cx),
+            Section::Projects => self.repo_defaults.setting(id, cx),
+            Section::Machines => self.machines.setting(id, cx),
             _ => None,
         }
     }
