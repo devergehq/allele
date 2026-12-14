@@ -325,3 +325,17 @@ fn a_closed_workspace_is_edited_in_its_file(cx: &mut TestAppContext) {
     assert_ne!(allele, 6, "settings.json is untouched");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[gpui::test]
+fn a_project_that_goes_takes_its_page_with_it(cx: &mut TestAppContext) {
+    let (fixture, view, vcx) = open_at_alpha(cx);
+    vcx.update(|_, cx| view.update(cx, |this, cx| this.select(Section::ProjectScope, cx)));
+    fixture.update(vcx, |s, _, _| s.projects.clear());
+
+    vcx.update(|_, cx| view.update(cx, |this, cx| this.reload_from_app(cx)));
+
+    let (scope, selected) =
+        vcx.update(|_, cx| (view.read(cx).scope.scope(), view.read(cx).selected));
+    assert_eq!(scope, Scope::Allele);
+    assert_eq!(selected, Section::Projects);
+}

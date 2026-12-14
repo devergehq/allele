@@ -194,6 +194,13 @@ fn update_config(
     cx: &mut Context<SettingsWindowState>,
     edit: impl FnOnce(&mut NamingConfig),
 ) {
+    // At Allele scope start from the app's current config: another window
+    // may have changed it since this pane was built.
+    if this.scope.scope() == crate::workspace::resolve::Scope::Allele {
+        if let Some(app) = this.app.upgrade() {
+            this.naming.config = app.read(cx).user_settings.naming.clone();
+        }
+    }
     edit(&mut this.naming.config);
     let config = this.naming.config.clone();
     push(SettingsAction::UpdateNamingConfig(config), &this.app, cx);

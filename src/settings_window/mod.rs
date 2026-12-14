@@ -500,6 +500,12 @@ impl SettingsWindowState {
         }
         // Nor has the project's resolved remote and base branch.
         self.refresh_project_prefs(cx);
+        // A project that has gone falls back to Allele; its page goes too.
+        if self.selected == Section::ProjectScope
+            && self.scope.scope() != crate::workspace::resolve::Scope::Project
+        {
+            self.selected = Section::Projects;
+        }
         cx.notify();
     }
 }
@@ -816,7 +822,9 @@ fn render_sidebar(
         for section in sections.iter().copied() {
             let row = match results {
                 None => {
-                    let badge = if lower {
+                    // A waiting pairing request is news at any scope.
+                    let waiting = section == Section::Machines && this.machines.waiting();
+                    let badge = if lower && !waiting {
                         scope_ui::set_here_badge(this.scope.set_here(section))
                     } else {
                         nav_badge(this, section)

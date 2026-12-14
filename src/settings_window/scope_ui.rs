@@ -112,8 +112,14 @@ impl ScopeState {
     }
 
     /// `key`'s value as this scope sees it.
+    /// `key` as this scope's controls show it. At project scope that is the
+    /// value that runs, so a row allele.json locks shows allele.json's.
     pub(super) fn value(&self, key: &str) -> Option<serde_json::Value> {
-        scope::effective(&self.resolution, self.scope(), key)
+        let scope = match self.scope() {
+            Scope::Project => Scope::Repo,
+            scope => scope,
+        };
+        scope::effective(&self.resolution, scope, key)
     }
 
     /// The workspace whose projects the project menu lists: the target's,
@@ -197,7 +203,12 @@ impl SettingsWindowState {
             .own_workspace
             .clone()
             .map_or(Target::Allele, Target::Workspace);
-        self.set_target(target, cx);
+        if self.scope.target == target {
+            // Already there: show what the file says now.
+            self.rebuild_sections(cx);
+        } else {
+            self.set_target(target, cx);
+        }
     }
 
     /// Show settings for `target`. The panes are rebuilt with its values.
@@ -253,7 +264,12 @@ impl SettingsWindowState {
             tracing::warn!("settings: could not save at this scope: {e}");
         }
         self.scope.reload(&self.app, cx);
-        if rebuild {
+        // Cleanup paths drop what a scope above already has, so redraw them
+        // from what was saved.
+        let additive = edits
+            .iter()
+            .any(|e| crate::workspace::resolve::ADDITIVE.contains(&e.key.as_str()));
+        if rebuild || additive {
             self.rebuild_sections(cx);
         }
         if edits
