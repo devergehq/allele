@@ -269,6 +269,14 @@ pub fn legacy_clones_root() -> Option<PathBuf> {
     allele_dir().map(|d| d.join("workspaces"))
 }
 
+/// `<root>/.allele/workspaces` — one folder per workspace, each holding only
+/// its `workspace.toml` (DEV-1505). The same folder [`legacy_clones_root`]
+/// names: the DEV-1504 move empties it of session folders, and moves any
+/// sub-directory it finds, which is why a workspace folder holds no others.
+pub fn workspaces_root() -> Option<PathBuf> {
+    allele_dir().map(|d| d.join("workspaces"))
+}
+
 /// `<root>/.allele/trash` — where discarded clones wait out `archive_retention_days`.
 pub fn trash_root() -> Option<PathBuf> {
     allele_dir().map(|d| d.join("trash"))
@@ -362,6 +370,7 @@ mod tests {
             ("state_file", state_file()),
             ("sessions_root", sessions_root()),
             ("legacy_clones_root", legacy_clones_root()),
+            ("workspaces_root", workspaces_root()),
             ("trash_root", trash_root()),
             ("keymap_file", keymap_file()),
             ("agents_guide_file", agents_guide_file()),
@@ -400,6 +409,11 @@ mod tests {
         );
         assert_eq!(
             legacy_clones_root().unwrap(),
+            sandbox.join(".allele").join("workspaces")
+        );
+        // DEV-1505: workspace files live there, under the same root.
+        assert_eq!(
+            workspaces_root().unwrap(),
             sandbox.join(".allele").join("workspaces")
         );
 

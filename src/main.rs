@@ -76,6 +76,7 @@ mod transcript;
 mod trust;
 mod update;
 mod usage;
+mod workspace;
 
 use crate::theme::theme;
 use actions::{ProjectAction, SessionAction, SessionCursor, SettingsAction};

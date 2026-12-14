@@ -18,33 +18,22 @@
 //! [`RepoPrefs::resolve`] adds detection, which runs git, so call it from a
 //! background task, never from render.
 //!
-//! The workspace scope is a hook: [`workspace_layer`] returns `None` until
-//! DEV-1505 adds `workspace.toml`. Everything downstream already takes the
-//! layer into account, so filling that one function is the whole change.
+//! The workspace scope is a workspace's `[settings]` `git_remote` and
+//! `git_base_branch` in its `workspace.toml` (DEV-1505), read by
+//! [`workspace_layer`]. Until a window opens a workspace (DEV-1506), callers
+//! have none to pass, so [`RepoPrefs::for_project`] layers Allele and the
+//! project only; [`RepoPrefs::in_workspace`] is the full three-scope form.
 
 use std::fmt;
 use std::path::Path;
 
 use crate::settings::{ProjectSettings, Settings};
+use crate::workspace::Workspace;
 
-/// Where a configured value was set.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Scope {
-    Allele,
-    Workspace,
-    Project,
-}
-
-impl Scope {
-    /// How a Settings row names the scope ("Set for this project").
-    pub fn label(self) -> &'static str {
-        match self {
-            Scope::Allele => "all projects",
-            Scope::Workspace => "this workspace",
-            Scope::Project => "this project",
-        }
-    }
-}
+/// Where a configured value was set: the one scope type settings resolution
+/// uses (`crate::workspace::resolve`). A remote or base branch is never set
+/// by `allele.json`, so [`Scope::Repo`] does not occur here.
+pub use crate::workspace::resolve::Scope;
 
 /// One scope's own remote and base-branch choices. `None` means the scope
 /// sets nothing and the next scope out (or detection) decides.
@@ -72,14 +61,18 @@ impl ScopePrefs {
     }
 }
 
-/// The workspace scope's choices for a project, if it belongs to a workspace
-/// that sets any.
-///
-/// **Hook for DEV-1505.** No workspace file exists yet, so no workspace sets
-/// anything. When `workspace.toml` lands, read its remote and base branch
-/// here; resolution, display and every caller already honour the layer.
-pub fn workspace_layer(_project: &ProjectSettings) -> Option<ScopePrefs> {
-    None
+/// A workspace's own choices: `git_remote` and `git_base_branch` in its
+/// `[settings]`. `None` when there is no workspace, or it sets neither.
+/// A value of the wrong type is ignored here as it is everywhere else
+/// (`crate::workspace::resolve`), and reported when the workspace loads.
+pub fn workspace_layer(workspace: Option<&Workspace>) -> Option<ScopePrefs> {
+    let settings = &workspace?.settings;
+    let text = |key: &str| settings.get(key)?.as_str().map(str::to_string);
+    let prefs = ScopePrefs {
+        remote: text("git_remote"),
+        base_branch: text("git_base_branch"),
+    };
+    (prefs != ScopePrefs::default()).then_some(prefs)
 }
 
 /// A configured value and the scope that set it.
@@ -131,16 +124,29 @@ impl RepoPrefs {
         }
     }
 
-    /// The layered choices for one project under these Allele settings.
+    /// The layered choices for one project under these Allele settings, with
+    /// no workspace: what every caller has until windows open a workspace
+    /// (DEV-1506).
     pub fn for_project(settings: &Settings, project: &ProjectSettings) -> Self {
-        Self::under(&ScopePrefs::allele(settings), project)
+        Self::in_workspace(settings, None, project)
     }
 
     /// [`Self::for_project`] when the caller holds only the Allele layer.
     pub fn under(allele: &ScopePrefs, project: &ProjectSettings) -> Self {
+        Self::layered(allele, None, &ScopePrefs::project(project))
+    }
+
+    /// All three scopes: Allele, the project's `workspace`, and the project's
+    /// own settings (for a workspace entry, its
+    /// [`crate::workspace::ProjectEntry::project_settings`]).
+    pub fn in_workspace(
+        settings: &Settings,
+        workspace: Option<&Workspace>,
+        project: &ProjectSettings,
+    ) -> Self {
         Self::layered(
-            allele,
-            workspace_layer(project).as_ref(),
+            &ScopePrefs::allele(settings),
+            workspace_layer(workspace).as_ref(),
             &ScopePrefs::project(project),
         )
     }
@@ -361,6 +367,51 @@ mod tests {
         );
         assert_eq!(r.remote.unwrap().value, "upstream");
         assert_eq!(r.base_branch.unwrap().value, "develop");
+    }
+
+    #[test]
+    fn a_workspace_file_supplies_the_workspace_layer() {
+        let ws = Workspace::from_toml(
+            Path::new("w.toml"),
+            "name = \"PN\"\n[settings]\ngit_remote = \"upstream\"\ngit_base_branch = \"develop\"\n",
+        )
+        .unwrap();
+        let s = Settings {
+            git_remote: Some("origin".into()),
+            ..Default::default()
+        };
+        let project = ProjectSettings {
+            default_branch: Some("release".into()),
+            ..Default::default()
+        };
+        let r = RepoPrefs::in_workspace(&s, Some(&ws), &project);
+        let remote = r.remote.unwrap();
+        assert_eq!(
+            (remote.value.as_str(), remote.scope),
+            ("upstream", Scope::Workspace)
+        );
+        let base = r.base_branch.unwrap();
+        assert_eq!(
+            (base.value.as_str(), base.scope),
+            ("release", Scope::Project)
+        );
+        // No workspace, or one that sets neither, adds no layer.
+        assert_eq!(workspace_layer(None), None);
+        assert_eq!(workspace_layer(Some(&Workspace::new("Empty"))), None);
+        assert_eq!(
+            RepoPrefs::in_workspace(&s, None, &project),
+            RepoPrefs::for_project(&s, &project)
+        );
+    }
+
+    #[test]
+    fn a_wrong_typed_workspace_value_is_ignored() {
+        let ws = Workspace::from_toml(
+            Path::new("w.toml"),
+            "name = \"PN\"\n[settings]\ngit_remote = 3\n",
+        )
+        .unwrap();
+        assert_eq!(workspace_layer(Some(&ws)), None);
     }
 
     #[test]
