@@ -143,6 +143,14 @@ pub struct ReopenRecord {
     pub quit: Option<Batch>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guard: Option<Guard>,
+    /// When this run last prompted interrupted sessions to carry on
+    /// (DEV-1501). Written as each prompt goes out and cleared
+    /// [`carry_on::CRASH_WINDOW`] later, or at an orderly quit. Finding it at
+    /// launch with no quit record means Allele went down soon after carrying
+    /// sessions on — perhaps because of them — so that launch does not carry
+    /// them on again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub carried_on_at: Option<SystemTime>,
 }
 
 /// What a launch does about the sessions that were running.
@@ -424,6 +432,7 @@ mod tests {
                 ..Batch::default()
             }),
             guard: None,
+            carried_on_at: None,
         };
         // "run" was running in the last save but the quit did not record it:
         // the quit's own list wins.
@@ -442,6 +451,7 @@ mod tests {
             tick: Some(false),
             quit: Some(Batch::default()),
             guard: None,
+            carried_on_at: None,
         };
         assert_eq!(
             plan_launch(Some(&record), &all_statuses()),
@@ -455,6 +465,7 @@ mod tests {
             tick: Some(true),
             quit: None,
             guard: None,
+            carried_on_at: None,
         };
         assert_eq!(
             plan_launch(Some(&record), &all_statuses()),
@@ -478,6 +489,7 @@ mod tests {
             tick: Some(false),
             quit: None,
             guard: None,
+            carried_on_at: None,
         };
         assert!(matches!(
             plan_launch(Some(&record), &all_statuses()),
@@ -501,6 +513,7 @@ mod tests {
                 since: SystemTime::now(),
                 batch: batch.clone(),
             }),
+            carried_on_at: None,
         };
         assert_eq!(
             plan_launch(Some(&record), &all_statuses()),
@@ -517,6 +530,7 @@ mod tests {
                 ..Batch::default()
             }),
             guard: None,
+            carried_on_at: None,
         };
         assert_eq!(
             plan_launch(Some(&record), &all_statuses()),
@@ -553,6 +567,7 @@ mod tests {
                 since: SystemTime::UNIX_EPOCH,
                 batch: Batch::default(),
             }),
+            carried_on_at: None,
         };
         let json = serde_json::to_string(&record).unwrap();
         let back: ReopenRecord = serde_json::from_str(&json).unwrap();
@@ -595,6 +610,7 @@ mod tests {
                 ..Batch::default()
             }),
             guard: None,
+            carried_on_at: None,
         };
         let mut other_mac = crate::state::PersistedState {
             sessions: vec![persisted("mine", SessionStatus::Suspended)],

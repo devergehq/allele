@@ -52,6 +52,12 @@ pub(crate) struct ReopenState {
     carry_on_undecided: Option<Option<bool>>,
     /// The interrupted sessions being prompted to carry on (DEV-1499).
     carry_on: Option<CarryOn>,
+    /// When this run last sent a carry-on prompt; on disk until
+    /// [`carry_on::CRASH_WINDOW`] later (DEV-1501).
+    carried_on_at: Option<SystemTime>,
+    /// The last run went down soon after carrying sessions on, so this
+    /// launch does not carry any on (DEV-1501).
+    crash_loop: bool,
 }
 
 impl Default for ReopenState {
@@ -71,6 +77,8 @@ impl Default for ReopenState {
             carry_on_tick: None,
             carry_on_undecided: None,
             carry_on: None,
+            carried_on_at: None,
+            crash_loop: false,
         }
     }
 }
@@ -87,7 +95,10 @@ impl ReopenState {
         let mut state = Self {
             tick: record.and_then(|r| r.tick),
             launched: false,
-            stale_on_disk: record.is_some_and(|r| r.quit.is_some() || r.guard.is_some()),
+            stale_on_disk: record.is_some_and(|r| {
+                r.quit.is_some() || r.guard.is_some() || r.carried_on_at.is_some()
+            }),
+            crash_loop: carry_on::crash_loop_suspected(record),
             ..Self::default()
         };
         match plan {
@@ -121,6 +132,7 @@ impl ReopenState {
             tick: self.tick,
             quit: self.quit.clone(),
             guard: self.guard.clone(),
+            carried_on_at: self.carried_on_at,
         }
     }
 
@@ -293,8 +305,10 @@ impl AppState {
             quit_at: Some(SystemTime::now()),
             carry_on: Some(carry),
         });
-        // An orderly quit is not a crash, however soon after a reopen.
+        // An orderly quit is not a crash, however soon after a reopen or a
+        // carry-on.
         self.reopen.guard = None;
+        self.reopen.carried_on_at = None;
         self.mark_state_dirty();
     }
 
@@ -341,8 +355,18 @@ impl AppState {
             }
         }
         if let Some(recorded) = self.reopen.carry_on_undecided.take() {
-            let carry =
-                carry_on::launch_choice(recorded, self.user_settings.continue_interrupted_sessions);
+            let carry = carry_on::launch_choice(
+                recorded,
+                self.user_settings.continue_interrupted_sessions,
+                self.reopen.crash_loop,
+            );
+            if self.reopen.crash_loop {
+                tracing::warn!(
+                    "reopen: Allele went down within {}s of carrying sessions on last time; \
+                     not carrying them on this launch (they reopen waiting for you)",
+                    carry_on::CRASH_WINDOW.as_secs()
+                );
+            }
             if carry && self.reopen.carry_on.is_none() {
                 self.reopen.carry_on = Some(CarryOn::default());
             }
@@ -485,7 +509,9 @@ impl AppState {
             }
         });
         c.expire(now);
+        let mut sent = false;
         while let Some(id) = c.take_next(now) {
+            sent = true;
             tracing::info!("reopen: prompting {id} to carry on after the restart");
             cx.spawn(async move |this, cx| {
                 let response = crate::dispatch::manage::prompt_session(
@@ -510,9 +536,34 @@ impl AppState {
             .detach();
         }
         self.reopen.carry_on = (!c.is_finished()).then_some(c);
+        if sent {
+            self.mark_carried_on(cx);
+        }
         if self.reopen.carry_on.is_some() {
             self.ensure_reopen_ticking(cx);
         }
+    }
+
+    /// Put the carry-on mark on disk now, not on the debounce: a crash in the
+    /// next few seconds is exactly the one it is for (DEV-1501). Cleared once
+    /// [`carry_on::CRASH_WINDOW`] has passed with no newer prompt.
+    fn mark_carried_on(&mut self, cx: &mut Context<Self>) {
+        let at = SystemTime::now();
+        self.reopen.carried_on_at = Some(at);
+        self.save_state();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(carry_on::CRASH_WINDOW + std::time::Duration::from_secs(1))
+                .await;
+            let _ = this.update(cx, |this: &mut Self, _cx| {
+                // Only this mark; a later prompt wrote its own.
+                if this.reopen.carried_on_at == Some(at) {
+                    this.reopen.carried_on_at = carry_on::mark_after(Some(at), SystemTime::now());
+                    this.mark_state_dirty();
+                }
+            });
+        })
+        .detach();
     }
 
     fn finish_reopen_if_done(&mut self, cx: &mut Context<Self>) {
@@ -1050,6 +1101,7 @@ mod tests {
                 ..Batch::default()
             }),
             guard: None,
+            carried_on_at: None,
         };
         fx.update(cx, |state, window, cx| {
             state.reopen = ReopenState::from_launch(Some(&last_run), LaunchPlan::Nothing, None);
@@ -1201,6 +1253,7 @@ mod tests {
                 since: SystemTime::now(),
                 batch: batch.clone(),
             }),
+            carried_on_at: None,
         };
         let plan = LaunchPlan::Guarded(batch.clone());
         fx.update(cx, |state, _w, cx| {
@@ -1560,6 +1613,80 @@ mod tests {
             state.drive_reopen(window, cx);
             assert!(state.reopen.carry_on.is_none());
         });
+    }
+
+    // --- the crash-loop guard (DEV-1501) ---
+
+    /// A crash soon after carrying sessions on: this launch reopens them but
+    /// carries none on, and its first write drops the mark so the launch
+    /// after behaves normally.
+    #[gpui::test]
+    fn a_crash_soon_after_carrying_on_skips_it_for_one_launch(cx: &mut TestAppContext) {
+        let fx = fleet(cx);
+        let crashed = ReopenRecord {
+            carried_on_at: Some(SystemTime::now()),
+            ..ReopenRecord::default()
+        };
+        fx.update(cx, |state, _w, _cx| {
+            for s in &mut state.projects[0].sessions {
+                s.set_status(SessionStatus::Suspended);
+            }
+        });
+        fx.update(cx, |state, window, cx| {
+            state.reopen = ReopenState::from_launch(
+                Some(&crashed),
+                LaunchPlan::Reopen(Batch {
+                    ids: ids(&["run"]),
+                    mid_task: ids(&["run"]),
+                    ..Batch::default()
+                }),
+                None,
+            );
+            assert!(state.reopen.crash_loop);
+            state.drive_reopen(window, cx);
+            assert!(state.reopen.carry_on.is_none(), "setting on, still skipped");
+        });
+        let on_disk = fx.state.snapshot().reopen.expect("record written");
+        assert_eq!(on_disk.carried_on_at, None, "the guard lasts one launch");
+        assert!(!crate::reopen::carry_on::crash_loop_suspected(Some(
+            &on_disk
+        )));
+    }
+
+    #[gpui::test]
+    fn carrying_on_marks_the_record_at_once(cx: &mut TestAppContext) {
+        let fx = fleet(cx);
+        fx.update(cx, |state, _w, cx| state.mark_carried_on(cx));
+        let on_disk = fx.state.snapshot().reopen.expect("written synchronously");
+        assert!(on_disk.carried_on_at.is_some());
+        assert!(on_disk.quit.is_none());
+        assert!(crate::reopen::carry_on::crash_loop_suspected(Some(
+            &on_disk
+        )));
+    }
+
+    #[gpui::test]
+    fn a_clean_quit_clears_the_carry_on_mark(cx: &mut TestAppContext) {
+        let fx = fleet(cx);
+        fx.update(cx, |state, _w, cx| state.mark_carried_on(cx));
+        quit_record(&fx, cx);
+        let on_disk = fx.state.snapshot().reopen.unwrap();
+        assert_eq!(on_disk.carried_on_at, None);
+        assert!(!crate::reopen::carry_on::crash_loop_suspected(Some(
+            &on_disk
+        )));
+    }
+
+    #[gpui::test]
+    fn quit_and_update_clears_the_carry_on_mark(cx: &mut TestAppContext) {
+        let fx = fleet(cx);
+        fx.update(cx, |state, _w, cx| {
+            state.mark_carried_on(cx);
+            state.record_quit_reopening(true);
+            state.flush_persistence_blocking();
+        });
+        let on_disk = fx.state.snapshot().reopen.unwrap();
+        assert_eq!(on_disk.carried_on_at, None);
     }
 
     /// Sessions here have no workspace, so the resume is declined and its
