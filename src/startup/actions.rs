@@ -386,15 +386,12 @@ pub(crate) fn quit(cx: &mut App) {
 /// Workspace settings… (⌘, in the header menu, W4): Settings, for the
 /// workspace window in front.
 ///
-/// DEV-1512 adds the scope switch to the Settings window. When it lands,
-/// this is where the window is turned to the workspace's scope (the
-/// workspace in front is `open_windows::active`'s `AppState.workspace`).
-/// Until then it opens Settings as ⌘, does.
+/// Settings opens, or comes forward, at that workspace's scope (DEV-1512).
 pub(crate) fn open_workspace_settings(cx: &mut App) {
     let Some(handle) = crate::open_windows::active(cx) else {
         return;
     };
-    open_or_focus_settings(&handle, cx);
+    open_settings_at_workspace(&handle, cx);
 }
 
 /// Exit the process once every window has written what it has.
