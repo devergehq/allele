@@ -2,18 +2,44 @@
 //! (DEV-1510, frame S2's "Defaults for every project" card), plus the
 //! resolved value for the project picked in the Projects pane.
 //!
-//! Kept in its own module so the Projects pane only places it: the row layout
-//! is being rebuilt separately (DEV-1511, DEV-1512), and those panes should be
-//! able to move this card without untangling it from theirs.
+//! Kept in its own module so the Projects pane only places its rows; scopes
+//! (DEV-1512) will move them without untangling them from the project list.
 
 use gpui::*;
 
-use super::widgets::{card, input_frame, section_header};
+use super::row::{SettingRow, Source};
+use super::search::SettingSpec;
+use super::widgets::input_frame;
 use super::SettingsWindowState;
 use crate::repo_prefs::{RepoPrefs, Resolved};
 use crate::text_input::{TextInput, TextInputEvent};
-use crate::theme::theme;
 use crate::AppState;
+
+pub(super) const DEFAULT_REMOTE: SettingSpec = SettingSpec {
+    id: "default-remote",
+    group: "Defaults for every project",
+    label: "Remote",
+    help: "Used for fetch, rebase and sync. Empty detects the repo's only remote; a repo with \
+           several asks you to choose one.",
+    key: Some("git_remote"),
+    keywords: &["remote", "origin", "upstream", "fetch", "git"],
+};
+pub(super) const DEFAULT_BASE_BRANCH: SettingSpec = SettingSpec {
+    id: "default-base-branch",
+    group: "Defaults for every project",
+    label: "Base branch",
+    help: "Empty detects it from the remote's HEAD, and leaves it unset if that is missing. A \
+           project can name its own.",
+    key: Some("git_base_branch"),
+    keywords: &[
+        "base branch",
+        "default branch",
+        "main",
+        "master",
+        "trunk",
+        "git",
+    ],
+};
 
 /// Placeholder for an empty field: empty means "detect", never `origin`.
 const DETECT: &str = "Detect";
@@ -135,48 +161,33 @@ impl RepoDefaultsSection {
         }
     }
 
-    /// The "Defaults for every project" card.
-    pub(super) fn render(&self) -> impl IntoElement {
-        let row = |label: &'static str, help: &'static str, input: Entity<TextInput>| {
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(12.0))
-                .child(
-                    div()
-                        .flex_1()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.0))
-                        .child(
-                            div()
-                                .text_size(px(12.0))
-                                .text_color(theme().text_primary)
-                                .child(label),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.0))
-                                .text_color(theme().text_faint)
-                                .child(help),
-                        ),
-                )
-                .child(div().w(px(180.0)).flex().child(input_frame(input)))
+    /// The row `id` names, built as the pane shows it. Empty is the default:
+    /// it detects, so the chip says what Reset goes back to.
+    pub(super) fn setting(
+        &self,
+        id: &str,
+        cx: &mut Context<SettingsWindowState>,
+    ) -> Option<SettingRow> {
+        let (spec, input) = match id {
+            id if id == DEFAULT_REMOTE.id => (&DEFAULT_REMOTE, self.remote_input.clone()),
+            id if id == DEFAULT_BASE_BRANCH.id => (&DEFAULT_BASE_BRANCH, self.base_input.clone()),
+            _ => return None,
         };
-        card()
-            .flex_shrink_0()
-            .child(section_header("Defaults for every project"))
-            .child(row(
-                "Remote",
-                "Used for fetch, rebase and sync. Empty detects the repo's only remote; a repo with several asks you to choose one.",
-                self.remote_input.clone(),
-            ))
-            .child(row(
-                "Base branch",
-                "Empty detects it from the remote's HEAD, and leaves it unset if that is missing. A project can name its own.",
-                self.base_input.clone(),
-            ))
+        let source = Source::of(&non_blank(input.read(cx).text()), &None, |_| {
+            DETECT.to_string()
+        });
+        let for_reset = input.clone();
+        Some(
+            SettingRow::of(spec)
+                .control(div().w(px(180.0)).flex().child(input_frame(input)))
+                .source(source)
+                .on_reset(cx.listener(move |this, _, _, cx| {
+                    for_reset.update(cx, |i, cx| i.set_text_silent("", cx));
+                    this.repo_defaults.push(&this.app, cx);
+                    let selected = this.projects.selected_project();
+                    this.repo_defaults.refresh(selected, &this.app, cx);
+                })),
+        )
     }
 }
 

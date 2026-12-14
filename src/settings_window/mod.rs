@@ -67,8 +67,10 @@ const HIGHLIGHT_FOR: Duration = Duration::from_secs(3);
 /// by its [`Section::keywords`].
 const SEARCHABLE: &[(Section, &[SettingSpec])] = &[
     (Section::Sessions, sessions::SETTINGS),
+    (Section::Projects, projects::SETTINGS),
     (Section::Appearance, appearance::SETTINGS),
     (Section::Alerts, alerts::SETTINGS),
+    (Section::Machines, machines::SETTINGS),
 ];
 
 /// Every section in nav order, with its rows when it is on rows. What
@@ -535,6 +537,8 @@ impl SettingsWindowState {
             Section::Sessions => self.sessions.setting(id, cx),
             Section::Appearance => self.appearance.setting(id, cx),
             Section::Alerts => self.alerts.setting(id, cx),
+            Section::Projects => self.repo_defaults.setting(id, cx),
+            Section::Machines => self.machines.setting(id, cx),
             _ => None,
         }
     }
@@ -721,6 +725,18 @@ fn nav_badge(this: &SettingsWindowState, section: Section) -> Option<AnyElement>
         Section::Alerts => this.alerts.changed_count(),
         _ => 0,
     };
+    if section == Section::Machines && this.machines.waiting() {
+        return Some(
+            div()
+                .px(px(6.0))
+                .rounded_full()
+                .bg(crate::theme::with_alpha(theme().accent, 0.18))
+                .text_size(px(10.0))
+                .text_color(theme().accent)
+                .child("1 waiting")
+                .into_any_element(),
+        );
+    }
     if changed > 0 {
         return Some(
             div()

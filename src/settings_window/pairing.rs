@@ -1,6 +1,7 @@
-//! The pairing half of *Settings → Machines* (DEV-1160): the *Allow remote
-//! connections* switch, *Pair a new machine* (code, QR, approval prompt),
-//! *Add machine*, and the list of paired machines.
+//! The pairing half of *Settings → Machines* (DEV-1160, laid out to frame S4
+//! in DEV-1511): a waiting request first, then the *Allow remote connections*
+//! switch, the paired machines, and *Pair a new machine* (code, QR, or
+//! another Mac's code).
 //!
 //! Everything here reads one [`RemoteStatus`] snapshot and emits
 //! `SettingsAction`s; no click talks to the network directly.
@@ -9,12 +10,14 @@ use std::time::Duration;
 
 use gpui::*;
 
-use super::widgets::{card, input_frame, section_header, section_note, toggle_switch};
+use super::row::{switch, SettingRow, Source};
+use super::search::SettingSpec;
+use super::widgets::{card, input_frame};
 use super::SettingsWindowState;
 use crate::remote::pairing::{HostView, Outcome, PairingRequest};
 use crate::remote::{ClientView, PeerId, PeerRow, RemoteStatus};
 use crate::text_input::TextInput;
-use crate::theme::theme;
+use crate::theme::{theme, with_alpha};
 use crate::SettingsAction;
 
 /// Size of one QR module on screen.
@@ -22,87 +25,241 @@ const QR_MODULE: f32 = 4.0;
 /// Blank modules around the QR, which scanners need.
 const QR_QUIET: usize = 4;
 
-/// Render the pairing controls from `status`.
-pub(super) fn render(
+/// A pairing request waiting for an answer, as the first thing in the pane
+/// (frame S4): a decision with a timer, in the accent colour.
+pub(super) fn approval_banner(
     status: &RemoteStatus,
-    allow: bool,
-    code_input: &Entity<TextInput>,
-    confirm_remove: Option<PeerId>,
     cx: &mut Context<SettingsWindowState>,
-) -> Div {
-    let mut pane = div().flex().flex_col().gap(px(12.0));
-    pane = pane
-        .child(section_header("Remote connections"))
-        .child(switch_card(status, allow, cx));
-    if let Some(e) = &status.error {
-        pane = pane.child(danger_line(e.clone()));
-    }
-    pane.child(section_header("Pair a new machine"))
-        .child(section_note(
-            "Show a one-time code here, then enter or scan it on your other Mac. Nothing \
-             is trusted until you approve it on this Mac. A code works once and expires \
-             after five minutes.",
-        ))
-        .child(host_card(&status.host, cx))
-        .child(section_header("Add machine"))
-        .child(section_note(
-            "On a Mac that is showing a pairing code, enter that code here.",
-        ))
-        .child(client_card(&status.client, code_input, cx))
-        .child(section_header("Paired machines"))
-        .child(peers_card(status, confirm_remove, cx))
+) -> Option<Div> {
+    let HostView::AwaitingApproval {
+        request,
+        expires_in,
+    } = &status.host
+    else {
+        return None;
+    };
+    Some(
+        approval_card(request, *expires_in, cx)
+            .border_color(theme().accent)
+            .bg(with_alpha(theme().accent, 0.08)),
+    )
 }
 
-fn switch_card(status: &RemoteStatus, allow: bool, cx: &mut Context<SettingsWindowState>) -> Div {
+/// Each paired Mac with its access and Remove, after a line if peers.json
+/// cannot be read. These are data, not settings, so search does not list them.
+pub(super) fn peer_rows(
+    status: &RemoteStatus,
+    confirm_remove: Option<PeerId>,
+    cx: &mut Context<SettingsWindowState>,
+) -> Vec<AnyElement> {
+    let mut rows = Vec::new();
+    if let Some(e) = &status.peers_error {
+        rows.push(
+            SettingRow::new("peers-error", "Paired machines could not be read")
+                .help(format!(
+                    "peers.json could not be read, so no machine is trusted until it is fixed: {e}"
+                ))
+                .into_any_element(),
+        );
+    }
+    for (i, peer) in status.peers.iter().enumerate() {
+        rows.push(peer_row(i, peer, confirm_remove == Some(peer.peer.id), cx));
+    }
+    rows
+}
+
+/// *Allow remote connections*, with whether paired Macs can connect now.
+pub(super) fn allow_row(
+    spec: &'static SettingSpec,
+    status: &RemoteStatus,
+    allow: bool,
+    cx: &mut Context<SettingsWindowState>,
+) -> SettingRow {
     let state = match (allow, status.listening) {
-        (true, true) => ("Paired machines can connect.", theme().success),
-        (true, false) => ("Starting…", theme().text_faint),
-        (false, _) if status.peers.is_empty() => (
-            "Turns on by itself when you approve your first machine.",
-            theme().text_faint,
-        ),
-        (false, _) => ("Paired machines cannot connect.", theme().warning),
+        (true, true) => Some(("Paired machines can connect.", theme().success)),
+        (true, false) => Some(("Starting\u{2026}", theme().text_faint)),
+        (false, _) if !status.peers.is_empty() => {
+            Some(("Paired machines cannot connect.", theme().warning))
+        }
+        (false, _) => None,
     };
-    card()
+    let mut body = div().flex().flex_col().gap(px(2.0));
+    if let Some((text, color)) = state {
+        body = body.child(div().text_size(px(11.0)).text_color(color).child(text));
+    }
+    if let Some(e) = &status.error {
+        body = body.child(danger_line(e.clone()));
+    }
+    SettingRow::of(spec)
+        .control(switch(
+            "allow-remote-toggle",
+            allow,
+            cx.listener(move |this, _, _, cx| {
+                this.push_settings(SettingsAction::SetAllowRemoteConnections(!allow), cx);
+            }),
+        ))
+        .body(body)
+        .source(Source::of_bool(allow, false))
+        .on_reset(cx.listener(|this, _, _, cx| {
+            this.push_settings(SettingsAction::SetAllowRemoteConnections(false), cx);
+        }))
+}
+
+/// One paired Mac: when it was paired, whether it is connected, the start
+/// of its ID, its access, and Remove.
+fn peer_row(
+    i: usize,
+    peer_row: &PeerRow,
+    confirming: bool,
+    cx: &mut Context<SettingsWindowState>,
+) -> AnyElement {
+    let peer = &peer_row.peer;
+    let id = peer.id;
+    let control = peer.permissions.control;
+    let access = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(6.0))
+        .child(switch(
+            SharedString::from(format!("peer-control-{i}")),
+            control,
+            cx.listener(move |this, _, _, cx| {
+                this.push_settings(
+                    SettingsAction::SetPeerControl {
+                        peer: id,
+                        allowed: !control,
+                    },
+                    cx,
+                );
+            }),
+        ))
         .child(
             div()
-                .id("allow-remote-toggle")
-                .cursor_pointer()
+                .w(px(84.0))
+                .text_size(px(11.0))
+                .text_color(theme().text_secondary)
+                .child(if control {
+                    "view + control"
+                } else {
+                    "view only"
+                }),
+        );
+    let remove = div()
+        .id(("peer-remove", i))
+        .cursor_pointer()
+        .text_size(px(11.0))
+        .text_color(theme().danger)
+        .hover(|s| s.text_color(theme().text_primary))
+        .child(if confirming {
+            "Confirm remove"
+        } else {
+            "Remove"
+        })
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                if this.machines.confirm_remove == Some(id) {
+                    this.machines.confirm_remove = None;
+                    this.push_settings(SettingsAction::RemovePeer(id), cx);
+                } else {
+                    this.machines.confirm_remove = Some(id);
+                    cx.notify();
+                }
+            }),
+        );
+    SettingRow::new(("peer", i), peer.machine_name.clone())
+        .help(format!(
+            "paired {} \u{b7} {} \u{b7} ID {}",
+            date(peer.paired_at),
+            if peer_row.connected {
+                "connected now"
+            } else {
+                "not connected"
+            },
+            fingerprint(id)
+        ))
+        .control(
+            div()
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(8.0))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _e, _w, cx| {
-                        this.push_settings(SettingsAction::SetAllowRemoteConnections(!allow), cx);
-                    }),
-                )
-                .child(toggle_switch("allow-remote-knob", allow))
-                .child(
-                    div()
-                        .text_size(px(12.0))
-                        .text_color(theme().text_primary)
-                        .child("Allow remote connections"),
-                ),
+                .gap(px(16.0))
+                .child(access)
+                .child(remove),
         )
-        .child(div().text_size(px(11.0)).text_color(state.1).child(state.0))
+        .into_any_element()
 }
 
-fn host_card(host: &HostView, cx: &mut Context<SettingsWindowState>) -> Div {
+/// "Pair a new machine": enter another Mac's code, or show this Mac's. A
+/// pairing under way shows its step under the row.
+pub(super) fn pair_row(
+    spec: &'static SettingSpec,
+    status: &RemoteStatus,
+    code_input: &Entity<TextInput>,
+    cx: &mut Context<SettingsWindowState>,
+) -> SettingRow {
+    let host_idle = matches!(
+        status.host,
+        HostView::Idle | HostView::AwaitingApproval { .. }
+    );
+    let client_idle = matches!(status.client, ClientView::Idle | ClientView::Failed(_));
+    let mut row = SettingRow::of(spec);
+    let mut body = div().flex().flex_col().gap(px(10.0));
+    let mut has_body = false;
+    if host_idle && client_idle {
+        let input = code_input.clone();
+        has_body = true;
+        body = body.child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .flex()
+                        .w(px(130.0))
+                        .child(input_frame(code_input.clone())),
+                )
+                .child(super::row::button(
+                    "add-machine",
+                    "Add",
+                    cx.listener(move |this, _, _, cx| {
+                        let code = input.read(cx).text().to_string();
+                        let machine_name = this.machines.machine_name(cx);
+                        this.push_settings(SettingsAction::AddMachine { code, machine_name }, cx);
+                    }),
+                ))
+                .child(super::row::button(
+                    "pair-start",
+                    "Show this Mac's code",
+                    cx.listener(|this, _, _, cx| {
+                        let machine_name = this.machines.machine_name(cx);
+                        this.push_settings(SettingsAction::StartPairing { machine_name }, cx);
+                    }),
+                )),
+        );
+    }
+    if let Some(host) = host_body(&status.host, cx) {
+        body = body.child(host);
+        has_body = true;
+    }
+    if let Some(client) = client_body(&status.client, cx) {
+        body = body.child(client);
+        has_body = true;
+    }
+    if has_body {
+        row = row.body(body);
+    }
+    row
+}
+
+/// This Mac's side of a pairing under way, if one is.
+fn host_body(host: &HostView, cx: &mut Context<SettingsWindowState>) -> Option<Div> {
     match host {
-        HostView::Idle => card().child(
-            button(
-                "pair-start",
-                "Pair a new machine",
-                theme().accent,
-                theme().bg_base,
-            )
-            .on_click(cx.listener(|this, _e, _w, cx| {
-                let machine_name = this.machines.machine_name(cx);
-                this.push_settings(SettingsAction::StartPairing { machine_name }, cx);
-            })),
-        ),
+        HostView::Idle | HostView::AwaitingApproval { .. } => None,
         HostView::Showing {
             code,
             expires_in,
@@ -125,58 +282,57 @@ fn host_card(host: &HostView, cx: &mut Context<SettingsWindowState>) -> Div {
                      you, cancel it."
                 )));
             }
-            c.child(
-                row()
-                    .child(
-                        button(
-                            "pair-copy",
-                            "Copy code",
-                            theme().bg_hover,
-                            theme().text_primary,
+            Some(
+                c.child(
+                    row()
+                        .child(
+                            button(
+                                "pair-copy",
+                                "Copy code",
+                                theme().bg_hover,
+                                theme().text_primary,
+                            )
+                            .on_click(cx.listener(move |_this, _e, _w, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
+                            })),
                         )
-                        .on_click(cx.listener(move |_this, _e, _w, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
-                        })),
-                    )
-                    .child(
-                        button(
-                            "pair-cancel",
-                            "Cancel",
-                            theme().bg_hover,
-                            theme().text_primary,
-                        )
-                        .on_click(cx.listener(|this, _e, _w, cx| {
-                            this.push_settings(SettingsAction::CancelPairing, cx);
-                        })),
-                    ),
+                        .child(
+                            button(
+                                "pair-cancel",
+                                "Cancel",
+                                theme().bg_hover,
+                                theme().text_primary,
+                            )
+                            .on_click(cx.listener(|this, _e, _w, cx| {
+                                this.push_settings(SettingsAction::CancelPairing, cx);
+                            })),
+                        ),
+                ),
             )
         }
-        HostView::AwaitingApproval {
-            request,
-            expires_in,
-        } => approval_card(request, *expires_in, cx),
         HostView::Finishing {
             machine_name,
             confirmation,
-        } => card().child(faint(format!(
-            "Waiting for \u{201c}{machine_name}\u{201d} to confirm the number {confirmation}…"
-        ))),
+        } => Some(card().child(faint(format!(
+            "Waiting for \u{201c}{machine_name}\u{201d} to confirm the number {confirmation}\u{2026}"
+        )))),
         HostView::Ended(outcome) => {
             let (text, ok) = outcome_text(outcome);
-            card()
-                .child(
-                    div()
-                        .text_size(px(12.0))
-                        .text_color(if ok { theme().success } else { theme().warning })
-                        .child(text),
-                )
-                .child(
-                    button("pair-dismiss", "OK", theme().bg_hover, theme().text_primary).on_click(
-                        cx.listener(|this, _e, _w, cx| {
-                            this.push_settings(SettingsAction::DismissPairing, cx);
-                        }),
+            Some(
+                card()
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(if ok { theme().success } else { theme().warning })
+                            .child(text),
+                    )
+                    .child(
+                        button("pair-dismiss", "OK", theme().bg_hover, theme().text_primary)
+                            .on_click(cx.listener(|this, _e, _w, cx| {
+                                this.push_settings(SettingsAction::DismissPairing, cx);
+                            })),
                     ),
-                )
+            )
         }
     }
 }
@@ -252,25 +408,8 @@ fn approval_card(
         )
 }
 
-fn client_card(
-    client: &ClientView,
-    code_input: &Entity<TextInput>,
-    cx: &mut Context<SettingsWindowState>,
-) -> Div {
-    let entry = || {
-        let input = code_input.clone();
-        row()
-            .child(div().flex_1().child(input_frame(code_input.clone())))
-            .child(
-                button("add-machine", "Add", theme().accent, theme().bg_base).on_click(
-                    cx.listener(move |this, _e, _w, cx| {
-                        let code = input.read(cx).text().to_string();
-                        let machine_name = this.machines.machine_name(cx);
-                        this.push_settings(SettingsAction::AddMachine { code, machine_name }, cx);
-                    }),
-                ),
-            )
-    };
+/// This Mac's side of adding another Mac, if one is under way.
+fn client_body(client: &ClientView, cx: &mut Context<SettingsWindowState>) -> Option<Div> {
     let dismiss = |cx: &mut Context<SettingsWindowState>| {
         button("add-dismiss", "OK", theme().bg_hover, theme().text_primary).on_click(cx.listener(
             |this, _e, _w, cx| {
@@ -278,9 +417,10 @@ fn client_card(
             },
         ))
     };
-    match client {
-        ClientView::Idle => card().child(entry()),
-        ClientView::Connecting => card().child(faint("Connecting to the other Mac…".into())),
+    Some(match client {
+        ClientView::Idle => return None,
+        ClientView::Failed(e) => card().child(danger_line(e.clone())),
+        ClientView::Connecting => card().child(faint("Connecting to the other Mac\u{2026}".into())),
         ClientView::AwaitingConfirmation { confirmation } => card()
             .child(
                 div()
@@ -329,127 +469,7 @@ fn client_card(
                     .child(format!("Paired with \u{201c}{machine_name}\u{201d}.")),
             )
             .child(dismiss(cx)),
-        ClientView::Failed(e) => card().child(danger_line(e.clone())).child(entry()),
-    }
-}
-
-fn peers_card(
-    status: &RemoteStatus,
-    confirm_remove: Option<PeerId>,
-    cx: &mut Context<SettingsWindowState>,
-) -> Div {
-    let mut c = card();
-    if let Some(e) = &status.peers_error {
-        c = c.child(danger_line(format!(
-            "peers.json could not be read, so no machine is trusted until it is fixed: {e}"
-        )));
-    }
-    if status.peers.is_empty() {
-        return c.child(faint("No machines paired yet.".into()));
-    }
-    for (i, row_) in status.peers.iter().enumerate() {
-        c = c.child(peer_row(i, row_, confirm_remove == Some(row_.peer.id), cx));
-    }
-    c
-}
-
-fn peer_row(
-    i: usize,
-    peer_row: &PeerRow,
-    confirming: bool,
-    cx: &mut Context<SettingsWindowState>,
-) -> impl IntoElement {
-    let peer = &peer_row.peer;
-    let id = peer.id;
-    let control = peer.permissions.control;
-    let dot = if peer_row.connected {
-        theme().success
-    } else {
-        theme().text_faint
-    };
-    let remove_label = if confirming {
-        "Confirm remove"
-    } else {
-        "Remove"
-    };
-    div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(10.0))
-        .py(px(4.0))
-        .child(div().w(px(8.0)).h(px(8.0)).rounded_full().bg(dot))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_w(px(0.0))
-                .child(
-                    div()
-                        .text_size(px(12.0))
-                        .text_color(theme().text_primary)
-                        .child(peer.machine_name.clone()),
-                )
-                .child(faint(format!(
-                    "{} · paired {} · {}",
-                    fingerprint(id),
-                    date(peer.paired_at),
-                    if control {
-                        "view + control"
-                    } else {
-                        "view only"
-                    }
-                ))),
-        )
-        .child(
-            div()
-                .id(("peer-control", i))
-                .cursor_pointer()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(6.0))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _e, _w, cx| {
-                        this.push_settings(
-                            SettingsAction::SetPeerControl {
-                                peer: id,
-                                allowed: !control,
-                            },
-                            cx,
-                        );
-                    }),
-                )
-                .child(toggle_switch(format!("peer-control-knob-{i}"), control))
-                .child(faint("Control".into())),
-        )
-        .child(
-            button(
-                ("peer-remove", i),
-                remove_label,
-                if confirming {
-                    theme().danger
-                } else {
-                    theme().bg_hover
-                },
-                if confirming {
-                    theme().bg_base
-                } else {
-                    theme().text_primary
-                },
-            )
-            .on_click(cx.listener(move |this, _e, _w, cx| {
-                if this.machines.confirm_remove == Some(id) {
-                    this.machines.confirm_remove = None;
-                    this.push_settings(SettingsAction::RemovePeer(id), cx);
-                } else {
-                    this.machines.confirm_remove = Some(id);
-                    cx.notify();
-                }
-            })),
-        )
+    })
 }
 
 /// The code as a QR, drawn from divs: dark modules on a light field with a
