@@ -646,10 +646,11 @@ pub struct Session {
     /// survives a relaunch, and it is not touched by drawer parking.
     pub viewed: crate::catch_up::ViewedMark,
     /// Set when this session was mid-turn at quit and was reopened on launch
-    /// (DEV-1449). It comes back waiting, not carrying on: the header reads
-    /// "Waiting" and the catch-up strip says "Interrupted by quit". Cleared by
-    /// the first hook event after it is back — a prompt, a turn ending. In
-    /// memory only; it describes this launch.
+    /// (DEV-1449). The header reads "Waiting" (or "Continuing" while Allele
+    /// is about to prompt it to carry on, DEV-1499) and the catch-up strip
+    /// says "Interrupted by quit". Cleared by the first hook event after it
+    /// is back that means work — a prompt, a turn ending. In memory only; it
+    /// describes this launch.
     pub interrupted_by_quit: Option<crate::reopen::InterruptedByQuit>,
     /// Reopened after its turn had finished (★) and before anyone picked it
     /// up (DEV-1449). While set, the SessionEnd/SessionStart pair that

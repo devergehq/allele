@@ -1,5 +1,5 @@
 //! Sessions settings section — clone cleanup paths, session-creation toggles,
-//! keep-awake (DEV-1156), the local tab-usage counters (DEV-1265), and how
+//! keep-awake (DEV-1156), continuing interrupted sessions (DEV-1499), the local tab-usage counters (DEV-1265), and how
 //! long archived sessions are kept (DEV-1472).
 
 use gpui::*;
@@ -19,6 +19,7 @@ pub(super) struct SessionsSection {
     git_pull_before_new_session: bool,
     promote_attention_sessions: bool,
     keep_awake_while_working: bool,
+    continue_interrupted_sessions: bool,
     usage_counting_enabled: bool,
     archive_retention_days: u64,
 }
@@ -30,6 +31,7 @@ impl SessionsSection {
         git_pull_before_new_session: bool,
         promote_attention_sessions: bool,
         keep_awake_while_working: bool,
+        continue_interrupted_sessions: bool,
         usage_counting_enabled: bool,
         archive_retention_days: u64,
     ) -> Self {
@@ -50,6 +52,7 @@ impl SessionsSection {
             git_pull_before_new_session,
             promote_attention_sessions,
             keep_awake_while_working,
+            continue_interrupted_sessions,
             usage_counting_enabled,
             archive_retention_days: archive_retention_days.max(1),
         }
@@ -148,6 +151,20 @@ impl SessionsSection {
         let value = self.keep_awake_while_working;
         app.update(cx, |state: &mut AppState, cx| {
             state.pending_action = Some(crate::SettingsAction::UpdateKeepAwake(value).into());
+            cx.notify();
+        })
+        .ok();
+    }
+
+    fn push_continue_interrupted(
+        &self,
+        app: &WeakEntity<AppState>,
+        cx: &mut Context<SettingsWindowState>,
+    ) {
+        let value = self.continue_interrupted_sessions;
+        app.update(cx, |state: &mut AppState, cx| {
+            state.pending_action =
+                Some(crate::SettingsAction::UpdateContinueInterrupted(value).into());
             cx.notify();
         })
         .ok();
@@ -283,6 +300,31 @@ impl SessionsSection {
                     .text_size(px(12.0))
                     .text_color(theme().text_primary)
                     .child("Keep this Mac awake while sessions are working"),
+            );
+
+        let continue_enabled = self.continue_interrupted_sessions;
+        let continue_toggle = div()
+            .id("continue-interrupted-toggle")
+            .cursor_pointer()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.0))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _event, _window, cx| {
+                    this.sessions.continue_interrupted_sessions =
+                        !this.sessions.continue_interrupted_sessions;
+                    this.sessions.push_continue_interrupted(&this.app, cx);
+                    cx.notify();
+                }),
+            )
+            .child(toggle_switch("continue-interrupted-knob", continue_enabled))
+            .child(
+                div()
+                    .text_size(px(12.0))
+                    .text_color(theme().text_primary)
+                    .child("Continue interrupted sessions after a restart"),
             );
 
         let usage_enabled = self.usage_counting_enabled;
@@ -428,11 +470,18 @@ impl SessionsSection {
                     .child(pull_toggle)
                     .child(promote_toggle)
                     .child(keep_awake_toggle)
+                    .child(continue_toggle)
                     .child(usage_toggle),
             )
             .child(section_note(
                 "Keep awake stops the Mac idling into sleep while any session \
                      is running or waiting for input. The display still sleeps.",
+            ))
+            .child(section_note(
+                "Continue interrupted sessions: when a quit or restart cuts \
+                     sessions off mid-task, Allele reopens them and asks each to \
+                     carry on, three at a time. A session you type into first is \
+                     left to you. Quit and update always continues them.",
             ))
             .child(section_note(
                 "Tab usage counts seconds each tab, the Changes panel and the \

@@ -296,6 +296,14 @@ pub struct Settings {
     #[serde(default = "default_true")]
     pub keep_awake_while_working: bool,
 
+    /// *Continue interrupted sessions after a restart* (DEV-1499). When a
+    /// quit cut sessions off mid-task, the next launch prompts each one to
+    /// carry on once it is back, rather than leaving it waiting for you. The
+    /// ⌘Q banner can turn it off for one quit; Quit and update always
+    /// continues. Default: ON.
+    #[serde(default = "default_true")]
+    pub continue_interrupted_sessions: bool,
+
     /// When true, Allele counts locally how long each main tab, the Changes
     /// panel and the Scratch Pad are visible while its window is focused, in
     /// `~/.allele/tab-usage.json`. Nothing leaves the machine. Default: ON —
@@ -587,6 +595,7 @@ impl Default for Settings {
             git_pull_before_new_session: false,
             promote_attention_sessions: true,
             keep_awake_while_working: true,
+            continue_interrupted_sessions: true,
             usage_counting_enabled: true,
             archive_retention_days: default_archive_retention_days(),
             sidebar_active_only: false,

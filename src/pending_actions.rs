@@ -1393,6 +1393,11 @@ impl AppState {
                 self.mark_settings_dirty();
                 self.reconcile_keep_awake();
             }
+            SettingsAction::UpdateContinueInterrupted(enabled) => {
+                *skip_refocus = true;
+                self.user_settings.continue_interrupted_sessions = enabled;
+                self.mark_settings_dirty();
+            }
             SettingsAction::UpdateUsageCounting(enabled) => {
                 *skip_refocus = true;
                 self.user_settings.usage_counting_enabled = enabled;
@@ -2009,6 +2014,11 @@ mod tests {
                 "UpdatePromoteAttentionSessions",
                 SettingsAction::UpdatePromoteAttentionSessions(true),
                 |s: &Settings| s.promote_attention_sessions,
+            ),
+            (
+                "UpdateContinueInterrupted",
+                SettingsAction::UpdateContinueInterrupted(false),
+                |s: &Settings| !s.continue_interrupted_sessions,
             ),
             (
                 "UpdateArchiveRetentionDays",

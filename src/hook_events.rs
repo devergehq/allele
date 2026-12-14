@@ -323,6 +323,11 @@ impl AppState {
             && matches!(signal.lifecycle, Lifecycle::Start | Lifecycle::End);
         if matches!(signal.lifecycle, Lifecycle::Start) {
             session.finished_before_quit = false;
+            // Its agent is up: a session interrupted by the quit can now be
+            // prompted to carry on (DEV-1499).
+            if let Some(i) = session.interrupted_by_quit.as_mut() {
+                i.agent_up = true;
+            }
         }
 
         let new_status = match signal.lifecycle {
