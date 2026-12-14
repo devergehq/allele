@@ -11,15 +11,23 @@
 //! default, and a way back to it. The help text sits directly under its own
 //! label rather than in a paragraph between cards.
 //!
+//! Search (DEV-1513) shows these same rows as its results: a pane describes
+//! each row once as a [`SettingSpec`] and builds it with [`SettingRow::of`],
+//! and a result adds a breadcrumb and marks the words that matched. A row
+//! opened from a result is highlighted and scrolled to through [`PaneFocus`].
+//!
 //! [`Source`] only knows *default* and *changed* today. Scopes (DEV-1512) add
 //! the places a value can come from — "From PropertyNow", "Overrides Allele:
 //! 24 hours", "From allele.json" — as further variants; the row renders
 //! whatever chip text and [`ChipTone`] a source gives it, so it needs no
 //! change when they arrive.
 
+use std::cell::RefCell;
+
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 
+use super::search::{highlight_ranges, SettingSpec};
 use crate::theme::{theme, with_alpha, FONT_MONO, TEXT_SM, TEXT_XS};
 
 /// Width of the source-chip column, so chips line up down a pane.
@@ -112,6 +120,9 @@ pub(crate) struct SettingRow {
     body: Option<AnyElement>,
     source: Option<Source>,
     on_reset: Option<ResetHandler>,
+    breadcrumb: Option<AnyElement>,
+    query: Option<String>,
+    selected: bool,
 }
 
 impl SettingRow {
@@ -126,7 +137,39 @@ impl SettingRow {
             body: None,
             source: None,
             on_reset: None,
+            breadcrumb: None,
+            query: None,
+            selected: false,
         }
+    }
+
+    /// The row `spec` describes: its id, label, help and key. Panes on rows
+    /// build every row this way, so search and the pane say the same thing.
+    pub(crate) fn of(spec: &'static SettingSpec) -> Self {
+        let row = Self::new(spec.id, spec.label).help(spec.help);
+        match spec.key {
+            Some(key) => row.key(key),
+            None => row,
+        }
+    }
+
+    /// Where the row lives ("Sessions › Archives"), above the label. Search
+    /// results carry one, since they are shown away from their pane.
+    pub(crate) fn breadcrumb(mut self, breadcrumb: impl IntoElement) -> Self {
+        self.breadcrumb = Some(breadcrumb.into_any_element());
+        self
+    }
+
+    /// Mark the words of `query` (normalised) in the label and help.
+    pub(crate) fn matching(mut self, query: &str) -> Self {
+        self.query = Some(query.to_string());
+        self
+    }
+
+    /// Draw the row as the keyboard's current result.
+    pub(crate) fn selected(mut self, selected: bool) -> Self {
+        self.selected = selected;
+        self
     }
 
     /// One or two sentences under the label: what it does, not how.
@@ -178,11 +221,12 @@ impl SettingRow {
     }
 
     fn build(self) -> Stateful<Div> {
+        let query = self.query.as_deref();
         let mut title = div().flex().flex_row().items_center().gap(px(6.0)).child(
             div()
                 .text_size(px(TEXT_SM))
                 .text_color(theme().text_primary)
-                .child(self.label),
+                .child(marked(self.label, query)),
         );
         if self.new_here {
             title = title.child(tag("new here"));
@@ -194,13 +238,14 @@ impl SettingRow {
             .flex_1()
             .min_w(px(0.0))
             .gap(px(2.0))
+            .children(self.breadcrumb)
             .child(title);
         if let Some(help) = self.help {
             text = text.child(
                 div()
                     .text_size(px(TEXT_XS))
                     .text_color(theme().text_muted)
-                    .child(help),
+                    .child(marked(help, query)),
             );
         }
         if let Some(key) = self.key {
@@ -209,7 +254,7 @@ impl SettingRow {
                     .text_size(px(10.0))
                     .font_family(FONT_MONO)
                     .text_color(theme().text_ghost)
-                    .child(key),
+                    .child(marked(key.into(), query)),
             );
         }
 
@@ -259,6 +304,25 @@ impl SettingRow {
             .child(chip)
             .child(reset);
 
+        let focused = PANE_FOCUS.with(|focus| {
+            let focus = focus.borrow();
+            focus
+                .as_ref()
+                .filter(|f| {
+                    f.row.as_ref().map(|r| r.as_ref()) == Some(element_id_text(&self.id).as_str())
+                })
+                .map(|f| f.anchor.clone())
+        });
+        // Opened from search: stronger than the keyboard cursor's tint, and
+        // no border, so nothing shifts when the highlight fades.
+        let tint = if focused.is_some() {
+            Some(0.18)
+        } else if self.selected {
+            Some(0.10)
+        } else {
+            None
+        };
+
         div()
             .id(self.id)
             .flex()
@@ -268,9 +332,74 @@ impl SettingRow {
             .gap(px(8.0))
             .px(px(14.0))
             .py(px(10.0))
+            .when_some(tint, |d, alpha| d.bg(with_alpha(theme().accent, alpha)))
+            .anchor_scroll(focused)
             .child(top)
             .children(self.body)
     }
+}
+
+/// `text` with the words of `query` marked, or plain when there is no query.
+fn marked(text: SharedString, query: Option<&str>) -> AnyElement {
+    let ranges = query
+        .map(|q| highlight_ranges(&text, q))
+        .unwrap_or_default();
+    if ranges.is_empty() {
+        return text.into_any_element();
+    }
+    let style = HighlightStyle {
+        background_color: Some(with_alpha(theme().warning, 0.4)),
+        color: Some(theme().text_primary),
+        ..Default::default()
+    };
+    StyledText::new(text)
+        .with_highlights(ranges.into_iter().map(|r| (r, style)))
+        .into_any_element()
+}
+
+/// A row a pane should highlight and scroll to, set while that pane renders.
+///
+/// Opening a search result shows the row's pane with the row highlighted
+/// (DEV-1513). Every pane builds its rows with [`SettingRow`] and its frame
+/// with [`pane`], so the highlight is applied here, once, rather than threaded
+/// through each pane's `render`: a pane that moves onto rows gets it free.
+#[derive(Clone)]
+pub(crate) struct PaneFocus {
+    /// The scroll state of the pane the row is in.
+    pub scroll: ScrollHandle,
+    /// Where the highlighted row was last laid out, to scroll it into view.
+    pub anchor: ScrollAnchor,
+    /// The highlighted row's element id, while the highlight lasts.
+    pub row: Option<SharedString>,
+}
+
+impl PaneFocus {
+    pub(crate) fn new(row: &'static str) -> Self {
+        let scroll = ScrollHandle::new();
+        Self {
+            anchor: ScrollAnchor::for_handle(scroll.clone()),
+            scroll,
+            row: Some(row.into()),
+        }
+    }
+}
+
+thread_local! {
+    static PANE_FOCUS: RefCell<Option<PaneFocus>> = const { RefCell::new(None) };
+}
+
+/// Run `render` with `focus` applied to the pane and rows it builds.
+pub(crate) fn with_focus<R>(focus: Option<&PaneFocus>, render: impl FnOnce() -> R) -> R {
+    struct Reset(Option<PaneFocus>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            let previous = self.0.take();
+            PANE_FOCUS.with(|f| *f.borrow_mut() = previous);
+        }
+    }
+    let previous = PANE_FOCUS.with(|f| std::mem::replace(&mut *f.borrow_mut(), focus.cloned()));
+    let _reset = Reset(previous);
+    render()
 }
 
 impl IntoElement for SettingRow {
@@ -321,6 +450,16 @@ pub(crate) fn tag(text: &'static str) -> Div {
 /// A group of rows under an uppercase heading, in one card with a divider
 /// between rows.
 pub(crate) fn group(heading: &'static str, rows: Vec<AnyElement>) -> Div {
+    group_with(heading.to_uppercase(), None, rows)
+}
+
+/// [`group`] with any heading text, and something on the heading's right
+/// (the file a scope's results are saved in).
+pub(crate) fn group_with(
+    heading: impl Into<SharedString>,
+    extra: Option<AnyElement>,
+    rows: Vec<AnyElement>,
+) -> Div {
     let mut card = div()
         .flex()
         .flex_col()
@@ -347,10 +486,19 @@ pub(crate) fn group(heading: &'static str, rows: Vec<AnyElement>) -> Div {
         .gap(px(6.0))
         .child(
             div()
-                .text_size(px(10.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme().text_faint)
-                .child(heading.to_uppercase()),
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .text_size(px(10.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme().text_faint)
+                        .child(heading.into()),
+                )
+                .children(extra),
         )
         .child(card)
 }
@@ -362,8 +510,10 @@ pub(crate) fn switch(
     on_click: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
     let id: SharedString = id.into();
+    let selector = id.to_string();
     div()
         .id(id.clone())
+        .debug_selector(|| selector)
         .cursor_pointer()
         .on_mouse_down(MouseButton::Left, move |event, window, cx| {
             cx.stop_propagation();
@@ -384,6 +534,7 @@ pub(crate) fn stepper(
     let button = |suffix: &str, label: &'static str, enabled: bool| {
         let base = div()
             .id(SharedString::from(format!("{id}-{suffix}")))
+            .debug_selector(|| format!("{id}-{suffix}"))
             .w(px(24.0))
             .h(px(22.0))
             .flex()
@@ -501,8 +652,10 @@ pub(crate) fn pane(
     description: &'static str,
     file: Option<AnyElement>,
 ) -> Stateful<Div> {
+    let scroll = PANE_FOCUS.with(|f| f.borrow().as_ref().map(|f| f.scroll.clone()));
     div()
         .id(id)
+        .when_some(scroll, |d, scroll| d.track_scroll(&scroll))
         // Fill and scroll inside the window. Without `min_h`, `min-height:
         // auto` stops this flex item shrinking below its content, leaving the
         // lower rows clipped and unreachable (DEV-399).

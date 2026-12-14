@@ -11,6 +11,7 @@ use gpui::prelude::FluentBuilder;
 use gpui::*;
 
 use super::row::{button, group, on_off, switch, SettingRow, Source};
+use super::search::{grouped, SettingSpec};
 use super::SettingsWindowState;
 use crate::icon::{icon, name as icons};
 use crate::settings::AlertSettings;
@@ -22,6 +23,47 @@ const SYSTEM_SOUNDS: &str = "/System/Library/Sounds";
 /// Opens System Settings → Notifications.
 const NOTIFICATION_SETTINGS_URL: &str =
     "x-apple.systempreferences:com.apple.Notifications-Settings.extension";
+
+const AWAITING_SOUND: SettingSpec = SettingSpec {
+    id: "awaiting-input-row",
+    group: "When a session is waiting for you",
+    label: "Play a sound",
+    help: "Waiting for input or a permission. The main way Allele asks for you.",
+    key: Some("sound_on_awaiting_input"),
+    keywords: &["attention", "alert", "sounds", "hero", "permission"],
+};
+const READY_SOUND: SettingSpec = SettingSpec {
+    id: "response-ready-row",
+    group: "When a reply is ready",
+    label: "Play a sound",
+    help: "Every finished turn. Off by default because it is frequent.",
+    key: Some("sound_on_response_ready"),
+    keywords: &["done", "finished", "glass"],
+};
+const NOTIFICATIONS: SettingSpec = SettingSpec {
+    id: "notifications-enabled",
+    group: "Notifications",
+    label: "Show macOS notifications",
+    help: "For both events above. macOS asks for permission the first time.",
+    key: Some("notifications_enabled"),
+    keywords: &["banner", "alert"],
+};
+const NOTIFICATION_SETTINGS: SettingSpec = SettingSpec {
+    id: "notification-settings",
+    group: "Notifications",
+    label: "Open Notification Settings\u{2026}",
+    help: "Banners, Focus and the lock screen are set in System Settings.",
+    key: None,
+    keywords: &["system settings", "do not disturb"],
+};
+
+/// Every Alerts row, in pane order (DEV-1513).
+pub(super) const SETTINGS: &[SettingSpec] = &[
+    AWAITING_SOUND,
+    READY_SOUND,
+    NOTIFICATIONS,
+    NOTIFICATION_SETTINGS,
+];
 
 /// Which of the two sounds a control belongs to.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -98,64 +140,39 @@ impl AlertsSection {
         cx.notify();
     }
 
-    pub(super) fn render(&self, cx: &mut Context<SettingsWindowState>) -> impl IntoElement {
+    /// The row `id` names, built as the pane shows it.
+    pub(super) fn setting(
+        &self,
+        id: &str,
+        cx: &mut Context<SettingsWindowState>,
+    ) -> Option<SettingRow> {
         let [awaiting, ready, notify] = self.sources();
-        super::row::pane(
-            "alerts-pane",
-            "Alerts",
-            "How Allele gets your attention when a session needs you. Applies to \
-             sessions on paired Macs too.",
-            super::settings_file_link(cx),
-        )
-        .child(group(
-            "When a session is waiting for you",
-            vec![self.sound_row(
-                Alert::AwaitingInput,
-                "Waiting for input or a permission. The main way Allele asks for you.",
-                "sound_on_awaiting_input",
-                awaiting,
-                cx,
-            )],
-        ))
-        .child(group(
-            "When a reply is ready",
-            vec![self.sound_row(
-                Alert::ResponseReady,
-                "Every finished turn. Off by default because it is frequent.",
-                "sound_on_response_ready",
-                ready,
-                cx,
-            )],
-        ))
-        .child(group(
-            "Notifications",
-            vec![
-                SettingRow::new("notifications-enabled", "Show macOS notifications")
-                    .help("For both events above. macOS asks for permission the first time.")
-                    .key("notifications_enabled")
-                    .new_here()
-                    .control(switch(
-                        "notifications-enabled",
-                        self.alerts.notifications_enabled,
-                        cx.listener(|this, _, _, cx| {
-                            this.alerts.update(&this.app, cx, |a| {
-                                a.notifications_enabled = !a.notifications_enabled
-                            })
-                        }),
-                    ))
-                    .source(notify)
-                    .on_reset(cx.listener(|this, _, _, cx| {
-                        let default = this.alerts.defaults.notifications_enabled;
-                        this.alerts
-                            .update(&this.app, cx, |a| a.notifications_enabled = default)
-                    }))
-                    .into_any_element(),
-                SettingRow::new(
-                    "notification-settings",
-                    "Open Notification Settings\u{2026}",
-                )
-                .help("Banners, Focus and the lock screen are set in System Settings.")
-                .control(button(
+        let row = match id {
+            id if id == AWAITING_SOUND.id => {
+                self.sound_row(Alert::AwaitingInput, &AWAITING_SOUND, awaiting, cx)
+            }
+            id if id == READY_SOUND.id => {
+                self.sound_row(Alert::ResponseReady, &READY_SOUND, ready, cx)
+            }
+            id if id == NOTIFICATIONS.id => SettingRow::of(&NOTIFICATIONS)
+                .new_here()
+                .control(switch(
+                    "notifications-enabled",
+                    self.alerts.notifications_enabled,
+                    cx.listener(|this, _, _, cx| {
+                        this.alerts.update(&this.app, cx, |a| {
+                            a.notifications_enabled = !a.notifications_enabled
+                        })
+                    }),
+                ))
+                .source(notify)
+                .on_reset(cx.listener(|this, _, _, cx| {
+                    let default = this.alerts.defaults.notifications_enabled;
+                    this.alerts
+                        .update(&this.app, cx, |a| a.notifications_enabled = default)
+                })),
+            id if id == NOTIFICATION_SETTINGS.id => {
+                SettingRow::of(&NOTIFICATION_SETTINGS).control(button(
                     "open-notification-settings",
                     "Open",
                     cx.listener(|this, _, _, cx| {
@@ -165,20 +182,40 @@ impl AlertsSection {
                         }
                     }),
                 ))
-                .into_any_element(),
-            ],
-        ))
+            }
+            _ => return None,
+        };
+        Some(row)
+    }
+
+    pub(super) fn render(&self, cx: &mut Context<SettingsWindowState>) -> impl IntoElement {
+        let pane = super::row::pane(
+            "alerts-pane",
+            "Alerts",
+            "How Allele gets your attention when a session needs you. Applies to \
+             sessions on paired Macs too.",
+            super::settings_file_link(cx),
+        );
+        grouped(SETTINGS)
+            .into_iter()
+            .fold(pane, |pane, (heading, specs)| {
+                let rows = specs
+                    .iter()
+                    .filter_map(|spec| self.setting(spec.id, cx))
+                    .map(IntoElement::into_any_element)
+                    .collect();
+                pane.child(group(heading, rows))
+            })
     }
 
     /// "Play a sound": the sound's list, ▶, and the on/off switch.
     fn sound_row(
         &self,
         alert: Alert,
-        help: &'static str,
-        key: &'static str,
+        spec: &'static SettingSpec,
         source: Source,
         cx: &mut Context<SettingsWindowState>,
-    ) -> AnyElement {
+    ) -> SettingRow {
         let (enabled, path) = match alert {
             Alert::AwaitingInput => (
                 self.alerts.sound_on_awaiting_input,
@@ -271,9 +308,7 @@ impl AlertsSection {
                 }),
             ));
 
-        let mut row = SettingRow::new(SharedString::from(format!("{id}-row")), "Play a sound")
-            .help(help)
-            .key(key)
+        let mut row = SettingRow::of(spec)
             .new_here()
             .control(control)
             .source(source)
@@ -293,7 +328,7 @@ impl AlertsSection {
         if open {
             row = row.body(self.sound_list(alert, path, cx));
         }
-        row.into_any_element()
+        row
     }
 
     /// The system sounds, open under a row. Choosing one plays it.

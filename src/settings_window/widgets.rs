@@ -25,12 +25,12 @@ pub(crate) fn input_frame(child: Entity<TextInput>) -> Div {
 }
 
 /// Pane heading rendered above cards.
-pub(crate) fn section_title(text: &'static str) -> Div {
+pub(crate) fn section_title(text: impl Into<SharedString>) -> Div {
     div()
         .text_size(px(crate::theme::TEXT_LG))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(theme().text_primary)
-        .child(text)
+        .child(text.into())
 }
 
 /// Explanatory copy under a section title, outside the card.
