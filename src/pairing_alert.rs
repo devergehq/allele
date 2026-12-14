@@ -142,11 +142,11 @@ pub(crate) fn spawn_watcher(cx: &mut Context<AppState>) {
 pub(crate) fn render_banner(state: &AppState, cx: &mut Context<AppState>) -> Option<Div> {
     let pending = state.pairing_alert.pending()?;
     Some(
+        // A chrome strip above the session area, not an overlay on it
+        // (DEV-1497).
         div()
-            .absolute()
-            .top(px(0.0))
-            .left(px(0.0))
-            .right(px(0.0))
+            .w_full()
+            .flex_shrink_0()
             .px(px(16.0))
             .py(px(10.0))
             .bg(theme().tint_warning_soft)

@@ -14,6 +14,7 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 Changes on `master` awaiting the next tagged release.
 
 ### Fixed
+- **The "Update now?" prompt no longer covers the session (DEV-1497).** It and the pairing request are now opaque strips at the top of the content column, above the session's header and tabs. The session moves down instead of being hidden under a see-through overlay.
 - **"Update now" never closes Allele without updating or reopening it (DEV-1498).** Before quitting, Allele checks that the downloaded update is still there and still signed. If it isn't, Allele stays open, says "The downloaded update is no longer available. Downloading it again…", and fetches it again. If the installer can't start, Allele reopens itself instead of staying closed. A failed install now shows as "Last update failed: …" in the update prompt and in Settings → General, not only in the log. Debug and test builds now keep their own update cache, so they can never delete a real staged update.
 
 ## [0.12.1] - 2026-12-14

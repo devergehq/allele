@@ -23,8 +23,9 @@
 //! `ALLELE_UPDATE_TEST_ZIP=/path/Allele-vX.Y.Z-macos.zip` (with its `.sha256`
 //! beside it) turns the updater on with that zip as the only source, and
 //! skips the team check. `ALLELE_UPDATE_TEST_AUTO=update-now` (or `quit`)
-//! then acts on the staged update without a click. Release builds ignore both
-//! variables.
+//! then acts on the staged update without a click, and `confirm` opens the
+//! Quit and update confirmation so it can be looked at. Release builds ignore
+//! both variables.
 
 pub(crate) mod check;
 pub(crate) mod install;
@@ -516,6 +517,10 @@ fn test_auto(state: &mut AppState, cx: &mut Context<AppState>) {
         Ok("quit") => {
             info!("update: {TEST_AUTO_ENV}=quit");
             cx.defer(|cx| cx.dispatch_action(&crate::Quit));
+        }
+        Ok("confirm") => {
+            info!("update: {TEST_AUTO_ENV}=confirm");
+            state.update.confirming = true;
         }
         _ => {}
     }

@@ -1807,6 +1807,30 @@ impl Render for AppState {
             // area's real top edge for the drawer's resize clamp.
             let mut main_area_idx = 0usize;
 
+            // --- App-level banners (DEV-1497): the pairing request
+            // (DEV-1188) and "Update now?" / the Quit and update confirmation
+            // (DEV-1494). Chrome strips at the top of the content column, never
+            // overlays on the session: the main area below is flex_1, so the
+            // session gives up rows. With the sidebar hidden they are the top
+            // of the window, so they clear the traffic lights and drag it.
+            for banner in [
+                crate::pairing_alert::render_banner(self, cx),
+                crate::update::ui::render_banner(self, cx),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                let banner = if sidebar_visible {
+                    banner
+                } else {
+                    banner
+                        .pl(px(78.0))
+                        .window_control_area(WindowControlArea::Drag)
+                };
+                content_col = content_col.child(banner);
+                main_area_idx += 1;
+            }
+
             // --- Attention bar (sessions needing input) — above tabs for visibility ---
             if let Some(attention_bar) = self.render_attention_bar(cx) {
                 content_col = content_col.child(attention_bar);
@@ -2032,18 +2056,6 @@ impl Render for AppState {
                             )
                             .child(buttons),
                     );
-                }
-
-                // --- Pairing request banner (DEV-1188). Drawn first so the
-                // short-lived banners below sit on top of it. ---
-                if let Some(banner) = crate::pairing_alert::render_banner(self, cx) {
-                    main_area = main_area.child(banner);
-                }
-
-                // --- "Update now?" or the Quit and update confirmation
-                // (DEV-1494). Below the quit banner, which stays on top. ---
-                if let Some(banner) = crate::update::ui::render_banner(self, cx) {
-                    main_area = main_area.child(banner);
                 }
 
                 // --- Reopening sessions after a relaunch (DEV-1449). Drawn
