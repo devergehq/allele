@@ -146,11 +146,36 @@ pub(crate) fn test_open_from_env(cx: &mut App) {
     .detach();
 }
 
+/// The red ✕, Close workspace (⇧⌘W) and the header menu's item: whether the
+/// window may close now. When a session is working or waiting on you, the
+/// confirmation comes up over the window instead and it stays open (W8);
+/// otherwise the workspace is closed ([`close_window`]) and the caller
+/// removes the window.
+pub(crate) fn request_close(
+    state: &mut AppState,
+    window: &mut Window,
+    cx: &mut Context<AppState>,
+) -> bool {
+    if crate::workspace_ui::closing::Tally::of(state).needs_confirm() {
+        state.workspace_ui.confirming_close = true;
+        state.workspace_ui.menu_open = false;
+        window.activate_window();
+        cx.notify();
+        return false;
+    }
+    close_window(state, window, cx);
+    true
+}
+
+/// The confirmation's Close: close the workspace and its window.
+pub(crate) fn close_now(state: &mut AppState, window: &mut Window, cx: &mut Context<AppState>) {
+    close_window(state, window, cx);
+    window.remove_window();
+}
+
 /// Close a workspace window: what was running reopens when it next opens
 /// (the same record a quit writes), its state is written, and when it was
 /// the last workspace window the welcome window comes back (W8).
-///
-/// DEV-1507 puts its confirmation in front of this.
 fn close_window(state: &mut AppState, window: &mut Window, cx: &mut Context<AppState>) {
     state.record_orderly_quit();
     state.flush_persistence_blocking();
@@ -418,8 +443,8 @@ fn open(cx: &mut App, seed: Seed) -> WindowHandle<AppState> {
                     // last one to close brings the welcome window back.
                     let this = cx.weak_entity();
                     window.on_window_should_close(cx, move |window, cx| {
-                        this.update(cx, |state, cx| close_window(state, window, cx))
-                            .is_ok()
+                        this.update(cx, |state, cx| request_close(state, window, cx))
+                            .unwrap_or(true)
                     });
 
                     // Locate the session to auto-resume on launch. We look up
@@ -756,6 +781,7 @@ fn open(cx: &mut App, seed: Seed) -> WindowHandle<AppState> {
                         pending_session_groups: Default::default(),   // DEV-853
                         workspace,
                         saved_bounds,
+                        workspace_ui: Default::default(),
                     }
                 })
             },

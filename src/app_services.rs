@@ -110,6 +110,7 @@ pub(crate) fn start(cx: &mut App, settings: &Settings, hooks_settings_path: Opti
     crate::startup::pollers::spawn_app(cx);
     crate::startup::actions::register_all(cx);
     crate::welcome::register_actions(cx);
+    crate::workspace_ui::register_actions(cx);
 }
 
 /// The services. Panics before [`start`], which `main` runs first.

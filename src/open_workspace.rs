@@ -43,15 +43,18 @@ pub(crate) fn projects_of(workspace: &Workspace) -> Vec<Project> {
         // A folder listed twice: the first entry is the one used
         // (`Workspace::check` reports the rest).
         .filter(|e| seen.insert(e.path.clone()))
-        .map(|entry| {
-            let mut project = Project::new(entry.display_name(), entry.path.clone());
-            if let Some(id) = &entry.id {
-                project.id = id.clone();
-            }
-            project.settings = entry.project_settings();
-            project
-        })
+        .map(project_of)
         .collect()
+}
+
+/// The sidebar project for one entry: its name, folder, id and settings.
+pub(crate) fn project_of(entry: &ProjectEntry) -> Project {
+    let mut project = Project::new(entry.display_name(), entry.path.clone());
+    if let Some(id) = &entry.id {
+        project.id = id.clone();
+    }
+    project.settings = entry.project_settings();
+    project
 }
 
 /// `workspace` with its entries rebuilt from `projects`, the window's
@@ -129,6 +132,31 @@ impl AppState {
     /// passed in so a render resolves the workspace layer once.
     pub(crate) fn rest_after_for(scope: &Settings, project: &Project) -> Duration {
         project.settings.rest_after(scope)
+    }
+
+    /// Add `entry` to this window's workspace and its sidebar (Add project…,
+    /// DEV-1507). The entry is kept whole, so a copy of another workspace's
+    /// entry keeps every key it had, not only the project settings this build
+    /// knows. It gets an id of its own: two workspaces' entries for one
+    /// folder never share sessions. Refused in the all-projects window, and
+    /// for a folder this workspace already has.
+    pub(crate) fn add_workspace_entry(
+        &mut self,
+        mut entry: ProjectEntry,
+        cx: &mut gpui::Context<Self>,
+    ) -> Result<usize, String> {
+        let Some(open) = self.workspace.as_mut() else {
+            return Err("This window shows no workspace.".into());
+        };
+        if self.projects.iter().any(|p| p.source_path == entry.path) {
+            return Err(format!("{} is already here.", entry.display_name()));
+        }
+        entry.id = Some(uuid::Uuid::new_v4().to_string());
+        open.workspace.projects.push(entry.clone());
+        self.projects.push(project_of(&entry));
+        self.mark_settings_dirty();
+        cx.notify();
+        Ok(self.projects.len() - 1)
     }
 
     /// The workspace file as it should be written now, or `None` in the

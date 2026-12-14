@@ -37,7 +37,11 @@ pub(crate) fn register_all(cx: &mut App) {
 
     // Quit interception — confirm before quitting when any
     // session's agent is up (working, idle, ★ or ⚠).
-    App::on_action::<Quit>(cx, move |_, cx| quit(cx));
+    //
+    // Deferred: a key or menu action runs inside the front window's update,
+    // where that window cannot be updated again, so `quit` would skip it —
+    // neither asking about its sessions nor writing them (DEV-1507).
+    App::on_action::<Quit>(cx, move |_, cx| cx.defer(quit));
     App::on_action::<ToggleSidebarAction>(cx, {
         move |_, cx| {
             let Some(handle) = crate::open_windows::active(cx) else {
@@ -350,6 +354,7 @@ pub(crate) fn quit(cx: &mut App) {
             return;
         }
     }
+    let mut open = Vec::new();
     for window in windows {
         // Writes are debounced, so up to half a second of state may not be on
         // disk and the process is about to go away (DEV-609).
@@ -359,9 +364,26 @@ pub(crate) fn quit(cx: &mut App) {
         let _ = window.update(cx, |state, _window, _cx| {
             state.record_orderly_quit();
             state.flush_persistence_blocking();
+            open.push(state.reopen_entry());
         });
     }
+    // The workspaces themselves reopen, each in its window (DEV-1507).
+    crate::workspace_ui::closing::remember(crate::workspace_ui::closing::to_reopen(open));
     exit(cx);
+}
+
+/// Workspace settings… (⌘, in the header menu, W4): Settings, for the
+/// workspace window in front.
+///
+/// DEV-1512 adds the scope switch to the Settings window. When it lands,
+/// this is where the window is turned to the workspace's scope (the
+/// workspace in front is `open_windows::active`'s `AppState.workspace`).
+/// Until then it opens Settings as ⌘, does.
+pub(crate) fn open_workspace_settings(cx: &mut App) {
+    let Some(handle) = crate::open_windows::active(cx) else {
+        return;
+    };
+    open_or_focus_settings(&handle, cx);
 }
 
 /// Exit the process once every window has written what it has.

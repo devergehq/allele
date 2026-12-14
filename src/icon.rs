@@ -10,6 +10,7 @@ use gpui::{px, svg, Hsla, SharedString, Styled, Svg};
 /// Icon names, kept in sync with `assets/icons/svg/` and `src/assets.rs`.
 pub mod name {
     pub const ALERT_TRIANGLE: &str = "alert-triangle";
+    pub const APP_WINDOW: &str = "app-window";
     pub const ARCHIVE: &str = "archive";
     pub const CHECK: &str = "check";
     pub const CHEVRON_DOWN: &str = "chevron-down";
@@ -22,8 +23,12 @@ pub mod name {
     pub const CORNER_DOWN_RIGHT: &str = "corner-down-right";
     pub const FILE_TEXT: &str = "file-text";
     pub const FILTER: &str = "filter";
+    pub const FOLDER: &str = "folder";
+    pub const FOLDER_OPEN: &str = "folder-open";
+    pub const FOLDER_PLUS: &str = "folder-plus";
     pub const HELIX: &str = "helix";
     pub const HELP_CIRCLE: &str = "help-circle";
+    pub const HISTORY: &str = "history";
     pub const IMAGE: &str = "image";
     pub const LOADER: &str = "loader";
     pub const LOCK: &str = "lock";
@@ -32,6 +37,7 @@ pub mod name {
     pub const PAUSE: &str = "pause";
     pub const PIN: &str = "pin";
     pub const PLUS: &str = "plus";
+    pub const SEARCH: &str = "search";
     pub const SETTINGS: &str = "settings";
     pub const SQUARE_TERMINAL: &str = "square-terminal";
     pub const STAR_FILL: &str = "star-fill";

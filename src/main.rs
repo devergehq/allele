@@ -82,6 +82,7 @@ mod update;
 mod usage;
 mod welcome;
 mod workspace;
+mod workspace_ui;
 
 use crate::theme::theme;
 use actions::{ProjectAction, SessionAction, SessionCursor, SettingsAction};
@@ -1934,8 +1935,11 @@ fn main() {
         // endpoint, the updater, the app-scope actions (DEV-1506).
         app_services::start(cx, &loaded_settings, hooks_settings_path);
 
-        // Launch opens the welcome window and no workspace window (W1).
-        welcome::show(cx);
+        // Launch reopens the workspaces open at the last quit, each in its
+        // own window (DEV-1507); with none, it opens the welcome window (W1).
+        if !workspace_ui::closing::reopen_at_launch(cx) {
+            welcome::show(cx);
+        }
         startup::window::test_open_from_env(cx);
         welcome::test_bring_in_from_env(cx);
     });
