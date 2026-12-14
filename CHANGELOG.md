@@ -13,6 +13,9 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+### Changed
+- **The README now says releases are notarised (DEV-94).** Download, drag to Applications, double-click. The Gatekeeper workaround is gone. `RELEASING.md`'s secret setup commands use `/usr/bin/base64`, because Homebrew's `base64` silently produced empty secrets.
+
 ## [0.12.0] - 2026-12-14
 
 ### Added
