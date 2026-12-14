@@ -1,12 +1,74 @@
-//! Branch-naming settings section — naming mode + per-agent model overrides.
+//! Settings → Naming: how a new session's branch is named, and the model
+//! each agent uses to name it (DEV-1511 moves them onto rows).
 
 use gpui::*;
 
-use super::widgets::{card, input_frame, labeled_row, section_note, section_title};
-use super::SettingsWindowState;
+use super::row::{button, pane, spec_groups, text_field, SettingRow, Source};
+use super::search::SettingSpec;
+use super::{push, SettingsWindowState};
+use crate::naming::{NamingConfig, NamingMode};
 use crate::text_input::{TextInput, TextInputEvent};
-use crate::theme::theme;
-use crate::AppState;
+use crate::{AppState, SettingsAction};
+
+const MODE: SettingSpec = SettingSpec {
+    id: "naming-mode",
+    group: "Branch names",
+    label: "How branches are named",
+    help: "The coding agent names the branch from your first prompt. Without the agent's \
+           binary, keywords from the prompt are used instead.",
+    key: Some("naming.mode"),
+    keywords: &[
+        "naming",
+        "branch",
+        "branch name",
+        "auto",
+        "interactive",
+        "legacy",
+        "suggestions",
+        "slug",
+        "title",
+        "auto-name",
+    ],
+};
+const CLAUDE_MODEL: SettingSpec = SettingSpec {
+    id: "naming-claude-model",
+    group: "Model that names them",
+    label: "Claude",
+    help: "Used when the session's agent is Claude Code. Blank lets claude pick.",
+    key: Some("naming.claude.model"),
+    keywords: &["model", "haiku", "llm"],
+};
+const OPENCODE_MODEL: SettingSpec = SettingSpec {
+    id: "naming-opencode-model",
+    group: "Model that names them",
+    label: "OpenCode",
+    help: "Used when the session's agent is OpenCode. Blank lets opencode pick.",
+    key: Some("naming.opencode.model"),
+    keywords: &["model", "openai", "gpt", "llm"],
+};
+
+/// A blank model is stored as none, and the agent's CLI picks its own.
+const AGENT_PICKS: &str = "Agent's own model";
+
+/// Every Naming row, in pane order (DEV-1513).
+pub(super) const SETTINGS: &[SettingSpec] = &[MODE, CLAUDE_MODEL, OPENCODE_MODEL];
+
+#[derive(Clone, Copy)]
+enum Agent {
+    Claude,
+    OpenCode,
+}
+
+impl Agent {
+    fn default_model(self) -> String {
+        let d = NamingConfig::default();
+        match self {
+            Agent::Claude => d.claude.model,
+            Agent::OpenCode => d.opencode.model,
+        }
+        .unwrap_or_default()
+    }
+}
 
 /// Owns the Claude/OpenCode naming-model inputs.
 pub(super) struct NamingSection {
@@ -20,56 +82,87 @@ impl NamingSection {
         claude_initial: String,
         opencode_initial: String,
     ) -> Self {
-        let claude_input =
-            cx.new(|cx| TextInput::new(cx, claude_initial, "claude-haiku-4-5-20251001"));
-        cx.subscribe(&claude_input, |this, input, event: &TextInputEvent, cx| {
-            if matches!(event, TextInputEvent::Changed | TextInputEvent::Submitted) {
-                let value = input.read(cx).text().to_string();
-                this.naming.push("claude", value, &this.app, cx);
-            }
-        })
-        .detach();
-
-        let opencode_input =
-            cx.new(|cx| TextInput::new(cx, opencode_initial, "openai/gpt-4o-mini"));
-        cx.subscribe(
-            &opencode_input,
-            |this, input, event: &TextInputEvent, cx| {
+        let claude_input = cx.new(|cx| TextInput::new(cx, claude_initial, AGENT_PICKS));
+        let opencode_input = cx.new(|cx| TextInput::new(cx, opencode_initial, AGENT_PICKS));
+        for (input, agent) in [
+            (&claude_input, Agent::Claude),
+            (&opencode_input, Agent::OpenCode),
+        ] {
+            cx.subscribe(input, move |this, input, event: &TextInputEvent, cx| {
                 if matches!(event, TextInputEvent::Changed | TextInputEvent::Submitted) {
                     let value = input.read(cx).text().to_string();
-                    this.naming.push("opencode", value, &this.app, cx);
+                    set_model(agent, value, &this.app, cx);
                 }
-            },
-        )
-        .detach();
-
+            })
+            .detach();
+        }
         Self {
             claude_input,
             opencode_input,
         }
     }
 
-    fn push(
+    /// The row `id` names, built as the pane shows it.
+    pub(super) fn setting(
         &self,
-        which: &str,
-        value: String,
+        id: &str,
         app: &WeakEntity<AppState>,
         cx: &mut Context<SettingsWindowState>,
-    ) {
-        if let Some(app) = app.upgrade() {
-            let mut new_config = app.read(cx).user_settings.naming.clone();
-            let model = if value.is_empty() { None } else { Some(value) };
-            match which {
-                "claude" => new_config.claude.model = model,
-                "opencode" => new_config.opencode.model = model,
-                _ => return,
+    ) -> Option<SettingRow> {
+        let row = match id {
+            id if id == MODE.id => {
+                let mode = app
+                    .upgrade()
+                    .map(|app| app.read(cx).user_settings.naming.mode)
+                    .unwrap_or_default();
+                SettingRow::of(&MODE)
+                    .help(format!("{}. {}", mode.description(), MODE.help))
+                    .control(button(
+                        "naming-mode-toggle",
+                        mode.label(),
+                        cx.listener(move |this, _, _, cx| {
+                            set_mode(next_mode(mode), &this.app, cx);
+                        }),
+                    ))
+                    .source(Source::of(&mode, &NamingMode::default(), |d| {
+                        d.label().to_string()
+                    }))
+                    .on_reset(cx.listener(|this, _, _, cx| {
+                        set_mode(NamingMode::default(), &this.app, cx);
+                    }))
             }
-            app.update(cx, |state: &mut crate::AppState, cx| {
-                state.pending_action =
-                    Some(crate::SettingsAction::UpdateNamingConfig(new_config).into());
+            id if id == CLAUDE_MODEL.id => {
+                self.model_row(&CLAUDE_MODEL, Agent::Claude, &self.claude_input, cx)
+            }
+            id if id == OPENCODE_MODEL.id => {
+                self.model_row(&OPENCODE_MODEL, Agent::OpenCode, &self.opencode_input, cx)
+            }
+            _ => return None,
+        };
+        Some(row)
+    }
+
+    fn model_row(
+        &self,
+        spec: &'static SettingSpec,
+        agent: Agent,
+        input: &Entity<TextInput>,
+        cx: &mut Context<SettingsWindowState>,
+    ) -> SettingRow {
+        let typed = input.read(cx).text().trim().to_string();
+        let default = agent.default_model();
+        let for_reset = input.clone();
+        SettingRow::of(spec)
+            .control(text_field(input.clone()))
+            .source(Source::of(typed.as_str(), default.as_str(), |d| {
+                d.to_string()
+            }))
+            .on_reset(cx.listener(move |this, _, _, cx| {
+                let model = agent.default_model();
+                for_reset.update(cx, |i, cx| i.set_text_silent(model.clone(), cx));
+                set_model(agent, model, &this.app, cx);
                 cx.notify();
-            });
-        }
+            }))
     }
 
     pub(super) fn render(
@@ -77,112 +170,70 @@ impl NamingSection {
         app: &WeakEntity<AppState>,
         cx: &mut Context<SettingsWindowState>,
     ) -> impl IntoElement {
-        use crate::naming::NamingMode;
+        let pane = pane(
+            "naming-pane",
+            "Naming",
+            "How a new session's branch gets its name.",
+            super::settings_file_link(cx),
+        );
+        spec_groups(pane, SETTINGS, |spec| self.setting(spec.id, app, cx))
+    }
+}
 
-        let naming = app
-            .upgrade()
-            .map(|app| app.read(cx).user_settings.naming.clone())
-            .unwrap_or_default();
+/// Auto → Interactive → Legacy → Auto, as the mode button steps.
+fn next_mode(mode: NamingMode) -> NamingMode {
+    match mode {
+        NamingMode::Auto => NamingMode::Interactive,
+        NamingMode::Interactive => NamingMode::Legacy,
+        NamingMode::Legacy => NamingMode::Auto,
+    }
+}
 
-        let mode = naming.mode;
-        let mode_label = mode.label();
-        let mode_desc = mode.description();
+/// Save `config` with `edit` applied, starting from the app's current one.
+fn update_config(
+    app: &WeakEntity<AppState>,
+    cx: &mut Context<SettingsWindowState>,
+    edit: impl FnOnce(&mut NamingConfig),
+) {
+    let Some(strong) = app.upgrade() else {
+        return;
+    };
+    let mut config = strong.read(cx).user_settings.naming.clone();
+    edit(&mut config);
+    push(SettingsAction::UpdateNamingConfig(config), app, cx);
+    cx.notify();
+}
 
-        div()
-            .id("naming-pane")
-            // The section fills the window and scrolls inside it. Without
-            // `min_h`, `min-height: auto` stops this flex item shrinking below
-            // its content, so it lays out at content height — taller than the
-            // window — and `overflow_y_scroll` above has nothing to scroll,
-            // leaving the lower fields clipped and unreachable. See DEV-399.
-            .h_full()
-            .min_h(px(0.0))
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_w(px(0.0))
-            // Horizontal stays clipped as before; vertical scrolls so a short
-            // window can still reach the bottom of the section (DEV-399).
-            .overflow_x_hidden()
-            .overflow_y_scroll()
-            .p(px(20.0))
-            .gap(px(12.0))
-            .child(section_title("Branch Naming"))
-            .child(section_note(
-                "Uses the coding agent to generate meaningful branch names \
-                     from your first prompt. Falls back to keyword extraction \
-                     when the agent binary is unavailable.",
-            ))
-            .child(
-                card()
-                    // Mode toggle (clickable to cycle)
-                    .child(
-                        div()
-                            .id("naming-mode-toggle")
-                            .cursor_pointer()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(8.0))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, _event, _window, cx| {
-                                    let next_mode = match mode {
-                                        NamingMode::Auto => NamingMode::Interactive,
-                                        NamingMode::Interactive => NamingMode::Legacy,
-                                        NamingMode::Legacy => NamingMode::Auto,
-                                    };
-                                    if let Some(app) = this.app.upgrade() {
-                                        let mut new_config =
-                                            app.read(cx).user_settings.naming.clone();
-                                        new_config.mode = next_mode;
-                                        app.update(cx, |state: &mut crate::AppState, cx| {
-                                            state.pending_action = Some(
-                                                crate::SettingsAction::UpdateNamingConfig(
-                                                    new_config,
-                                                )
-                                                .into(),
-                                            );
-                                            cx.notify();
-                                        });
-                                    }
-                                    cx.notify();
-                                }),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.0))
-                                    .text_color(theme().text_faint)
-                                    .min_w(px(50.0))
-                                    .child("Mode"),
-                            )
-                            .child(
-                                div()
-                                    .px(px(8.0))
-                                    .py(px(2.0))
-                                    .rounded(px(6.0))
-                                    .bg(theme().bg_raised)
-                                    .text_size(px(12.0))
-                                    .text_color(theme().accent)
-                                    .child(SharedString::from(mode_label.to_string())),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.0))
-                                    .text_color(theme().text_faint)
-                                    .child(SharedString::from(mode_desc.to_string())),
-                            ),
-                    )
-                    // Claude model
-                    .child(labeled_row(
-                        "Claude",
-                        input_frame(self.claude_input.clone()),
-                    ))
-                    // OpenCode model
-                    .child(labeled_row(
-                        "OpenCode",
-                        input_frame(self.opencode_input.clone()),
-                    )),
-            )
+fn set_mode(mode: NamingMode, app: &WeakEntity<AppState>, cx: &mut Context<SettingsWindowState>) {
+    update_config(app, cx, |c| c.mode = mode);
+}
+
+/// Blank stores no model, as before: naming then uses the default one.
+fn set_model(
+    agent: Agent,
+    value: String,
+    app: &WeakEntity<AppState>,
+    cx: &mut Context<SettingsWindowState>,
+) {
+    let model = (!value.trim().is_empty()).then(|| value.trim().to_string());
+    update_config(app, cx, |c| match agent {
+        Agent::Claude => c.claude.model = model,
+        Agent::OpenCode => c.opencode.model = model,
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::next_mode;
+    use crate::naming::NamingMode;
+
+    #[test]
+    fn the_mode_button_steps_through_every_mode() {
+        let mut mode = NamingMode::Auto;
+        for _ in 0..3 {
+            mode = next_mode(mode);
+        }
+        assert_eq!(mode, NamingMode::Auto);
+        assert_eq!(next_mode(NamingMode::Auto), NamingMode::Interactive);
     }
 }

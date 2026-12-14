@@ -3,14 +3,53 @@
 
 use gpui::*;
 
-use super::widgets::{input_frame, section_note, section_title};
+use super::row::{button, chip, group, pane, switch, ChipTone, SettingRow};
+use super::search::SettingSpec;
+use super::widgets::input_frame;
 use super::SettingsWindowState;
 use crate::agents;
-use crate::icon::{icon, name as icons};
 use crate::settings::{AgentConfig, AgentKind};
 use crate::text_input::{TextInput, TextInputEvent};
-use crate::theme::theme;
+use crate::theme::{theme, TEXT_SM};
 use crate::AppState;
+
+const AGENTS: SettingSpec = SettingSpec {
+    id: "agents-list",
+    group: "Coding agents",
+    label: "Agents Allele can launch",
+    help: "Each one below can be turned off. Extra args go after the ones Allele passes, \
+           for flags like --dangerously-skip-permissions. Re-detect finds moved binaries.",
+    key: Some("agents"),
+    keywords: &[
+        "agent",
+        "coding agent",
+        "claude",
+        "opencode",
+        "codex",
+        "binary",
+        "path",
+        "args",
+        "custom",
+        "detect",
+        "dangerously-skip-permissions",
+        "registry",
+        "command",
+        "model",
+        "cli",
+    ],
+};
+const DEFAULT_AGENT: SettingSpec = SettingSpec {
+    id: "default-agent",
+    group: "Coding agents",
+    label: "Default agent",
+    help: "Every new session uses it. A project's allele.json can name its own with \
+           \u{201c}agent\u{201d}. Choose it with Make default below.",
+    key: Some("default_agent"),
+    keywords: &["default", "agent", "allele.json"],
+};
+
+/// Every Agents row search knows, in pane order (DEV-1513).
+pub(super) const SETTINGS: &[SettingSpec] = &[AGENTS, DEFAULT_AGENT];
 
 /// Per-agent text-input bundle. Entities are persistent across renders so
 /// cursor / selection / focus state survives every `notify`.
@@ -166,171 +205,155 @@ impl AgentsSection {
         self.inputs = next;
     }
 
-    pub(super) fn render(&self, cx: &mut Context<SettingsWindowState>) -> impl IntoElement {
-        let default_id = self.default_agent.clone();
+    /// The row `id` names, built as the pane shows it. The agents
+    /// themselves are data, drawn after these rows.
+    pub(super) fn setting(
+        &self,
+        id: &str,
+        cx: &mut Context<SettingsWindowState>,
+    ) -> Option<SettingRow> {
+        let row = match id {
+            id if id == AGENTS.id => SettingRow::of(&AGENTS).control(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(6.0))
+                    .child(button(
+                        "agents-redetect",
+                        "Re-detect",
+                        cx.listener(|this, _, _, cx| {
+                            this.agents.redetect();
+                            this.agents.sync_inputs(cx);
+                            this.agents.push(&this.app, cx);
+                            cx.notify();
+                        }),
+                    ))
+                    .child(button(
+                        "agents-add-custom",
+                        "Add custom",
+                        cx.listener(|this, _, _, cx| {
+                            this.agents.add_custom();
+                            this.agents.sync_inputs(cx);
+                            this.agents.push(&this.app, cx);
+                            cx.notify();
+                        }),
+                    )),
+            ),
+            id if id == DEFAULT_AGENT.id => {
+                let name = self
+                    .default_agent
+                    .as_deref()
+                    .and_then(|id| self.list.iter().find(|a| a.id == id))
+                    .map(|a| a.display_name.clone())
+                    .unwrap_or_else(|| "None enabled".to_string());
+                SettingRow::of(&DEFAULT_AGENT).control(
+                    div()
+                        .text_size(px(TEXT_SM))
+                        .text_color(theme().text_primary)
+                        .child(name),
+                )
+            }
+            _ => return None,
+        };
+        Some(row)
+    }
 
-        let mut rows = div().flex().flex_col().w_full().gap(px(10.0));
-        for (idx, agent) in self.list.clone().iter().enumerate() {
-            let inputs = self
-                .inputs
-                .iter()
-                .find(|i| i.id == agent.id)
-                .map(|i| (i.name.clone(), i.path.clone(), i.args.clone()));
-            let Some((name_input, path_input, args_input)) = inputs else {
+    /// Fill in a missing or moved binary for each built-in agent.
+    fn redetect(&mut self) {
+        for agent in self.list.iter_mut() {
+            if matches!(agent.kind, AgentKind::Generic) {
+                continue;
+            }
+            let detected = agents::detect_path(agent.kind).map(|p| p.to_string_lossy().to_string());
+            if agent.path.is_none() || agent.path.as_deref() == Some("") {
+                agent.path = detected;
+            } else if let Some(d) = detected {
+                if !std::path::Path::new(agent.path.as_deref().unwrap_or("")).exists() {
+                    agent.path = Some(d);
+                }
+            }
+        }
+    }
+
+    /// Add a generic agent named "Custom", "Custom 2", ….
+    fn add_custom(&mut self) {
+        let mut n = 1;
+        let id = loop {
+            let candidate = if n == 1 {
+                "custom".to_string()
+            } else {
+                format!("custom-{n}")
+            };
+            if !self.list.iter().any(|a| a.id == candidate) {
+                break candidate;
+            }
+            n += 1;
+        };
+        let display_name = if n == 1 {
+            "Custom".to_string()
+        } else {
+            format!("Custom {n}")
+        };
+        self.list.push(AgentConfig {
+            id,
+            kind: AgentKind::Generic,
+            display_name,
+            path: None,
+            extra_args: Vec::new(),
+            enabled: true,
+        });
+    }
+
+    pub(super) fn render(&self, cx: &mut Context<SettingsWindowState>) -> impl IntoElement {
+        let mut rows: Vec<AnyElement> = SETTINGS
+            .iter()
+            .filter_map(|spec| self.setting(spec.id, cx))
+            .map(IntoElement::into_any_element)
+            .collect();
+        let default_id = self.default_agent.clone();
+        for (idx, agent) in self.list.iter().enumerate() {
+            let Some(inputs) = self.inputs.iter().find(|i| i.id == agent.id) else {
                 continue;
             };
             let is_default = default_id.as_deref() == Some(agent.id.as_str());
-            rows = rows.child(render_agent_row(
-                agent, idx, is_default, name_input, path_input, args_input, cx,
-            ));
+            rows.push(agent_row(agent, idx, is_default, inputs, cx));
         }
-
-        let redetect = div()
-            .id("agents-redetect")
-            .cursor_pointer()
-            .px(px(10.0))
-            .py(px(6.0))
-            .rounded(px(6.0))
-            .bg(theme().bg_hover)
-            .text_size(px(12.0))
-            .text_color(theme().text_primary)
-            .hover(|s| s.bg(theme().bg_active))
-            .child("Re-detect")
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _event, _window, cx| {
-                    cx.stop_propagation();
-                    for agent in this.agents.list.iter_mut() {
-                        if matches!(agent.kind, AgentKind::Generic) {
-                            continue;
-                        }
-                        let detected = agents::detect_path(agent.kind)
-                            .map(|p| p.to_string_lossy().to_string());
-                        if agent.path.is_none() || agent.path.as_deref() == Some("") {
-                            agent.path = detected;
-                        } else if let Some(d) = detected {
-                            if !std::path::Path::new(agent.path.as_deref().unwrap_or("")).exists() {
-                                agent.path = Some(d);
-                            }
-                        }
-                    }
-                    this.agents.sync_inputs(cx);
-                    this.agents.push(&this.app, cx);
-                    cx.notify();
-                }),
-            );
-
-        let add_custom = div()
-            .id("agents-add-custom")
-            .cursor_pointer()
-            .px(px(10.0))
-            .py(px(6.0))
-            .rounded(px(6.0))
-            .bg(theme().accent)
-            .text_size(px(12.0))
-            .text_color(theme().text_on_accent)
-            .hover(|s| s.bg(theme().lavender))
-            .child("+ Add custom")
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _event, _window, cx| {
-                    cx.stop_propagation();
-                    let base = "custom";
-                    let mut n = 1;
-                    let id = loop {
-                        let candidate = if n == 1 {
-                            base.to_string()
-                        } else {
-                            format!("{base}-{n}")
-                        };
-                        if !this.agents.list.iter().any(|a| a.id == candidate) {
-                            break candidate;
-                        }
-                        n += 1;
-                    };
-                    let display = if n == 1 {
-                        "Custom".to_string()
-                    } else {
-                        format!("Custom {n}")
-                    };
-                    this.agents.list.push(AgentConfig {
-                        id,
-                        kind: AgentKind::Generic,
-                        display_name: display,
-                        path: None,
-                        extra_args: Vec::new(),
-                        enabled: true,
-                    });
-                    this.agents.sync_inputs(cx);
-                    this.agents.push(&this.app, cx);
-                    cx.notify();
-                }),
-            );
-
-        let toolbar = div()
-            .flex()
-            .flex_row()
-            .gap(px(8.0))
-            .child(redetect)
-            .child(add_custom);
-
-        div()
-            .id("agents-pane-scroll")
-            // The section fills the window and scrolls inside it. Without
-            // `min_h`, `min-height: auto` stops this flex item shrinking below
-            // its content, so it lays out at content height — taller than the
-            // window — and `overflow_y_scroll` above has nothing to scroll,
-            // leaving the lower fields clipped and unreachable. See DEV-399.
-            .h_full()
-            .min_h(px(0.0))
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_w(px(0.0))
-            .overflow_y_scroll()
-            .p(px(20.0))
-            .gap(px(12.0))
-            .child(section_title("Coding Agents"))
-            .child(section_note(
-                "Configure which coding agents Allele can launch in a \
-                     session. The default is used for every new session; \
-                     a project can override it by adding an \"agent\" key \
-                     to its allele.json. Extra args are appended to the \
-                     built-in args the adapter generates (useful for \
-                     flags like --dangerously-skip-permissions).",
-            ))
-            .child(toolbar)
-            .child(rows)
+        pane(
+            "agents-pane-scroll",
+            "Agents",
+            "The coding agents a session can run, and which one new sessions use.",
+            super::settings_file_link(cx),
+        )
+        .child(group(AGENTS.group, rows))
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn render_agent_row(
+/// One agent: on/off, default, and (for a custom one) delete, with its name,
+/// binary and extra args under it.
+fn agent_row(
     agent: &AgentConfig,
     idx: usize,
     is_default: bool,
-    name_input: Entity<TextInput>,
-    path_input: Entity<TextInput>,
-    args_input: Entity<TextInput>,
+    inputs: &AgentInputs,
     cx: &mut Context<SettingsWindowState>,
 ) -> AnyElement {
-    let kind_badge = div()
-        .px(px(6.0))
-        .py(px(1.0))
-        .rounded(px(6.0))
-        .bg(theme().bg_raised)
-        .text_size(px(10.0))
-        .text_color(theme().accent)
-        .child(format!("{:?}", agent.kind));
-
-    let enabled = agent.enabled;
-    let toggle = div()
-        .id(SharedString::from(format!("agent-toggle-{idx}")))
-        .cursor_pointer()
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |this, _event, _window, cx| {
-                cx.stop_propagation();
+    // The path is in its own field below; say only when there is none.
+    let help = match agent.path.as_deref() {
+        Some(p) if !p.is_empty() => format!("{:?}", agent.kind),
+        _ => format!(
+            "{:?} \u{b7} binary not found; set a path or Re-detect",
+            agent.kind
+        ),
+    };
+    let mut control = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(6.0))
+        .child(switch(
+            SharedString::from(format!("agent-toggle-{idx}")),
+            agent.enabled,
+            cx.listener(move |this, _, _, cx| {
                 if let Some(a) = this.agents.list.get_mut(idx) {
                     a.enabled = !a.enabled;
                 }
@@ -338,126 +361,65 @@ fn render_agent_row(
                 this.agents.push(&this.app, cx);
                 cx.notify();
             }),
-        )
-        .child(
-            div()
-                .w(px(30.0))
-                .h(px(16.0))
-                .rounded(px(8.0))
-                .bg(if enabled {
-                    theme().accent
-                } else {
-                    theme().bg_hover
-                })
-                .flex()
-                .items_center()
-                .px(px(2.0))
-                .child(
-                    div()
-                        .w(px(12.0))
-                        .h(px(12.0))
-                        .rounded(px(6.0))
-                        .bg(theme().bg_base)
-                        .ml(if enabled { px(14.0) } else { px(0.0) }),
-                ),
-        );
-
-    let default_btn = div()
-        .id(SharedString::from(format!("agent-default-{idx}")))
-        .cursor_pointer()
-        .px(px(8.0))
-        .py(px(2.0))
-        .rounded(px(6.0))
-        .text_size(px(11.0))
-        .bg(if is_default {
-            theme().accent
-        } else {
-            theme().bg_raised
-        })
-        .text_color(if is_default {
-            theme().bg_base
-        } else {
-            theme().text_secondary
-        })
-        .hover(|s| s.bg(theme().bg_active))
-        .child(if is_default { "Default" } else { "Set default" })
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |this, _event, _window, cx| {
-                cx.stop_propagation();
+        ));
+    control = if is_default {
+        control.child(chip("Default", ChipTone::Accent))
+    } else {
+        control.child(button(
+            SharedString::from(format!("agent-default-{idx}")),
+            "Make default",
+            cx.listener(move |this, _, _, cx| {
                 if let Some(a) = this.agents.list.get(idx) {
-                    let id = a.id.clone();
-                    this.agents.default_agent = Some(id);
+                    this.agents.default_agent = Some(a.id.clone());
                     this.agents.push(&this.app, cx);
                     cx.notify();
                 }
             }),
-        );
-
-    let is_custom = matches!(agent.kind, AgentKind::Generic);
-    let mut header = div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(8.0))
-        .child(toggle)
-        .child(kind_badge)
-        .child(input_frame(name_input))
-        .child(default_btn);
-
-    if is_custom {
-        let delete = div()
-            .id(SharedString::from(format!("agent-delete-{idx}")))
-            .cursor_pointer()
-            .px(px(6.0))
-            .py(px(2.0))
-            .rounded(px(6.0))
-            .hover(|s| s.bg(theme().bg_raised))
-            .child(icon(icons::X, 12.0, theme().text_faint))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _event, _window, cx| {
-                    cx.stop_propagation();
-                    if idx < this.agents.list.len() {
-                        this.agents.list.remove(idx);
-                    }
-                    this.agents.ensure_default_valid();
-                    this.agents.sync_inputs(cx);
-                    this.agents.push(&this.app, cx);
-                    cx.notify();
-                }),
-            );
-        header = header.child(delete);
+        ))
+    };
+    if matches!(agent.kind, AgentKind::Generic) {
+        control = control.child(button(
+            SharedString::from(format!("agent-delete-{idx}")),
+            "Delete",
+            cx.listener(move |this, _, _, cx| {
+                if idx < this.agents.list.len() {
+                    this.agents.list.remove(idx);
+                }
+                this.agents.ensure_default_valid();
+                this.agents.sync_inputs(cx);
+                this.agents.push(&this.app, cx);
+                cx.notify();
+            }),
+        ));
     }
 
-    let labelled = |label: &'static str, body: Entity<TextInput>| {
+    let field = |label: &'static str, input: Entity<TextInput>| {
         div()
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(6.0))
+            .gap(px(8.0))
             .child(
                 div()
-                    .w(px(60.0))
+                    .w(px(44.0))
                     .text_size(px(11.0))
-                    .text_color(theme().text_secondary)
+                    .text_color(theme().text_faint)
                     .child(label),
             )
-            .child(input_frame(body))
+            .child(input_frame(input))
     };
-
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(6.0))
-        .p(px(10.0))
-        .rounded(px(6.0))
-        .bg(theme().bg_surface)
-        .border_1()
-        .border_color(theme().border_subtle)
-        .child(header)
-        .child(labelled("Path", path_input))
-        .child(labelled("Args", args_input))
+    SettingRow::new(("agent", idx), agent.display_name.clone())
+        .help(help)
+        .control(control)
+        .body(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(field("Name", inputs.name.clone()))
+                .child(field("Path", inputs.path.clone()))
+                .child(field("Args", inputs.args.clone())),
+        )
         .into_any_element()
 }
 

@@ -648,6 +648,39 @@ pub(crate) fn button(
         })
 }
 
+/// A text field sized for a row's control column. A bare `input_frame` is
+/// `flex_1` with a zero basis, so it collapses without a sized parent.
+pub(crate) fn text_field(input: Entity<crate::text_input::TextInput>) -> Div {
+    div()
+        .w(px(180.0))
+        .flex()
+        .child(super::widgets::input_frame(input))
+}
+
+/// `pane` with one group per heading of `specs`, each row built by `build`
+/// (the pane's `setting`). A row `build` declines is left out, and so is a
+/// group left with none.
+pub(crate) fn spec_groups(
+    pane: Stateful<Div>,
+    specs: &'static [SettingSpec],
+    mut build: impl FnMut(&'static SettingSpec) -> Option<SettingRow>,
+) -> Stateful<Div> {
+    super::search::grouped(specs)
+        .into_iter()
+        .fold(pane, |pane, (heading, specs)| {
+            let rows: Vec<AnyElement> = specs
+                .into_iter()
+                .filter_map(&mut build)
+                .map(IntoElement::into_any_element)
+                .collect();
+            if rows.is_empty() {
+                pane
+            } else {
+                pane.child(group(heading, rows))
+            }
+        })
+}
+
 /// The next value on `ladder` above (`up`) or below the current one. A value
 /// that is not on the ladder (a hand edit) moves to its nearest neighbour in
 /// that direction; past either end it stays put.
