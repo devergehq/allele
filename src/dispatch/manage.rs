@@ -66,7 +66,7 @@ fn session_for<'a>(
 ) -> Result<&'a Session, Response> {
     match by {
         Prompter::Agent => claim(state, session_id),
-        Prompter::Person => find(state, session_id),
+        Prompter::Person | Prompter::Allele => find(state, session_id),
     }
 }
 
@@ -182,6 +182,10 @@ pub(crate) enum Prompter {
     /// screen from that Mac already could (DEV-1166); every other check is
     /// the same, so it is never typed over a prompt or a running turn.
     Person,
+    /// Allele itself, prompting a session a quit cut off mid-task to carry on
+    /// once it is back (DEV-1499). Any session, with every other check the
+    /// same.
+    Allele,
 }
 
 /// A paired Mac's compose box (DEV-1272): the same send-and-confirm as
@@ -464,7 +468,7 @@ fn landed(before: Seen, after: Seen) -> bool {
         }
 }
 
-async fn prompt_session(
+pub(crate) async fn prompt_session(
     session_id: String,
     prompt: String,
     by: Prompter,

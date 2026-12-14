@@ -55,12 +55,16 @@ impl AppState {
             .map(|agent| agent.display_name.as_str())
             .unwrap_or("Default agent");
         let state = match session.status {
-            // Back from a quit that interrupted it, and not carrying on by
-            // itself (DEV-1449).
+            // Back from a quit that interrupted it: about to be prompted to
+            // carry on (DEV-1499), or waiting for you (DEV-1449).
             SessionStatus::Running | SessionStatus::Idle
                 if session.interrupted_by_quit.is_some() =>
             {
-                "Waiting"
+                if self.reopen.is_carrying_on(&session.id) {
+                    "Continuing"
+                } else {
+                    "Waiting"
+                }
             }
             SessionStatus::Running => "Running",
             SessionStatus::Idle => "Idle",
@@ -2070,6 +2074,8 @@ impl Render for AppState {
                     // tick offers to reopen (DEV-1449).
                     let active_count = self.quit_banner_ids().len();
                     let reopen_tick = self.render_reopen_tick(active_count, cx);
+                    // Beside it, one quit's opt-out from carrying on (DEV-1499).
+                    let carry_on_tick = self.render_carry_on_tick(cx);
                     let label = crate::reopen::ui::quit_banner_label(active_count);
                     main_area = main_area.child(
                         div()
@@ -2099,6 +2105,7 @@ impl Render for AppState {
                                     .items_center()
                                     .gap(px(8.0))
                                     .child(div().mr(px(4.0)).child(reopen_tick))
+                                    .children(carry_on_tick.map(|t| div().mr(px(4.0)).child(t)))
                                     .child(
                                         div()
                                             .id("quit-confirm-btn")

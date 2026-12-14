@@ -277,6 +277,7 @@ impl SettingsWindowState {
                 settings.git_pull_before_new_session,
                 settings.promote_attention_sessions,
                 settings.keep_awake_while_working,
+                settings.continue_interrupted_sessions,
                 settings.usage_counting_enabled,
                 settings.archive_retention_days,
             ),

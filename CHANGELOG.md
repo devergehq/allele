@@ -13,6 +13,9 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+### Added
+- **Sessions a quit cut off mid-task carry on by themselves when Allele reopens (DEV-1499).** Once a reopened session's agent is up, Allele sends it one prompt to continue where it left off, three sessions at a time, through the same send-and-confirm path as `sessions_prompt`. Its row reads "continuing after restart" until then. Only sessions that were working or on a permission prompt at quit are continued, each at most once, and a session you type into first is left to you. Turn it off in Settings → Sessions (*Continue interrupted sessions after a restart*, on by default) or for one quit with the new tick on the ⌘Q banner. Quit and update always continues them.
+
 ### Fixed
 - **The "Update now?" prompt no longer covers the session (DEV-1497).** It and the pairing request are now opaque strips at the top of the content column, above the session's header and tabs. The session moves down instead of being hidden under a see-through overlay.
 

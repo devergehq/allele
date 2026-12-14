@@ -615,6 +615,11 @@ impl TerminalView {
         self.user_typed.clone()
     }
 
+    /// A key has been pressed in this terminal since it was created.
+    pub fn user_typed(&self) -> bool {
+        self.user_typed.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     pub fn send_input(&self, bytes: &[u8]) {
         if let Some(ref t) = self.terminal {
             t.write(bytes);

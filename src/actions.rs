@@ -358,6 +358,9 @@ pub enum SettingsAction {
     /// Reconciles the power assertion immediately, so turning it off
     /// releases a held assertion without waiting for the poller.
     UpdateKeepAwake(bool),
+    /// Toggle "continue interrupted sessions after a restart" (DEV-1499).
+    /// Read at the next quit and launch; nothing to do now.
+    UpdateContinueInterrupted(bool),
     /// Toggle the local tab-usage counters (DEV-1265). Takes effect at once:
     /// the handler samples, so no time after the toggle is credited.
     UpdateUsageCounting(bool),

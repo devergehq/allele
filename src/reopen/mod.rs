@@ -32,6 +32,7 @@
 //!   reopens: an upgrade must not read every old session's status as a force
 //!   quit and start them all.
 
+pub mod carry_on;
 pub mod ui;
 
 use std::time::{Duration, Instant, SystemTime};
@@ -71,7 +72,8 @@ pub fn counts_as_running(status: SessionStatus) -> bool {
 
 /// Whether a session at quit was in the middle of a turn: working, or stopped
 /// on a permission prompt. The prompt does not survive `claude --resume`, so
-/// either way it comes back waiting for you, marked "Interrupted by quit".
+/// either way it comes back marked "Interrupted by quit" — and is prompted to
+/// carry on unless that was turned off (DEV-1499, [`carry_on`]).
 ///
 /// From the status alone: the force-quit fallback has nothing else. A live
 /// session also knows whether its ⚠ is a real prompt or only Claude's idle
@@ -89,6 +91,9 @@ pub struct InterruptedByQuit {
     /// When Allele quit, if it quit in an orderly way. A force quit leaves no
     /// time to show.
     pub quit_at: Option<SystemTime>,
+    /// Its agent has said SessionStart since the reopen, so it can be sent
+    /// its prompt to carry on (DEV-1499).
+    pub agent_up: bool,
 }
 
 /// A set of sessions to reopen.
@@ -97,8 +102,9 @@ pub struct Batch {
     /// Session ids, in sidebar order.
     #[serde(default)]
     pub ids: Vec<String>,
-    /// The ids among them that were mid-turn. They come back waiting, marked
-    /// "Interrupted by quit", and do not carry on by themselves.
+    /// The ids among them that were mid-turn. They come back marked
+    /// "Interrupted by quit", and carry on by themselves when `carry_on`
+    /// says so (DEV-1499).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mid_task: Vec<String>,
     /// The ids among them whose turn had finished (★) and not been picked up.
@@ -108,6 +114,12 @@ pub struct Batch {
     /// When Allele quit, if it quit in an orderly way.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quit_at: Option<SystemTime>,
+    /// Whether the mid-task sessions are prompted to carry on once back
+    /// (DEV-1499): the ⌘Q banner's answer, or `true` for Quit and update.
+    /// `None` when the quit never asked (a crash) or predates the question;
+    /// the setting decides then ([`carry_on::launch_choice`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub carry_on: Option<bool>,
 }
 
 /// Written before reopening starts; its presence at launch means Allele did
@@ -174,6 +186,7 @@ pub fn plan_launch(record: Option<&ReopenRecord>, sessions: &[PersistedSession])
                 .map(|s| s.id.clone())
                 .collect(),
             quit_at: None,
+            carry_on: None,
         })
     };
     // Only sessions that still exist can reopen; a project removed by hand
@@ -452,6 +465,7 @@ mod tests {
                 // ★: comes back finished, not interrupted.
                 finished: ids(&["ready"]),
                 quit_at: None,
+                carry_on: None,
             })
         );
     }
@@ -478,6 +492,7 @@ mod tests {
             mid_task: ids(&["run"]),
             finished: Vec::new(),
             quit_at: None,
+            carry_on: None,
         };
         let record = ReopenRecord {
             tick: Some(true),
@@ -532,6 +547,7 @@ mod tests {
                 mid_task: ids(&["b"]),
                 finished: ids(&["c"]),
                 quit_at: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(5)),
+                carry_on: Some(false),
             }),
             guard: Some(Guard {
                 since: SystemTime::UNIX_EPOCH,

@@ -500,7 +500,10 @@ mod tests {
     #[test]
     fn a_session_interrupted_by_quit_gets_no_row() {
         let mut s = session("a", SessionStatus::Idle, None);
-        s.interrupted_by_quit = Some(crate::reopen::InterruptedByQuit { quit_at: None });
+        s.interrupted_by_quit = Some(crate::reopen::InterruptedByQuit {
+            quit_at: None,
+            agent_up: false,
+        });
         assert!(matches!(
             wants_from_session(&s),
             WantsNow::Interrupted { .. }

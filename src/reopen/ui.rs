@@ -5,6 +5,7 @@ use std::time::{Instant, SystemTime};
 
 use gpui::*;
 
+use super::carry_on::{self, CarryOn, Qualifies};
 use super::{
     counts_as_running, ordinal, start_order, was_mid_task, Batch, Guard, InterruptedByQuit,
     LaunchPlan, Queue, ReopenRecord, RowState, GUARD_WINDOW,
@@ -43,6 +44,14 @@ pub(crate) struct ReopenState {
     /// The last run left a quit record or a guard on disk, which must not
     /// outlive this launch's first moments.
     stale_on_disk: bool,
+    /// The ⌘Q banner's "carry on" tick, if touched this run (DEV-1499).
+    /// `None` reads as the setting.
+    carry_on_tick: Option<bool>,
+    /// Whether the batch being reopened carries on is still to be decided,
+    /// from what its quit recorded, once the settings can be read.
+    carry_on_undecided: Option<Option<bool>>,
+    /// The interrupted sessions being prompted to carry on (DEV-1499).
+    carry_on: Option<CarryOn>,
 }
 
 impl Default for ReopenState {
@@ -59,6 +68,9 @@ impl Default for ReopenState {
             // Tests start from a fresh state with nothing on disk to clear.
             launched: true,
             stale_on_disk: false,
+            carry_on_tick: None,
+            carry_on_undecided: None,
+            carry_on: None,
         }
     }
 }
@@ -92,6 +104,7 @@ impl ReopenState {
             .filter(|a| order.first().map(String::as_str) == Some(*a))
             .map(str::to_string);
         self.queue = Some(Queue::new(order));
+        self.carry_on_undecided = Some(batch.carry_on);
         self.batch = batch;
         // A fresh reopen writes a fresh guard.
         self.guard = None;
@@ -119,6 +132,17 @@ impl ReopenState {
     /// How a session's sidebar row reads while it is being reopened.
     pub(crate) fn row(&self, id: &str) -> Option<RowState> {
         self.queue.as_ref().and_then(|q| q.row(id))
+    }
+
+    /// Reopened mid-task and still to be prompted to carry on: its row reads
+    /// "continuing after restart", not "waiting for you" (DEV-1499).
+    pub(crate) fn is_carrying_on(&self, id: &str) -> bool {
+        self.carry_on.as_ref().is_some_and(|c| c.is_pending(id))
+    }
+
+    /// The driver still has work: sessions to start or prompts to send.
+    fn needs_driving(&self) -> bool {
+        self.queue.is_some() || self.carry_on.is_some()
     }
 }
 
@@ -180,13 +204,48 @@ impl AppState {
     /// Record an orderly quit, so the next launch reopens what the tick says
     /// and knows the exit was not a crash. The caller flushes to disk.
     pub(crate) fn record_orderly_quit(&mut self) {
-        self.record_quit_reopening(self.reopen.tick());
+        let carry = carry_on::quit_choice(
+            self.user_settings.continue_interrupted_sessions,
+            self.reopen.carry_on_tick,
+        );
+        self.record_quit(self.reopen.tick(), carry);
     }
 
     /// [`Self::record_orderly_quit`] with the reopen answer given rather than
     /// read from the tick. "Quit and update" passes `true`: its confirmation
-    /// promises the sessions resume after the update (DEV-1494).
+    /// promises the sessions resume after the update (DEV-1494), so the ones
+    /// it cut off mid-task always carry on too (DEV-1499).
     pub(crate) fn record_quit_reopening(&mut self, reopen: bool) {
+        self.record_quit(reopen, true);
+    }
+
+    /// The ⌘Q banner's "carry on" tick as it stands: as touched, or the
+    /// setting.
+    pub(crate) fn carry_on_tick(&self) -> bool {
+        carry_on::quit_choice(
+            self.user_settings.continue_interrupted_sessions,
+            self.reopen.carry_on_tick,
+        )
+    }
+
+    /// Flip the ⌘Q banner's "carry on" tick, for this quit only.
+    pub(crate) fn toggle_carry_on_tick(&mut self, cx: &mut Context<Self>) {
+        self.reopen.carry_on_tick = Some(!self.carry_on_tick());
+        cx.notify();
+    }
+
+    /// The sessions the quit banner's "carry on" tick is about: open and
+    /// mid-turn, or still marked interrupted from the last quit.
+    pub(crate) fn quit_banner_mid_task(&self) -> usize {
+        self.projects
+            .iter()
+            .flat_map(|p| &p.sessions)
+            .filter(|s| counts_as_running(s.status))
+            .filter(|s| mid_turn(s) || s.interrupted_by_quit.is_some())
+            .count()
+    }
+
+    fn record_quit(&mut self, reopen: bool, carry: bool) {
         let queue = self.reopen.queue.as_ref();
         let mut ids = Vec::new();
         let mut mid_task = Vec::new();
@@ -232,6 +291,7 @@ impl AppState {
             mid_task,
             finished,
             quit_at: Some(SystemTime::now()),
+            carry_on: Some(carry),
         });
         // An orderly quit is not a crash, however soon after a reopen.
         self.reopen.guard = None;
@@ -280,6 +340,14 @@ impl AppState {
                 self.mark_state_dirty();
             }
         }
+        if let Some(recorded) = self.reopen.carry_on_undecided.take() {
+            let carry =
+                carry_on::launch_choice(recorded, self.user_settings.continue_interrupted_sessions);
+            if carry && self.reopen.carry_on.is_none() {
+                self.reopen.carry_on = Some(CarryOn::default());
+            }
+        }
+        self.drive_carry_on(cx);
         let Some(mut queue) = self.reopen.queue.take() else {
             return;
         };
@@ -332,7 +400,13 @@ impl AppState {
             if self.reopen.batch.mid_task.contains(&id) {
                 session.interrupted_by_quit = Some(InterruptedByQuit {
                     quit_at: self.reopen.batch.quit_at,
+                    agent_up: false,
                 });
+                if let Some(c) = self.reopen.carry_on.as_mut() {
+                    // A resume that fails clears the mark, and the next
+                    // sweep drops it again.
+                    c.push(&id, now);
+                }
             }
             if self.reopen.batch.finished.contains(&id) {
                 session.finished_before_quit = true;
@@ -364,7 +438,79 @@ impl AppState {
 
         self.reopen.queue = Some(queue);
         self.finish_reopen_if_done(cx);
-        if self.reopen.queue.is_some() {
+        if self.reopen.needs_driving() {
+            self.ensure_reopen_ticking(cx);
+        }
+    }
+
+    /// Prompt the sessions a quit cut off mid-task to carry on, three at a
+    /// time, once each one's agent is up (DEV-1499). Called every render
+    /// while there are any.
+    ///
+    /// Each prompt goes through `sessions_prompt`'s own send-and-confirm
+    /// ([`crate::dispatch::manage::prompt_session`]): the same gate, the same
+    /// paste, the same refusal to type over a prompt or a running turn.
+    fn drive_carry_on(&mut self, cx: &mut Context<Self>) {
+        let Some(mut c) = self.reopen.carry_on.take() else {
+            return;
+        };
+        let now = Instant::now();
+        for id in c.pending_ids() {
+            let session = self
+                .cursor_for_session_id(&id)
+                .and_then(|cur| self.projects[cur.project_idx].sessions.get(cur.session_idx));
+            if session
+                .and_then(|s| s.interrupted_by_quit)
+                .is_some_and(|i| i.agent_up)
+            {
+                c.agent_up(&id, now);
+            }
+        }
+        c.sweep(|id| {
+            let session = self
+                .cursor_for_session_id(id)
+                .and_then(|cur| self.projects[cur.project_idx].sessions.get(cur.session_idx));
+            match session {
+                Some(s) => Qualifies {
+                    interrupted: s.interrupted_by_quit.is_some(),
+                    typed: s
+                        .terminal_view
+                        .as_ref()
+                        .is_some_and(|tv| tv.read(cx).user_typed()),
+                },
+                None => Qualifies {
+                    interrupted: false,
+                    typed: false,
+                },
+            }
+        });
+        c.expire(now);
+        while let Some(id) = c.take_next(now) {
+            tracing::info!("reopen: prompting {id} to carry on after the restart");
+            cx.spawn(async move |this, cx| {
+                let response = crate::dispatch::manage::prompt_session(
+                    id.clone(),
+                    carry_on::PROMPT.to_string(),
+                    crate::dispatch::manage::Prompter::Allele,
+                    &this,
+                    cx,
+                )
+                .await;
+                let outcome = carry_on::outcome(&response);
+                if outcome != carry_on::Outcome::Prompted {
+                    tracing::info!("reopen: carry-on prompt for {id}: {outcome:?} ({response:?})");
+                }
+                let _ = this.update(cx, |state: &mut Self, cx| {
+                    if let Some(c) = state.reopen.carry_on.as_mut() {
+                        c.answered(&id, outcome, Instant::now());
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        self.reopen.carry_on = (!c.is_finished()).then_some(c);
+        if self.reopen.carry_on.is_some() {
             self.ensure_reopen_ticking(cx);
         }
     }
@@ -404,7 +550,7 @@ impl AppState {
             cx.background_executor().timer(DRIVE_EVERY).await;
             let keep = this
                 .update(cx, |this: &mut Self, cx| {
-                    let keep = this.reopen.is_reopening();
+                    let keep = this.reopen.needs_driving();
                     if keep {
                         cx.notify();
                     } else {
@@ -422,41 +568,12 @@ impl AppState {
 
     /// The tick beside Quit (L1): "Reopen these N sessions next time".
     pub(crate) fn render_reopen_tick(&self, count: usize, cx: &mut Context<Self>) -> AnyElement {
-        let t = theme();
-        let ticked = self.reopen.tick();
         let label = if count == 1 {
             "Reopen this session next time".to_string()
         } else {
             format!("Reopen these {count} sessions next time")
         };
-        let mut boxed = div()
-            .w(px(12.0))
-            .h(px(12.0))
-            .rounded(px(3.0))
-            .border_1()
-            .flex()
-            .items_center()
-            .justify_center();
-        boxed = if ticked {
-            boxed.bg(t.accent).border_color(t.accent).child(icon(
-                icons::CHECK,
-                9.0,
-                t.text_on_accent,
-            ))
-        } else {
-            boxed.border_color(t.text_faint)
-        };
-        div()
-            .id("quit-reopen-tick")
-            .cursor_pointer()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(6.0))
-            .text_size(px(11.0))
-            .text_color(t.text_primary)
-            .child(boxed)
-            .child(label)
+        tick_box("quit-reopen-tick", label, self.reopen.tick())
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this: &mut Self, _e, _w, cx| {
@@ -465,6 +582,30 @@ impl AppState {
                 }),
             )
             .into_any_element()
+    }
+
+    /// The tick beside the reopen tick (DEV-1499): "Continue the N
+    /// interrupted". Only while reopening is ticked and something was cut off.
+    pub(crate) fn render_carry_on_tick(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let count = self.quit_banner_mid_task();
+        if count == 0 || !self.reopen.tick() {
+            return None;
+        }
+        Some(
+            tick_box(
+                "quit-carry-on-tick",
+                carry_on_label(count),
+                self.carry_on_tick(),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this: &mut Self, _e, _w, cx| {
+                    cx.stop_propagation();
+                    this.toggle_carry_on_tick(cx);
+                }),
+            )
+            .into_any_element(),
+        )
     }
 
     /// The notice at the top of the main area: "Reopening X of N sessions"
@@ -683,6 +824,60 @@ impl AppState {
     }
 }
 
+/// A ticked or empty box with its label, as the quit banner draws its ticks.
+fn tick_box(id: &'static str, label: String, ticked: bool) -> Stateful<Div> {
+    let t = theme();
+    let mut boxed = div()
+        .w(px(12.0))
+        .h(px(12.0))
+        .rounded(px(3.0))
+        .border_1()
+        .flex()
+        .items_center()
+        .justify_center();
+    boxed = if ticked {
+        boxed
+            .bg(t.accent)
+            .border_color(t.accent)
+            .child(icon(icons::CHECK, 9.0, t.text_on_accent))
+    } else {
+        boxed.border_color(t.text_faint)
+    };
+    div()
+        .id(id)
+        .cursor_pointer()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(6.0))
+        .text_size(px(11.0))
+        .text_color(t.text_primary)
+        .child(boxed)
+        .child(label)
+}
+
+/// The "carry on" tick's label.
+pub(crate) fn carry_on_label(count: usize) -> String {
+    if count == 1 {
+        "Continue the interrupted one".to_string()
+    } else {
+        format!("Continue the {count} interrupted")
+    }
+}
+
+/// The second line of a row reopened mid-task: about to be prompted to carry
+/// on (DEV-1499), or left waiting for you (DEV-1449).
+pub(crate) fn interrupted_line(carrying_on: bool) -> (String, Hsla) {
+    if carrying_on {
+        ("continuing after restart".to_string(), theme().accent)
+    } else {
+        (
+            "interrupted by quit · waiting for you".to_string(),
+            theme().warning,
+        )
+    }
+}
+
 /// A sidebar row's second line while it is reopened, and its colour.
 pub(crate) fn row_line(row: RowState) -> (String, Hsla) {
     match row {
@@ -894,6 +1089,7 @@ mod tests {
                 mid_task: ids(&["run"]),
                 finished: ids(&["idle"]),
                 quit_at: None,
+                carry_on: None,
             },
             None,
             cx,
@@ -1080,6 +1276,7 @@ mod tests {
             let s = &mut state.projects[0].sessions[0];
             s.interrupted_by_quit = Some(InterruptedByQuit {
                 quit_at: Some(quit_at),
+                agent_up: false,
             });
             assert_eq!(
                 wants_from_session(s),
@@ -1097,6 +1294,10 @@ mod tests {
             let s = &state.projects[0].sessions[0];
             assert_eq!(s.status, SessionStatus::Idle, "waiting, not continuing");
             assert!(s.interrupted_by_quit.is_some());
+            assert!(
+                s.interrupted_by_quit.is_some_and(|i| i.agent_up),
+                "its SessionStart says it can be prompted to carry on (DEV-1499)"
+            );
             assert!(matches!(
                 wants_from_session(s),
                 WantsNow::Interrupted { .. }
@@ -1236,6 +1437,7 @@ mod tests {
                     mid_task: ids(&["paused"]),
                     finished: Vec::new(),
                     quit_at: None,
+                    carry_on: None,
                 }),
                 None,
             );
@@ -1253,10 +1455,162 @@ mod tests {
     fn pausing_or_ending_clears_the_interrupted_mark() {
         for end in [SessionStatus::Suspended, SessionStatus::Done] {
             let mut s = session("x", SessionStatus::Idle);
-            s.interrupted_by_quit = Some(crate::reopen::InterruptedByQuit { quit_at: None });
+            s.interrupted_by_quit = Some(crate::reopen::InterruptedByQuit {
+                quit_at: None,
+                agent_up: false,
+            });
             s.set_status(end);
             assert!(s.interrupted_by_quit.is_none(), "{end:?}");
         }
+    }
+
+    // --- carrying on after the restart (DEV-1499) ---
+
+    #[gpui::test]
+    fn an_orderly_quit_records_the_carry_on_setting(cx: &mut TestAppContext) {
+        let fx = fleet(cx);
+        assert_eq!(quit_record(&fx, cx).carry_on, Some(true), "on by default");
+        fx.update(cx, |state, _w, _cx| {
+            state.user_settings.continue_interrupted_sessions = false;
+        });
+        assert_eq!(quit_record(&fx, cx).carry_on, Some(false));
+    }
+
+    #[gpui::test]
+    fn the_banner_tick_opts_one_quit_out(cx: &mut TestAppContext) {
+        let fx = fleet(cx);
+        fx.update(cx, |state, _w, cx| {
+            assert!(state.carry_on_tick(), "ticked, as the setting is on");
+            state.toggle_carry_on_tick(cx);
+            assert!(!state.carry_on_tick());
+        });
+        assert_eq!(quit_record(&fx, cx).carry_on, Some(false));
+        // The setting itself is untouched: the next run asks afresh.
+        fx.update(cx, |state, _w, _cx| {
+            assert!(state.user_settings.continue_interrupted_sessions);
+        });
+    }
+
+    #[gpui::test]
+    fn quit_and_update_always_carries_on(cx: &mut TestAppContext) {
+        let fx = fleet(cx);
+        fx.update(cx, |state, _w, cx| {
+            state.user_settings.continue_interrupted_sessions = false;
+            state.toggle_carry_on_tick(cx);
+            state.toggle_carry_on_tick(cx);
+            assert!(!state.carry_on_tick());
+            state.record_quit_reopening(true);
+            state.flush_persistence_blocking();
+        });
+        let quit = fx.state.snapshot().reopen.and_then(|r| r.quit).unwrap();
+        assert_eq!(quit.carry_on, Some(true));
+        assert_eq!(quit.mid_task, ids(&["run", "blocked"]));
+    }
+
+    #[gpui::test]
+    fn the_carry_on_tick_counts_the_mid_task_sessions(cx: &mut TestAppContext) {
+        let fx = fleet(cx);
+        fx.update(cx, |state, _w, _cx| {
+            assert_eq!(state.quit_banner_mid_task(), 2, "run and blocked");
+            state.projects[0].sessions[0].set_status(SessionStatus::ResponseReady);
+            state.projects[0].sessions[3].set_status(SessionStatus::Idle);
+            assert_eq!(state.quit_banner_mid_task(), 0, "no tick to show");
+        });
+        assert_eq!(super::carry_on_label(1), "Continue the interrupted one");
+        assert_eq!(super::carry_on_label(3), "Continue the 3 interrupted");
+    }
+
+    fn launch_carrying(fx: &Fixture, recorded: Option<bool>, cx: &mut TestAppContext) {
+        fx.update(cx, |state, _w, _cx| {
+            for s in &mut state.projects[0].sessions {
+                s.set_status(SessionStatus::Suspended);
+            }
+        });
+        launch_reopening(
+            fx,
+            Batch {
+                ids: ids(&["run"]),
+                mid_task: ids(&["run"]),
+                carry_on: recorded,
+                ..Batch::default()
+            },
+            None,
+            cx,
+        );
+    }
+
+    #[gpui::test]
+    fn a_quit_that_opted_out_carries_nothing_on(cx: &mut TestAppContext) {
+        let fx = fleet(cx);
+        launch_carrying(&fx, Some(false), cx);
+        fx.update(cx, |state, window, cx| {
+            state.drive_reopen(window, cx);
+            assert!(state.reopen.carry_on.is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn a_crash_carries_on_as_the_setting_says(cx: &mut TestAppContext) {
+        let fx = fleet(cx);
+        fx.update(cx, |state, _w, _cx| {
+            state.user_settings.continue_interrupted_sessions = false;
+        });
+        launch_carrying(&fx, None, cx);
+        fx.update(cx, |state, window, cx| {
+            state.drive_reopen(window, cx);
+            assert!(state.reopen.carry_on.is_none());
+        });
+    }
+
+    /// Sessions here have no workspace, so the resume is declined and its
+    /// mark cleared: the session drops out of the carry-on queue rather than
+    /// being prompted, and nothing is left driving.
+    #[gpui::test]
+    fn a_session_whose_reopen_fails_is_not_prompted(cx: &mut TestAppContext) {
+        let fx = fleet(cx);
+        launch_carrying(&fx, Some(true), cx);
+        fx.update(cx, |state, window, cx| {
+            state.drive_reopen(window, cx);
+            assert!(state.projects[0].sessions[0].interrupted_by_quit.is_none());
+            state.drive_reopen(window, cx);
+            assert!(!state.reopen.is_carrying_on("run"));
+            assert!(state.reopen.carry_on.is_none(), "nothing left to send");
+        });
+    }
+
+    /// Between its reopen and its prompt the row reads "continuing after
+    /// restart"; once you prompt it yourself, it is yours.
+    #[gpui::test]
+    fn a_session_waiting_for_its_agent_reads_continuing(cx: &mut TestAppContext) {
+        use crate::reopen::carry_on::CarryOn;
+        use crate::reopen::InterruptedByQuit;
+        use std::time::Instant;
+
+        let fx = fleet(cx);
+        fx.update(cx, |state, window, cx| {
+            state.projects[0].sessions[0].interrupted_by_quit = Some(InterruptedByQuit {
+                quit_at: None,
+                agent_up: false,
+            });
+            let mut c = CarryOn::default();
+            c.push("run", Instant::now());
+            state.reopen.carry_on = Some(c);
+            state.drive_reopen(window, cx);
+            assert!(
+                state.reopen.is_carrying_on("run"),
+                "agent not up: no send yet"
+            );
+            assert_eq!(super::interrupted_line(true).0, "continuing after restart");
+
+            state.apply_hook_event(hook("run", "user_prompt_submit"), cx);
+            state.drive_reopen(window, cx);
+            assert!(!state.reopen.is_carrying_on("run"), "you got there first");
+            assert!(state.reopen.carry_on.is_none());
+        });
+        assert_eq!(
+            super::interrupted_line(false).0,
+            "interrupted by quit · waiting for you"
+        );
     }
 
     #[test]

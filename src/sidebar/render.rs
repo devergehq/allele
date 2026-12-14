@@ -1326,18 +1326,14 @@ pub(crate) fn build_sidebar_items(
                 Some(crate::reopen::RowState::Starting) => (icons::LOADER, theme().accent),
                 _ => (status_icon, status_color),
             };
+            let carrying_on = state.reopen.is_carrying_on(&session.id);
             let reopen_line = reopen_row.map(crate::reopen::ui::row_line).or_else(|| {
                 session
                     .interrupted_by_quit
                     .filter(|_| {
                         matches!(session.status, SessionStatus::Running | SessionStatus::Idle)
                     })
-                    .map(|_| {
-                        (
-                            "interrupted by quit · waiting for you".to_string(),
-                            theme().warning,
-                        )
-                    })
+                    .map(|_| crate::reopen::ui::interrupted_line(carrying_on))
             });
             // Prefer the auto-named label once it's no longer a
             // placeholder ("Claude N" / "Shell N").  Fall back to the
