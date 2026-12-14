@@ -147,9 +147,13 @@ impl AppState {
             .and_then(|a| agents::build_command(a, &ctx, false));
 
         // The project's own choice, else Allele's (DEV-1505).
-        let pull_before_clone = project
-            .settings
-            .pull_before_new_session(&self.user_settings);
+        let pull_before_clone =
+            project
+                .settings
+                .pull_before_new_session(&crate::open_workspace::scope_settings(
+                    &self.user_settings,
+                    self.workspace.as_ref(),
+                ));
         // Add a loading placeholder immediately so the user sees feedback
         project.loading_sessions.push(project::LoadingSession {
             id: session_id.clone(),
@@ -169,8 +173,10 @@ impl AppState {
         // the base this session's own branch starts from (DEV-691). Unset means
         // "wherever the project is". The remote is resolved against the clone
         // in the background task, because detecting it runs git (DEV-1510).
-        let repo_prefs =
-            crate::repo_prefs::RepoPrefs::for_project(&self.user_settings, &project.settings);
+        let repo_prefs = crate::repo_prefs::RepoPrefs::for_project(
+            &crate::open_workspace::scope_settings(&self.user_settings, self.workspace.as_ref()),
+            &project.settings,
+        );
         let base_branch = repo_prefs.configured_base().map(str::to_string);
         let cleanup_paths_for_task = project
             .settings
@@ -500,8 +506,10 @@ impl AppState {
         // some scope, or the repo's only remote. With several remotes and none
         // chosen nothing is fetched (DEV-1510). Detection runs git, so only the
         // configured layer is captured here; the clone task resolves it.
-        let repo_prefs =
-            crate::repo_prefs::RepoPrefs::for_project(&self.user_settings, &project.settings);
+        let repo_prefs = crate::repo_prefs::RepoPrefs::for_project(
+            &crate::open_workspace::scope_settings(&self.user_settings, self.workspace.as_ref()),
+            &project.settings,
+        );
         let session_count = project.sessions.len() + project.loading_sessions.len() + 1;
 
         let project_override =
@@ -552,9 +560,13 @@ impl AppState {
         let agent_takes_prompt = agent.as_ref().is_some_and(agents::consumes_initial_prompt);
 
         // The project's own choice, else Allele's (DEV-1505).
-        let pull_before_clone = project
-            .settings
-            .pull_before_new_session(&self.user_settings);
+        let pull_before_clone =
+            project
+                .settings
+                .pull_before_new_session(&crate::open_workspace::scope_settings(
+                    &self.user_settings,
+                    self.workspace.as_ref(),
+                ));
 
         project.loading_sessions.push(project::LoadingSession {
             id: session_id.clone(),
@@ -1848,7 +1860,7 @@ impl AppState {
             project,
             &self.loss_verdicts,
             std::time::SystemTime::now(),
-            self.user_settings.rest_after(),
+            Self::rest_after_for(&self.scope_settings(), project),
         )
     }
 
@@ -1860,11 +1872,12 @@ impl AppState {
     /// Resolved by id one at a time, because each removal shifts the indices
     /// of the sessions after it.
     pub(crate) fn put_to_rest(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let scope = self.scope_settings();
         let ids = crate::session::rest::rest_candidates(
             &self.projects,
             &self.loss_verdicts,
             std::time::SystemTime::now(),
-            self.user_settings.rest_after(),
+            |p| Self::rest_after_for(&scope, p),
         );
         if ids.is_empty() {
             return;
@@ -1900,12 +1913,13 @@ impl AppState {
                 .iter()
                 .flat_map(|p| p.sessions.iter().map(|s| s.id.as_str())),
         );
+        let scope = self.scope_settings();
         crate::session::rest::verdict_jobs(
             &self.projects,
-            &crate::repo_prefs::ScopePrefs::allele(&self.user_settings),
+            &crate::repo_prefs::ScopePrefs::allele(&scope),
             &self.loss_verdicts,
             std::time::SystemTime::now(),
-            self.user_settings.rest_after(),
+            |p| Self::rest_after_for(&scope, p),
         )
     }
 
@@ -1994,7 +2008,10 @@ impl AppState {
                 crate::state::PersistedSession::from_session(session, &project.id),
                 project.name.clone(),
                 project.source_path.clone(),
-                crate::repo_prefs::RepoPrefs::for_project(&self.user_settings, &project.settings),
+                crate::repo_prefs::RepoPrefs::for_project(
+                    &self.scope_settings(),
+                    &project.settings,
+                ),
                 session.clone_path.clone(),
                 session.label.clone(),
             )
@@ -2263,7 +2280,10 @@ impl AppState {
                 session.branch_name.clone(),
                 project.source_path.clone(),
                 project.name.clone(),
-                crate::repo_prefs::RepoPrefs::for_project(&self.user_settings, &project.settings),
+                crate::repo_prefs::RepoPrefs::for_project(
+                    &self.scope_settings(),
+                    &project.settings,
+                ),
                 project
                     .settings
                     .cleanup_paths(&self.user_settings.session_cleanup_paths),

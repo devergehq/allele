@@ -416,6 +416,13 @@ pub(crate) struct AppState {
     /// provisioning never completes, which costs a short string per failed
     /// clone — the same trade `pending_dispatch_origins` makes.
     pub(crate) pending_session_groups: std::collections::HashMap<String, String>,
+    /// The workspace this window shows (DEV-1506), or `None` for the
+    /// all-projects window and test fixtures. See `crate::open_workspace`.
+    pub(crate) workspace: Option<crate::open_workspace::OpenWorkspace>,
+    /// This workspace window's frame, saved in its state file and restored
+    /// when the workspace next opens. Always `None` in the all-projects
+    /// window, which keeps its size in `settings.json`.
+    pub(crate) saved_bounds: Option<crate::state::SavedBounds>,
     /// Transient warning shown when `git pull` on the source root fails
     /// before session creation. Auto-dismissed after a few seconds.
     pub(crate) pull_warning: Option<String>,
@@ -657,12 +664,16 @@ impl AppState {
 
         let snapshot = self.settings_snapshot();
         self.share_settings(&snapshot, cx);
+        let workspace = self.take_workspace_snapshot();
         let repo = self.repos.settings.clone();
         cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .spawn(async move {
                     if let Err(e) = repo.save(&snapshot) {
                         tracing::warn!("Failed to save settings.json: {e}");
+                    }
+                    if let Some(open) = workspace {
+                        crate::open_workspace::save_workspace(&open);
                     }
                 })
                 .await;
@@ -1179,6 +1190,8 @@ pub(crate) mod fixture {
                     main_window: None,
                     pending_dispatch_origins: Default::default(),
                     pending_session_groups: Default::default(),
+                    workspace: None,
+                    saved_bounds: None,
                     pull_warning: None,
                     sync_notice: None,
                     pairing_alert: Default::default(),
@@ -1240,7 +1253,7 @@ pub(crate) mod fixture {
                 let state = window
                     .update(cx, |_, _, cx| cx.entity())
                     .expect("fixture window is live");
-                crate::open_windows::register(cx, window, &state);
+                crate::open_windows::register(cx, window, &state, None);
             });
 
             Self {

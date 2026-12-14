@@ -255,6 +255,24 @@ pub fn state_file() -> Option<PathBuf> {
     allele_dir().map(|d| d.join("state.json"))
 }
 
+/// `<root>/.allele/state` — one `<workspace folder>.json` per workspace: its
+/// sessions, archives, sidebar order and window frame (DEV-1506, W0).
+pub fn workspace_states_dir() -> Option<PathBuf> {
+    allele_dir().map(|d| d.join("state"))
+}
+
+/// The state file of the workspace kept in `folder` (its folder under
+/// [`workspaces_root`]).
+pub fn workspace_state_file(folder: &str) -> Option<PathBuf> {
+    workspace_states_dir().map(|d| d.join(format!("{folder}.json")))
+}
+
+/// `<root>/.allele/recent-workspaces.json` — the welcome window's Recent list
+/// (DEV-1506).
+pub fn recent_workspaces_file() -> Option<PathBuf> {
+    allele_dir().map(|d| d.join("recent-workspaces.json"))
+}
+
 /// `<root>/.allele/sessions` — the parent directory of every session folder
 /// (a session's copy-on-write clone), laid out `<project>/<short-id>/`.
 pub fn sessions_root() -> Option<PathBuf> {
@@ -368,6 +386,8 @@ mod tests {
             ("settings_file", settings_file()),
             ("crash_log_file", crash_log_file()),
             ("state_file", state_file()),
+            ("workspace_states_dir", workspace_states_dir()),
+            ("recent_workspaces_file", recent_workspaces_file()),
             ("sessions_root", sessions_root()),
             ("legacy_clones_root", legacy_clones_root()),
             ("workspaces_root", workspaces_root()),

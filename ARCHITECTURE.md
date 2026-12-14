@@ -63,6 +63,8 @@ src/
 ├── app_state.rs            # AppState struct + 5 cohesive sub-structs (one per window)
 ├── app_services.rs         # AppServices: what there is one of per process (§4.11)
 ├── open_windows.rs         # registry of open workspace windows, most recent first
+├── open_workspace.rs       # the workspace a window shows; workspace.toml read/write
+├── welcome.rs              # the welcome window: open, new, Recent, Quit
 ├── actions.rs              # PendingAction + 8 family enums (command pattern)
 ├── errors.rs               # AlleleError + Result<T> alias
 ├── commands.rs             # the named command table: keymap, palette, menus
@@ -555,6 +557,17 @@ remote alerts, keep-awake, and the app-scope action handlers.
   its part is removed when the window is released.
 - **Quit is for every window.** Each records an orderly quit and writes what
   it has before `startup::actions::exit` ends the process.
+- **A workspace is open in one window at most.** `startup::window::open_workspace`
+  is the only way to open one; it brings an open one forward instead. Launch,
+  ⌘N and closing the last workspace window show the welcome window.
+- **A workspace window keeps its own files.** Its sessions, archives, sidebar
+  order and frame go to `~/.allele/state/<folder>.json`; its projects and their
+  settings to its `workspace.toml`. It never writes `settings.json`'s project
+  list, which belongs to the all-projects window until DEV-1508 imports it.
+  Project settings resolve over `AppState::scope_settings` (Allele's settings
+  under the workspace's `[settings]`), not `user_settings` directly.
+- **Every state file counts** for the orphan sweep (`state::every_state_file`):
+  a workspace that is not open still owns its session folders.
 
 ## 5. Extension recipes
 
@@ -805,8 +818,12 @@ The same holds for **paired machines** (DEV-1161). `remote::control` hands a
 peer's request to the very drain `control.sock` feeds, so it meets the same
 non-interactive handler — and it must not bring the window forward either: a
 person at the other Mac is not at this one. `tests/architecture.rs` allows a
-window-raising call (`activate`, `activate_window`) only in `src/main.rs` and
-`src/startup/actions.rs`, which act for the person at this machine.
+window-raising call (`activate`, `activate_window`) only in `src/main.rs`,
+`src/startup/actions.rs`, `src/startup/window.rs` (opening a workspace, or
+bringing its window forward) and `src/welcome.rs` (⌘N and the welcome
+window), which act for the person at this machine. Nothing in `dispatch`
+opens a workspace: a `sessions.create` for a project no open window holds is
+refused, not answered by opening one.
 
 ### 7.10 A session address is never derived from its name
 
