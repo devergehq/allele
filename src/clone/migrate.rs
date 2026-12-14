@@ -799,6 +799,28 @@ mod tests {
     }
 
     #[test]
+    fn a_workspace_file_beside_a_leftover_session_folder_is_left_alone() {
+        // DEV-1505 writes `workspaces/<name>/workspace.toml` into the same
+        // folder this move empties. A workspace whose folder name matches a
+        // project with a deferred session folder shares it with that folder.
+        let f = fixture();
+        let l = &f.layout;
+        make_clone(&l.old_root, "allele/aaaa1111", ID);
+        let ws_file = l.old_root.join("allele").join("workspace.toml");
+        fs::write(&ws_file, "name = \"Allele\"\n").unwrap();
+        let other = l.old_root.join("deverge").join("workspace.toml");
+        fs::create_dir_all(other.parent().unwrap()).unwrap();
+        fs::write(&other, "name = \"Deverge\"\n").unwrap();
+        let mut state = PersistedState::default();
+        let out = migrate_in(l, &mut state, &names(), &mut never);
+        assert_eq!(out.moved, 1);
+        assert!(l.new_root.join("allele/aaaa1111/.allele-session").exists());
+        assert_eq!(fs::read_to_string(&ws_file).unwrap(), "name = \"Allele\"\n");
+        assert!(other.exists());
+        assert!(!l.new_root.join("deverge").exists());
+    }
+
+    #[test]
     fn process_cwds_sees_a_child_running_in_a_folder() {
         let dir = tempfile::tempdir().unwrap();
         let canon = fs::canonicalize(dir.path()).unwrap();

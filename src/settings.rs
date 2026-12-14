@@ -118,9 +118,46 @@ pub struct ProjectSettings {
     /// costs nothing (DEV-1473). See [`ProjectSettings::cleanup_paths`].
     #[serde(default)]
     pub session_cleanup_paths: Vec<String>,
+
+    // --- overrides of Allele-wide settings (DEV-1505) --------------------------
+    // `None` inherits the workspace's value, then Allele's. Resolve them with
+    // `crate::workspace::resolve::Resolution`, which says where each value
+    // came from; never read them as the effective value directly.
+    /// This project's *Run git pull before creating a session*. See
+    /// [`Settings::git_pull_before_new_session`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_pull_before_new_session: Option<bool>,
+
+    /// Hours before this project's idle sessions fade (DEV-1260). See
+    /// [`Settings::rest_after_hours`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rest_after_hours: Option<u64>,
+
+    /// Days this project's archives are kept. Safe per project because each
+    /// archive keeps its own clock (DEV-1472). See
+    /// [`Settings::archive_retention_days`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive_retention_days: Option<u64>,
 }
 
 impl ProjectSettings {
+    /// Whether to `git pull` before cloning a session of this project:
+    /// its own choice, else Allele's (DEV-1505). No workspace layer yet —
+    /// windows open none until DEV-1506, which passes it in.
+    pub fn pull_before_new_session(&self, allele: &Settings) -> bool {
+        crate::workspace::resolve::Resolution::for_project(allele, self)
+            .get_as("git_pull_before_new_session")
+            .map_or(allele.git_pull_before_new_session, |r| r.value)
+    }
+
+    /// Days this project's archives are kept: its own choice, else Allele's
+    /// (DEV-1505). See [`Self::pull_before_new_session`] on the workspace.
+    pub fn archive_retention_days(&self, allele: &Settings) -> u64 {
+        crate::workspace::resolve::Resolution::for_project(allele, self)
+            .get_as("archive_retention_days")
+            .map_or(allele.archive_retention_days, |r| r.value)
+    }
+
     /// The cleanup list for this project's sessions: the `global`
     /// `session_cleanup_paths` followed by this project's own, trimmed, with
     /// blanks and duplicates dropped. Global entries keep their order and come
@@ -1267,6 +1304,39 @@ mod tests {
         assert!(!alerts.notifications_enabled);
         assert_eq!(alerts.awaiting_input_sound(), DEFAULT_AWAITING_INPUT_SOUND);
         assert_eq!(alerts.response_ready_sound(), DEFAULT_RESPONSE_READY_SOUND);
+    }
+
+    #[test]
+    fn project_settings_without_the_dev_1505_fields_still_load_and_stay_lean() {
+        // A settings.json project entry written before DEV-1505.
+        let old = r#"{"remote": "origin", "terminals": [], "env": {}}"#;
+        let p: ProjectSettings = serde_json::from_str(old).unwrap();
+        assert_eq!(p.git_pull_before_new_session, None);
+        assert_eq!(p.rest_after_hours, None);
+        assert_eq!(p.archive_retention_days, None);
+        // Unset, they are not written, so settings.json does not grow nulls.
+        let out = serde_json::to_string(&p).unwrap();
+        assert!(!out.contains("rest_after_hours"), "{out}");
+        assert!(!out.contains("git_pull_before_new_session"), "{out}");
+    }
+
+    #[test]
+    fn a_project_overrides_pull_and_retention_and_otherwise_follows_allele() {
+        let allele = Settings {
+            git_pull_before_new_session: true,
+            archive_retention_days: 14,
+            ..Default::default()
+        };
+        let follows = ProjectSettings::default();
+        assert!(follows.pull_before_new_session(&allele));
+        assert_eq!(follows.archive_retention_days(&allele), 14);
+        let own = ProjectSettings {
+            git_pull_before_new_session: Some(false),
+            archive_retention_days: Some(60),
+            ..Default::default()
+        };
+        assert!(!own.pull_before_new_session(&allele));
+        assert_eq!(own.archive_retention_days(&allele), 60);
     }
 
     /// The guarantee DEV-623 adds: a write never leaves a half-written file,

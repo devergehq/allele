@@ -238,6 +238,21 @@ pub(crate) const SETTINGS: &[SettingDoc] = &[
         "string[]",
         "Extra paths, relative to the clone, added to the global `session_cleanup_paths` for this project only (e.g. a large `build/`). Removed at the same points: after cloning and when a discarded session folder moves to trash. A fully archived trash copy is further stripped to git-ignored files; restore reads the archive ref, never the trash copy.",
     ),
+    doc(
+        "projects[].settings.git_pull_before_new_session",
+        "bool",
+        "This project's own `git_pull_before_new_session`. Absent follows the global setting.",
+    ),
+    doc(
+        "projects[].settings.rest_after_hours",
+        "integer",
+        "This project's own `rest_after_hours`. Absent follows the global setting. The sidebar's fading still uses the global value for now.",
+    ),
+    doc(
+        "projects[].settings.archive_retention_days",
+        "integer",
+        "This project's own `archive_retention_days`: its archives are deleted after this many days. Absent follows the global setting.",
+    ),
     // Agents
     doc(
         "agents",
@@ -645,45 +660,18 @@ pub fn install() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde::de::{self, DeserializeOwned, Visitor};
-    use std::cell::Cell;
+    use serde::de::DeserializeOwned;
     use std::collections::BTreeSet;
 
     /// The field names a `#[derive(Deserialize)]` struct accepts, read from
-    /// the derive itself: it hands its full field list to
-    /// `deserialize_struct`, which this deserializer records and then
-    /// refuses. Renames are already applied, so these are the JSON keys.
+    /// the derive itself (see [`crate::workspace::resolve::fields_of`]).
     fn serde_fields<T: DeserializeOwned>() -> &'static [&'static str] {
-        struct Probe<'a>(&'a Cell<Option<&'static [&'static str]>>);
-
-        impl<'de> de::Deserializer<'de> for Probe<'_> {
-            type Error = de::value::Error;
-
-            fn deserialize_any<V: Visitor<'de>>(self, _: V) -> Result<V::Value, Self::Error> {
-                Err(de::Error::custom("not a struct"))
-            }
-
-            fn deserialize_struct<V: Visitor<'de>>(
-                self,
-                _name: &'static str,
-                fields: &'static [&'static str],
-                _visitor: V,
-            ) -> Result<V::Value, Self::Error> {
-                self.0.set(Some(fields));
-                Err(de::Error::custom("probe"))
-            }
-
-            serde::forward_to_deserialize_any! {
-                bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
-                bytes byte_buf option unit unit_struct newtype_struct seq tuple
-                tuple_struct map enum identifier ignored_any
-            }
-        }
-
-        let seen = Cell::new(None);
-        let _ = T::deserialize(Probe(&seen));
-        seen.get()
-            .expect("type must derive Deserialize as a struct")
+        let fields = crate::workspace::resolve::fields_of::<T>();
+        assert!(
+            !fields.is_empty(),
+            "type must derive Deserialize as a struct"
+        );
+        fields
     }
 
     /// Every serde struct reachable from `settings.json`, with the key prefix

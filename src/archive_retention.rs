@@ -78,6 +78,8 @@ pub struct ProjectPlan {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SweepPlan {
     pub now: SystemTime,
+    /// Allele's retention, which ages trash entries that no archive owns.
+    /// Each project's archives are judged by that project's own.
     pub retention: Duration,
     /// Projects with at least one expired archive.
     pub projects: Vec<ProjectPlan>,
@@ -86,8 +88,23 @@ pub struct SweepPlan {
     pub owned: Vec<(String, String)>,
 }
 
-/// Decide which archives are past `retention` at `now`. Pure.
+/// Decide which archives are past one `retention` for every project, at
+/// `now`. Pure.
+#[cfg(test)]
 pub fn plan(projects: &[Project], now: SystemTime, retention: Duration) -> SweepPlan {
+    plan_per_project(projects, now, retention, |_| retention)
+}
+
+/// [`plan`] with each project's own retention (DEV-1505). Safe because each
+/// archive keeps its own clock (DEV-1472): a project that keeps archives
+/// longer or shorter changes only when its own rows expire. `retention` is
+/// Allele's, and is what trash entries no archive owns are aged by.
+pub fn plan_per_project(
+    projects: &[Project],
+    now: SystemTime,
+    retention: Duration,
+    retention_of: impl Fn(&Project) -> Duration,
+) -> SweepPlan {
     let mut plan = SweepPlan {
         now,
         retention,
@@ -95,6 +112,7 @@ pub fn plan(projects: &[Project], now: SystemTime, retention: Duration) -> Sweep
         owned: Vec::new(),
     };
     for project in projects {
+        let retention = retention_of(project);
         let mut expired = Vec::new();
         for archive in &project.archives {
             plan.owned.push((project.name.clone(), archive.id.clone()));
@@ -224,10 +242,12 @@ async fn sweep(this: &WeakEntity<AppState>, cx: &mut AsyncApp) -> bool {
         return true;
     }
     let planned = this.update(cx, |state, _cx| {
-        plan(
+        let allele = &state.user_settings;
+        plan_per_project(
             &state.projects,
             SystemTime::now(),
-            retention(state.user_settings.archive_retention_days),
+            retention(allele.archive_retention_days),
+            |p| retention(p.settings.archive_retention_days(allele)),
         )
     });
     let Ok(planned) = planned else {
@@ -368,6 +388,40 @@ mod tests {
             project("b", &src, &[]),
         ];
         assert!(plan(&projects, at(NOW), retention(14)).projects.is_empty());
+    }
+
+    #[test]
+    fn each_project_is_judged_by_its_own_retention() {
+        // DEV-1505: a project can keep its archives longer or shorter than
+        // Allele's 14 days. Each archive keeps its own clock (DEV-1472).
+        let src = PathBuf::from("/src");
+        let mut keeps_longer = project("long", &src, &[("l", NOW - 20 * DAY)]);
+        keeps_longer.settings.archive_retention_days = Some(30);
+        let mut keeps_shorter = project("short", &src, &[("s", NOW - 3 * DAY)]);
+        keeps_shorter.settings.archive_retention_days = Some(2);
+        let follows = project("follows", &src, &[("f", NOW - 15 * DAY)]);
+        let allele = crate::settings::Settings {
+            archive_retention_days: 14,
+            ..Default::default()
+        };
+        let projects = vec![keeps_longer, keeps_shorter, follows];
+        let plan = plan_per_project(&projects, at(NOW), retention(14), |p| {
+            retention(p.settings.archive_retention_days(&allele))
+        });
+        let expired: Vec<(&str, &[String])> = plan
+            .projects
+            .iter()
+            .map(|p| (p.project_name.as_str(), p.expired.as_slice()))
+            .collect();
+        assert_eq!(
+            expired,
+            vec![
+                ("short", &["s".to_string()][..]),
+                ("follows", &["f".to_string()][..])
+            ]
+        );
+        // Unowned trash still ages by Allele's retention.
+        assert_eq!(plan.retention, retention(14));
     }
 
     #[test]

@@ -111,7 +111,8 @@ src/
 ├── state/                  # PersistedState (state.json) + archived sessions
 ├── terminal/               # PTY + GPUI terminal grid element
 ├── text_input/             # Reusable focus-aware text input
-└── trust/                  # Claude Code trust file updater
+├── trust/                  # Claude Code trust file updater
+└── workspace/              # workspace.toml model + Allele → workspace → project resolution
 ```
 
 ---

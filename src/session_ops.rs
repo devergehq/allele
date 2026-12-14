@@ -146,11 +146,15 @@ impl AppState {
             .as_ref()
             .and_then(|a| agents::build_command(a, &ctx, false));
 
+        // The project's own choice, else Allele's (DEV-1505).
+        let pull_before_clone = project
+            .settings
+            .pull_before_new_session(&self.user_settings);
         // Add a loading placeholder immediately so the user sees feedback
         project.loading_sessions.push(project::LoadingSession {
             id: session_id.clone(),
             label: display_label.clone(),
-            status: if self.user_settings.git_pull_before_new_session {
+            status: if pull_before_clone {
                 "Pulling and cloning…".into()
             } else {
                 "Creating session folder…".into()
@@ -168,7 +172,6 @@ impl AppState {
         let repo_prefs =
             crate::repo_prefs::RepoPrefs::for_project(&self.user_settings, &project.settings);
         let base_branch = repo_prefs.configured_base().map(str::to_string);
-        let pull_before_clone = self.user_settings.git_pull_before_new_session;
         let cleanup_paths_for_task = project
             .settings
             .cleanup_paths(&self.user_settings.session_cleanup_paths);
@@ -548,10 +551,15 @@ impl AppState {
         // cannot do that fall back to the typed path below (DEV-604).
         let agent_takes_prompt = agent.as_ref().is_some_and(agents::consumes_initial_prompt);
 
+        // The project's own choice, else Allele's (DEV-1505).
+        let pull_before_clone = project
+            .settings
+            .pull_before_new_session(&self.user_settings);
+
         project.loading_sessions.push(project::LoadingSession {
             id: session_id.clone(),
             label: display_label.clone(),
-            status: if self.user_settings.git_pull_before_new_session {
+            status: if pull_before_clone {
                 "Pulling and cloning…".into()
             } else {
                 "Creating session folder…".into()
@@ -565,7 +573,6 @@ impl AppState {
         let session_id_for_session = session_id.clone();
         let display_label_for_task = display_label.clone();
         let agent_id_for_task = agent_id.clone();
-        let pull_before_clone = self.user_settings.git_pull_before_new_session;
         let cleanup_paths_for_task = project
             .settings
             .cleanup_paths(&self.user_settings.session_cleanup_paths);

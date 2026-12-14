@@ -57,6 +57,8 @@ serde_json = "1"
 # the tree; named so it is ours to rely on.
 serde_path_to_error = "0.1"
 uuid = { version = "1", features = ["v4", "serde"] }
+# workspace.toml (DEV-1505). Already in the tree; named so it is ours to rely on.
+toml = "0.9"
 
 # Async runtime
 tokio = { version = "1", features = ["full"] }
