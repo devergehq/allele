@@ -1,0 +1,452 @@
+//! Settings → Alerts (frame S3, DEV-1511): how Allele gets your attention.
+//!
+//! Five settings that lived only in `settings.json` until this pane: the two
+//! sounds, the file each plays, and macOS notifications. The same gates apply
+//! to sessions on paired Macs (`remote_attention`), so they are per-Mac and a
+//! workspace cannot change them.
+
+use std::path::Path;
+
+use gpui::prelude::FluentBuilder;
+use gpui::*;
+
+use super::row::{button, group, on_off, switch, SettingRow, Source};
+use super::SettingsWindowState;
+use crate::icon::{icon, name as icons};
+use crate::settings::AlertSettings;
+use crate::theme::{theme, with_alpha, TEXT_SM, TEXT_XS};
+use crate::{AppState, SettingsAction};
+
+/// Where macOS keeps its alert sounds.
+const SYSTEM_SOUNDS: &str = "/System/Library/Sounds";
+/// Opens System Settings → Notifications.
+const NOTIFICATION_SETTINGS_URL: &str =
+    "x-apple.systempreferences:com.apple.Notifications-Settings.extension";
+
+/// Which of the two sounds a control belongs to.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Alert {
+    AwaitingInput,
+    ResponseReady,
+}
+
+impl Alert {
+    fn id(self) -> &'static str {
+        match self {
+            Alert::AwaitingInput => "awaiting-input",
+            Alert::ResponseReady => "response-ready",
+        }
+    }
+}
+
+pub(super) struct AlertsSection {
+    alerts: AlertSettings,
+    defaults: AlertSettings,
+    /// The `.aiff` files in [`SYSTEM_SOUNDS`], read when the window opens.
+    sounds: Vec<String>,
+    /// The sound list that is open, if one is.
+    picking: Option<Alert>,
+}
+
+impl AlertsSection {
+    pub(super) fn new(alerts: AlertSettings) -> Self {
+        Self {
+            alerts,
+            defaults: AlertSettings::default(),
+            sounds: system_sounds(Path::new(SYSTEM_SOUNDS)),
+            picking: None,
+        }
+    }
+
+    pub(super) fn changed_count(&self) -> usize {
+        self.sources().iter().filter(|s| s.is_changed()).count()
+    }
+
+    /// Awaiting input, response ready, notifications.
+    fn sources(&self) -> [Source; 3] {
+        let (a, d) = (&self.alerts, &self.defaults);
+        [
+            sound_source(
+                a.sound_on_awaiting_input,
+                a.awaiting_input_sound(),
+                d.sound_on_awaiting_input,
+                d.awaiting_input_sound(),
+            ),
+            sound_source(
+                a.sound_on_response_ready,
+                a.response_ready_sound(),
+                d.sound_on_response_ready,
+                d.response_ready_sound(),
+            ),
+            Source::of_bool(a.notifications_enabled, d.notifications_enabled),
+        ]
+    }
+
+    fn update(
+        &mut self,
+        app: &WeakEntity<AppState>,
+        cx: &mut Context<SettingsWindowState>,
+        change: impl FnOnce(&mut AlertSettings),
+    ) {
+        change(&mut self.alerts);
+        let alerts = self.alerts.clone();
+        app.update(cx, |state: &mut AppState, cx| {
+            state.pending_action = Some(SettingsAction::UpdateAlerts(alerts).into());
+            cx.notify();
+        })
+        .ok();
+        cx.notify();
+    }
+
+    pub(super) fn render(&self, cx: &mut Context<SettingsWindowState>) -> impl IntoElement {
+        let [awaiting, ready, notify] = self.sources();
+        super::row::pane(
+            "alerts-pane",
+            "Alerts",
+            "How Allele gets your attention when a session needs you. Applies to \
+             sessions on paired Macs too.",
+            super::settings_file_link(cx),
+        )
+        .child(group(
+            "When a session is waiting for you",
+            vec![self.sound_row(
+                Alert::AwaitingInput,
+                "Waiting for input or a permission. The main way Allele asks for you.",
+                "sound_on_awaiting_input",
+                awaiting,
+                cx,
+            )],
+        ))
+        .child(group(
+            "When a reply is ready",
+            vec![self.sound_row(
+                Alert::ResponseReady,
+                "Every finished turn. Off by default because it is frequent.",
+                "sound_on_response_ready",
+                ready,
+                cx,
+            )],
+        ))
+        .child(group(
+            "Notifications",
+            vec![
+                SettingRow::new("notifications-enabled", "Show macOS notifications")
+                    .help("For both events above. macOS asks for permission the first time.")
+                    .key("notifications_enabled")
+                    .new_here()
+                    .control(switch(
+                        "notifications-enabled",
+                        self.alerts.notifications_enabled,
+                        cx.listener(|this, _, _, cx| {
+                            this.alerts.update(&this.app, cx, |a| {
+                                a.notifications_enabled = !a.notifications_enabled
+                            })
+                        }),
+                    ))
+                    .source(notify)
+                    .on_reset(cx.listener(|this, _, _, cx| {
+                        let default = this.alerts.defaults.notifications_enabled;
+                        this.alerts
+                            .update(&this.app, cx, |a| a.notifications_enabled = default)
+                    }))
+                    .into_any_element(),
+                SettingRow::new(
+                    "notification-settings",
+                    "Open Notification Settings\u{2026}",
+                )
+                .help("Banners, Focus and the lock screen are set in System Settings.")
+                .control(button(
+                    "open-notification-settings",
+                    "Open",
+                    cx.listener(|this, _, _, cx| {
+                        if let Some(app) = this.app.upgrade() {
+                            let shell = app.read(cx).platform.clone_arcs().shell;
+                            shell.open_url(NOTIFICATION_SETTINGS_URL);
+                        }
+                    }),
+                ))
+                .into_any_element(),
+            ],
+        ))
+    }
+
+    /// "Play a sound": the sound's list, ▶, and the on/off switch.
+    fn sound_row(
+        &self,
+        alert: Alert,
+        help: &'static str,
+        key: &'static str,
+        source: Source,
+        cx: &mut Context<SettingsWindowState>,
+    ) -> AnyElement {
+        let (enabled, path) = match alert {
+            Alert::AwaitingInput => (
+                self.alerts.sound_on_awaiting_input,
+                self.alerts.awaiting_input_sound(),
+            ),
+            Alert::ResponseReady => (
+                self.alerts.sound_on_response_ready,
+                self.alerts.response_ready_sound(),
+            ),
+        };
+        let id = alert.id();
+        let open = self.picking == Some(alert);
+        let path_owned = path.to_string();
+
+        let picker = div()
+            .id(SharedString::from(format!("{id}-sound")))
+            .cursor_pointer()
+            .w(px(132.0))
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .px(px(8.0))
+            .py(px(3.0))
+            .rounded(px(6.0))
+            .border_1()
+            .border_color(if open {
+                theme().accent
+            } else {
+                theme().border_default
+            })
+            .bg(theme().bg_sunken)
+            .text_size(px(TEXT_SM))
+            .text_color(theme().text_primary)
+            .child(sound_name(path))
+            .child(icon(
+                if open {
+                    icons::CHEVRON_UP
+                } else {
+                    icons::CHEVRON_DOWN
+                },
+                10.0,
+                theme().text_faint,
+            ))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.alerts.picking = if this.alerts.picking == Some(alert) {
+                        None
+                    } else {
+                        Some(alert)
+                    };
+                    cx.notify();
+                }),
+            );
+
+        let play = div()
+            .id(SharedString::from(format!("{id}-play")))
+            .cursor_pointer()
+            .px(px(4.0))
+            .text_size(px(TEXT_XS))
+            .text_color(theme().text_secondary)
+            .hover(|s| s.text_color(theme().text_primary))
+            .child("\u{25b6}")
+            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                cx.stop_propagation();
+                crate::hooks::play_sound(&path_owned);
+            });
+
+        let control = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.0))
+            .child(picker)
+            .child(play)
+            .child(switch(
+                format!("{id}-enabled"),
+                enabled,
+                cx.listener(move |this, _, _, cx| {
+                    this.alerts.update(&this.app, cx, |a| match alert {
+                        Alert::AwaitingInput => {
+                            a.sound_on_awaiting_input = !a.sound_on_awaiting_input
+                        }
+                        Alert::ResponseReady => {
+                            a.sound_on_response_ready = !a.sound_on_response_ready
+                        }
+                    })
+                }),
+            ));
+
+        let mut row = SettingRow::new(SharedString::from(format!("{id}-row")), "Play a sound")
+            .help(help)
+            .key(key)
+            .new_here()
+            .control(control)
+            .source(source)
+            .on_reset(cx.listener(move |this, _, _, cx| {
+                let defaults = this.alerts.defaults.clone();
+                this.alerts.update(&this.app, cx, |a| match alert {
+                    Alert::AwaitingInput => {
+                        a.sound_on_awaiting_input = defaults.sound_on_awaiting_input;
+                        a.awaiting_input_sound_path = defaults.awaiting_input_sound_path;
+                    }
+                    Alert::ResponseReady => {
+                        a.sound_on_response_ready = defaults.sound_on_response_ready;
+                        a.response_ready_sound_path = defaults.response_ready_sound_path;
+                    }
+                })
+            }));
+        if open {
+            row = row.body(self.sound_list(alert, path, cx));
+        }
+        row.into_any_element()
+    }
+
+    /// The system sounds, open under a row. Choosing one plays it.
+    fn sound_list(
+        &self,
+        alert: Alert,
+        current: &str,
+        cx: &mut Context<SettingsWindowState>,
+    ) -> Div {
+        let mut list = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .gap(px(4.0))
+            .p(px(6.0))
+            .rounded(px(6.0))
+            .bg(theme().bg_sunken);
+        if self.sounds.is_empty() {
+            return list.child(
+                div()
+                    .text_size(px(TEXT_XS))
+                    .text_color(theme().text_faint)
+                    .child(format!("No sounds found in {SYSTEM_SOUNDS}.")),
+            );
+        }
+        for path in &self.sounds {
+            let chosen = path == current;
+            let path_owned = path.clone();
+            list = list.child(
+                div()
+                    .id(SharedString::from(format!(
+                        "{}-{}",
+                        alert.id(),
+                        sound_name(path)
+                    )))
+                    .cursor_pointer()
+                    .px(px(8.0))
+                    .py(px(2.0))
+                    .rounded(px(5.0))
+                    .text_size(px(TEXT_XS))
+                    .when(chosen, |d| {
+                        d.bg(with_alpha(theme().accent, 0.18))
+                            .text_color(theme().accent)
+                    })
+                    .when(!chosen, |d| {
+                        d.text_color(theme().text_secondary)
+                            .hover(|s| s.bg(theme().bg_raised))
+                    })
+                    .child(sound_name(path))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            crate::hooks::play_sound(&path_owned);
+                            let chosen = Some(path_owned.clone());
+                            this.alerts.picking = None;
+                            this.alerts.update(&this.app, cx, |a| match alert {
+                                Alert::AwaitingInput => a.awaiting_input_sound_path = chosen,
+                                Alert::ResponseReady => a.response_ready_sound_path = chosen,
+                            });
+                        }),
+                    ),
+            );
+        }
+        list
+    }
+}
+
+/// A sound row's source: changed when the switch or the file differs.
+fn sound_source(enabled: bool, path: &str, default_enabled: bool, default_path: &str) -> Source {
+    if enabled == default_enabled && path == default_path {
+        Source::Default
+    } else if enabled != default_enabled {
+        Source::Changed {
+            default: on_off(default_enabled).into(),
+        }
+    } else {
+        Source::Changed {
+            default: sound_name(default_path).into(),
+        }
+    }
+}
+
+/// "Hero" for `/System/Library/Sounds/Hero.aiff`.
+pub(super) fn sound_name(path: &str) -> String {
+    Path::new(path)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.to_string())
+}
+
+/// The sound files in `dir`, by name. Empty when it cannot be read.
+fn system_sounds(dir: &Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut sounds: Vec<String> = entries
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| {
+            p.extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("aiff"))
+        })
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    sounds.sort_by_key(|p| sound_name(p).to_lowercase());
+    sounds
+}
+
+#[cfg(test)]
+mod tests {
+    // Not `super::*`: that brings in `gpui::test`, which shadows `#[test]`.
+    use super::{sound_name, sound_source, system_sounds, Path, Source};
+    use crate::settings::{DEFAULT_AWAITING_INPUT_SOUND, DEFAULT_RESPONSE_READY_SOUND};
+
+    #[test]
+    fn a_sound_is_named_by_its_file() {
+        assert_eq!(sound_name(DEFAULT_AWAITING_INPUT_SOUND), "Hero");
+        assert_eq!(sound_name(DEFAULT_RESPONSE_READY_SOUND), "Glass");
+        assert_eq!(sound_name("/Users/me/beep.wav"), "beep");
+    }
+
+    #[test]
+    fn the_sound_list_holds_only_aiff_files_by_name() {
+        let dir = std::env::temp_dir().join(format!("allele-sounds-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["Tink.aiff", "basso.AIFF", "readme.txt", "Glass.aiff"] {
+            std::fs::write(dir.join(name), b"").unwrap();
+        }
+        let names: Vec<String> = system_sounds(&dir).iter().map(|p| sound_name(p)).collect();
+        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(names, ["basso", "Glass", "Tink"]);
+    }
+
+    #[test]
+    fn a_missing_sound_folder_lists_nothing() {
+        assert!(system_sounds(Path::new("/nonexistent/allele/sounds")).is_empty());
+    }
+
+    #[test]
+    fn a_sound_row_says_what_changed() {
+        let hero = DEFAULT_AWAITING_INPUT_SOUND;
+        assert_eq!(sound_source(true, hero, true, hero), Source::Default);
+        assert_eq!(
+            sound_source(false, hero, true, hero).chip_text().as_ref(),
+            "Changed \u{b7} default On"
+        );
+        assert_eq!(
+            sound_source(true, "/System/Library/Sounds/Ping.aiff", true, hero)
+                .chip_text()
+                .as_ref(),
+            "Changed \u{b7} default Hero"
+        );
+    }
+}

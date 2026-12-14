@@ -521,6 +521,69 @@ pub const DEFAULT_AWAITING_INPUT_SOUND: &str = "/System/Library/Sounds/Hero.aiff
 /// a custom path in settings.json.
 pub const DEFAULT_RESPONSE_READY_SOUND: &str = "/System/Library/Sounds/Glass.aiff";
 
+/// The five attention settings *Settings → Alerts* edits (DEV-1511), moved
+/// as one value so the pane replaces them together.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AlertSettings {
+    pub sound_on_awaiting_input: bool,
+    pub sound_on_response_ready: bool,
+    pub notifications_enabled: bool,
+    /// `None` plays [`DEFAULT_AWAITING_INPUT_SOUND`].
+    pub awaiting_input_sound_path: Option<String>,
+    /// `None` plays [`DEFAULT_RESPONSE_READY_SOUND`].
+    pub response_ready_sound_path: Option<String>,
+}
+
+impl AlertSettings {
+    /// The alert settings as `settings` holds them.
+    pub fn from_settings(settings: &Settings) -> Self {
+        Self {
+            sound_on_awaiting_input: settings.sound_on_awaiting_input,
+            sound_on_response_ready: settings.sound_on_response_ready,
+            notifications_enabled: settings.notifications_enabled,
+            awaiting_input_sound_path: settings.awaiting_input_sound_path.clone(),
+            response_ready_sound_path: settings.response_ready_sound_path.clone(),
+        }
+    }
+
+    /// Write these into `settings`. A sound path equal to the built-in
+    /// default is stored as `None`, so the file keeps saying "default".
+    pub fn apply_to(self, settings: &mut Settings) {
+        settings.sound_on_awaiting_input = self.sound_on_awaiting_input;
+        settings.sound_on_response_ready = self.sound_on_response_ready;
+        settings.notifications_enabled = self.notifications_enabled;
+        settings.awaiting_input_sound_path =
+            non_default_sound(self.awaiting_input_sound_path, DEFAULT_AWAITING_INPUT_SOUND);
+        settings.response_ready_sound_path =
+            non_default_sound(self.response_ready_sound_path, DEFAULT_RESPONSE_READY_SOUND);
+    }
+
+    /// The sound played when a session starts waiting for input.
+    pub fn awaiting_input_sound(&self) -> &str {
+        self.awaiting_input_sound_path
+            .as_deref()
+            .unwrap_or(DEFAULT_AWAITING_INPUT_SOUND)
+    }
+
+    /// The sound played when a reply is ready.
+    pub fn response_ready_sound(&self) -> &str {
+        self.response_ready_sound_path
+            .as_deref()
+            .unwrap_or(DEFAULT_RESPONSE_READY_SOUND)
+    }
+}
+
+impl Default for AlertSettings {
+    fn default() -> Self {
+        Self::from_settings(&Settings::default())
+    }
+}
+
+fn non_default_sound(path: Option<String>, default: &str) -> Option<String> {
+    path.map(|p| p.trim().to_string())
+        .filter(|p| !p.is_empty() && p != default)
+}
+
 /// Default CLI used by "Open in External Editor". Sublime Text ships `subl`
 /// on PATH when the user has installed the CLI helper.
 pub const DEFAULT_EXTERNAL_EDITOR: &str = "subl";
@@ -1168,6 +1231,43 @@ pub(crate) fn toggle_membership(set: &mut BTreeSet<String>, key: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn alert_settings_round_trip_through_settings() {
+        let mut settings = Settings::default();
+        let alerts = AlertSettings {
+            sound_on_awaiting_input: false,
+            sound_on_response_ready: true,
+            notifications_enabled: true,
+            awaiting_input_sound_path: Some("/System/Library/Sounds/Ping.aiff".into()),
+            response_ready_sound_path: None,
+        };
+        alerts.clone().apply_to(&mut settings);
+        assert_eq!(AlertSettings::from_settings(&settings), alerts);
+    }
+
+    #[test]
+    fn choosing_the_default_sound_stores_no_path() {
+        let mut settings = Settings::default();
+        AlertSettings {
+            awaiting_input_sound_path: Some(DEFAULT_AWAITING_INPUT_SOUND.into()),
+            response_ready_sound_path: Some("  ".into()),
+            ..AlertSettings::default()
+        }
+        .apply_to(&mut settings);
+        assert_eq!(settings.awaiting_input_sound_path, None);
+        assert_eq!(settings.response_ready_sound_path, None);
+    }
+
+    #[test]
+    fn default_alert_settings_match_the_settings_defaults() {
+        let alerts = AlertSettings::default();
+        assert!(alerts.sound_on_awaiting_input);
+        assert!(!alerts.sound_on_response_ready);
+        assert!(!alerts.notifications_enabled);
+        assert_eq!(alerts.awaiting_input_sound(), DEFAULT_AWAITING_INPUT_SOUND);
+        assert_eq!(alerts.response_ready_sound(), DEFAULT_RESPONSE_READY_SOUND);
+    }
 
     /// The guarantee DEV-623 adds: a write never leaves a half-written file,
     /// and never leaves its temp file behind either.
