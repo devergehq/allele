@@ -180,7 +180,13 @@ impl AppState {
     /// Record an orderly quit, so the next launch reopens what the tick says
     /// and knows the exit was not a crash. The caller flushes to disk.
     pub(crate) fn record_orderly_quit(&mut self) {
-        let reopen = self.reopen.tick();
+        self.record_quit_reopening(self.reopen.tick());
+    }
+
+    /// [`Self::record_orderly_quit`] with the reopen answer given rather than
+    /// read from the tick. "Quit and update" passes `true`: its confirmation
+    /// promises the sessions resume after the update (DEV-1494).
+    pub(crate) fn record_quit_reopening(&mut self, reopen: bool) {
         let queue = self.reopen.queue.as_ref();
         let mut ids = Vec::new();
         let mut mid_task = Vec::new();

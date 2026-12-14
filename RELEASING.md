@@ -183,6 +183,29 @@ A notarised build reports `source=Notarized Developer ID` from `spctl` and
 and has no ticket. That's expected, and it's why ad-hoc releases keep the
 first-launch instructions.
 
+## In-app updates
+
+Installed release builds update themselves (DEV-1494, `src/update/`). Within
+6 hours of a release being published, every running copy reads
+`/repos/devergehq/allele/releases?per_page=10`, takes the highest non-draft
+`vX.Y.Z` tag newer than itself, and downloads `Allele-vX.Y.Z-macos.zip` and
+`Allele-vX.Y.Z-macos.zip.sha256`. It stages the update only if the sha256
+matches, the app is signed by team `X5QKPRCC72`, and its
+`CFBundleShortVersionString` equals the tag. So:
+
+- **Do not rename the release assets** or change the tag format.
+- The updater is compiled in only when `ALLELE_UPDATE_CHANNEL` is set at build
+  time, which the workflow's build step does. Local builds never update.
+- A tag with a suffix (`v0.13.0-rc1`) is never offered to installed copies.
+- An ad-hoc signed release (signing secrets missing) is refused by every
+  installed copy, since it fails the team check.
+
+To try the swap without publishing anything, use a debug build:
+`ALLELE_UPDATE_TEST_ZIP=/path/Allele-vX.Y.Z-macos.zip` (with the `.sha256`
+beside it) makes that zip the only source and skips the team check, and
+`ALLELE_UPDATE_TEST_AUTO=update-now` (or `quit`) acts on it once staged, without
+a click. Release builds ignore both variables.
+
 ## Windows / Linux
 
 Out of scope. The APFS copy-on-write workspace model is Apple-specific and central to

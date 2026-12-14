@@ -13,11 +13,19 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+## [0.12.0] - 2026-12-14
+
+### Added
+- **Allele updates itself from GitHub Releases (DEV-1494).** It checks at launch and every 6 hours, downloads the newest release in the background, and stages it only after the sha256, the Developer ID signature (team `X5QKPRCC72`) and the version all check out. A staged update installs when you quit. When no session is working, Allele asks "Update now?"; **Later** waits until a session has worked and gone idle again, or 4 hours. **Quit and Update** (command palette and the Allele menu) installs straight away and asks first if sessions are working; they resume after the relaunch. An **Update ready** pill shows in the sidebar header, and Settings → General has **Check for updates**. Only release builds update: local and `cargo run` builds never check, and a copy running outside a writable folder says to move Allele to Applications. This release is the last one you install by hand.
+
+## [0.11.0] - 2026-12-14
+
 ### Added
 - **A project can strip its own build output when a session is discarded (DEV-1473).** Set `session_cleanup_paths` in a project's settings (for example `["build"]`) and those paths are removed alongside the global list, after cloning and from the trash copy of a discarded workspace. A porch workspace's 13 GB `build/` no longer sits in trash. Restore reads the archive, never the trash copy, so nothing is lost.
 - **A discarded workspace's trash copy now keeps only what git cannot restore (DEV-1473).** When the session was fully archived, its copy in `~/.allele/trash` is stripped to git-ignored local state such as `.env` and local databases, plus `.git`. Tracked files, build output, `node_modules` and `vendor` are removed, since restore gets all of them from the archive and the project. If the archive could not be confirmed complete, the copy is kept whole apart from the cleanup paths.
 
 ### Changed
+- **Allele's bundle ID is now `au.com.deverge.allele` (DEV-1488),** replacing `com.allele.app`, ahead of the first Developer ID signed release. macOS treats it as a new app, so it may ask once for permissions it had already granted. Keychain entries keep their names. The minimum macOS in `Info.plist` is now 14.0, matching what Allele supports.
 - **Release builds can now be signed with Developer ID and notarised (DEV-94).** Once the signing secrets are added to the repo, the release workflow signs with the hardened runtime, notarises and staples the app, so a downloaded build opens on double-click with no Gatekeeper prompt. Each release also carries an `Allele-vX.Y.Z-macos.zip.sha256` asset. Until the secrets exist, builds stay ad-hoc signed and keep the first-launch instructions in their notes.
 - **Delete archive and Delete all archives now also delete the session's copy in `~/.allele/trash` (DEV-1473).** The removal runs in the background; if it fails, the archive is still deleted and the copy waits for the usual trash expiry.
 - **Archives now expire as a whole, on one clock (DEV-1472).** A new setting, *Keep archives for* (Settings → Sessions, or `archive_retention_days`, default 14), decides when an archived session is deleted: its archive ref, its row in the Archives list and its copy in `~/.allele/trash` go together. Allele checks at launch and then hourly, so a long-running app no longer lets the trash grow to hundreds of GB, and trash entries no archive owns go at the same age, dated by the time in their name rather than their folder's modified time.
@@ -704,7 +712,9 @@ merge batch. Core proof-of-concept complete and runnable.
   browser with merge/delete actions.
 - Per-session drawer terminal panel and auto-naming of sessions from the first prompt.
 
-[Unreleased]: https://github.com/devergehq/allele/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/devergehq/allele/compare/v0.12.0...HEAD
+[0.12.0]: https://github.com/devergehq/allele/compare/v0.11.0...v0.12.0
+[0.11.0]: https://github.com/devergehq/allele/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/devergehq/allele/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/devergehq/allele/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/devergehq/allele/compare/v0.7.2...v0.8.0

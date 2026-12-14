@@ -73,6 +73,7 @@ mod text_input;
 mod theme;
 mod transcript;
 mod trust;
+mod update;
 mod usage;
 
 use crate::theme::theme;
@@ -2339,6 +2340,7 @@ fn main() {
                         // that one first, since it can look like lost projects.
                         sync_notice: settings::load_report().or_else(keymap::load_report),
                         pairing_alert: Default::default(),
+                        update: Default::default(),
                         main_tab: MainTab::Claude,
                         usage: crate::usage::UsageTracker::load(crate::usage::usage_file()),
                         window_focused: window.is_window_active(),
