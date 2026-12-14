@@ -13,6 +13,10 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+### Fixed
+- **The "Update now?" prompt no longer covers the session (DEV-1497).** It and the pairing request are now opaque strips at the top of the content column, above the session's header and tabs. The session moves down instead of being hidden under a see-through overlay.
+- **Quit and Update no longer crashes Allele when it asks for confirmation (DEV-1497).** In 0.12.0 and 0.12.1 the confirmation strip crashed the app as soon as it appeared.
+
 ## [0.12.1] - 2026-12-14
 
 ### Changed
