@@ -13,6 +13,9 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+### Added
+- **Allele updates itself from GitHub Releases (DEV-1494).** It checks at launch and every 6 hours, downloads the newest release in the background, and stages it only after the sha256, the Developer ID signature (team `X5QKPRCC72`) and the version all check out. A staged update installs when you quit. When no session is working, Allele asks "Update now?"; **Later** waits until a session has worked and gone idle again, or 4 hours. **Quit and Update** (command palette and the Allele menu) installs straight away and asks first if sessions are working; they resume after the relaunch. An **Update ready** pill shows in the sidebar header, and Settings → General has **Check for updates**. Only release builds update: local and `cargo run` builds never check, and a copy running outside a writable folder says to move Allele to Applications. This release is the last one you install by hand.
+
 ## [0.11.0] - 2026-12-14
 
 ### Added

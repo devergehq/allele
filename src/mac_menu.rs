@@ -28,6 +28,7 @@ pub(crate) const MENUS: &[(&str, &[Option<&str>])] = &[
             None,
             Some("allele.open_settings"),
             None,
+            Some("allele.quit_and_update"),
             Some("allele.quit"),
         ],
     ),
@@ -85,12 +86,25 @@ pub(crate) fn install_app_menu(cx: &mut App) {
     // from `~/.allele/keymap.json` merged on top.
     keymap::load(cx);
 
+    set_menus(cx, false);
+}
+
+/// Shown only while an update is staged (DEV-1494).
+const UPDATE_ONLY: &str = "allele.quit_and_update";
+
+/// Set the menu bar from [`MENUS`]. "Quit and Update" is listed only while
+/// `update_ready`; the updater calls this again when one is staged.
+pub(crate) fn set_menus(cx: &mut App, update_ready: bool) {
     cx.set_menus(
         MENUS
             .iter()
             .map(|(title, items)| Menu {
                 name: (*title).into(),
-                items: items.iter().filter_map(|e| menu_item(*e)).collect(),
+                items: items
+                    .iter()
+                    .filter(|e| update_ready || **e != Some(UPDATE_ONLY))
+                    .filter_map(|e| menu_item(*e))
+                    .collect(),
             })
             .collect(),
     );

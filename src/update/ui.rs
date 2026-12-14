@@ -1,0 +1,332 @@
+//! The updater's UI (DEV-1494): the "Update now?" prompt, the "Quit and
+//! update" confirmation, the "Update ready" pill in the sidebar header, and
+//! the Updates card in Settings → General.
+//!
+//! Buttons dispatch the updater's actions rather than mutating state inside
+//! the render tree (ARCHITECTURE.md §7.5); the handlers are in
+//! [`super::register_actions`].
+
+use gpui::*;
+
+use super::{
+    policy, release, CancelQuitAndUpdate, ConfirmQuitAndUpdate, OpenReleaseNotes, ShowUpdate,
+    UpdateLater, UpdateNow,
+};
+use crate::app_state::AppState;
+use crate::settings_window::SettingsWindowState;
+use crate::theme::theme;
+
+/// Shown wherever Allele cannot update itself from where it is installed.
+pub(crate) const MOVE_TO_APPLICATIONS: &str = "Move Allele to Applications to get updates.";
+
+/// The prompt's question.
+pub(crate) fn prompt_text(version: &str) -> String {
+    format!("Allele v{version} is ready. No sessions are running. Update now?")
+}
+
+/// The pill's label.
+pub(crate) fn pill_text(version: &str) -> String {
+    format!("Update ready \u{00b7} v{version}")
+}
+
+/// A small banner button that dispatches `action`.
+fn button(
+    id: &'static str,
+    label: &'static str,
+    primary: bool,
+    action: impl Action + Clone,
+    cx: &mut Context<AppState>,
+) -> Stateful<Div> {
+    let (bg, fg, hover) = if primary {
+        (theme().accent, theme().text_on_accent, theme().info)
+    } else {
+        (theme().bg_hover, theme().text_primary, theme().bg_active)
+    };
+    div()
+        .id(id)
+        .flex_shrink_0()
+        .cursor_pointer()
+        .px(px(10.0))
+        .py(px(4.0))
+        .rounded(px(6.0))
+        .bg(bg)
+        .text_size(px(11.0))
+        .text_color(fg)
+        .hover(move |s| s.bg(hover))
+        .child(label)
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |_this: &mut AppState, _event, window, cx| {
+                window.dispatch_action(action.boxed_clone(), cx);
+            }),
+        )
+}
+
+/// The banner frame every main-window banner uses (see the pairing banner).
+fn banner(tint: Hsla, border: Hsla) -> Div {
+    div()
+        .absolute()
+        .top(px(0.0))
+        .left(px(0.0))
+        .right(px(0.0))
+        .px(px(16.0))
+        .py(px(10.0))
+        .bg(tint)
+        .border_b_1()
+        .border_color(border)
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap(px(12.0))
+}
+
+fn banner_text(text: String, color: Hsla) -> Div {
+    div()
+        .flex_1()
+        .min_w(px(0.0))
+        .text_size(px(13.0))
+        .text_color(color)
+        .child(text)
+}
+
+fn row() -> Div {
+    div().flex().flex_row().items_center().gap(px(8.0))
+}
+
+/// The main-window banner: the confirmation before interrupting sessions, or
+/// the "Update now?" prompt.
+pub(crate) fn render_banner(state: &AppState, cx: &mut Context<AppState>) -> Option<Div> {
+    let u = &state.update;
+    let version = u.staged_version()?.to_string();
+    if u.confirming() {
+        // Nothing busy any more: the confirmation is moot, but "Quit and
+        // update" still quits straight away from it.
+        let text = if u.busy() == 0 {
+            format!("Allele v{version} is ready. Quit and update now?")
+        } else {
+            policy::interrupt_text(u.busy())
+        };
+        return Some(
+            banner(theme().tint_danger_soft, theme().danger)
+                .child(banner_text(text, theme().danger))
+                .child(
+                    row()
+                        .child(button(
+                            "update-notes-btn",
+                            "Release notes",
+                            false,
+                            OpenReleaseNotes,
+                            cx,
+                        ))
+                        .child(button(
+                            "update-cancel-btn",
+                            "Cancel",
+                            false,
+                            CancelQuitAndUpdate,
+                            cx,
+                        ))
+                        .child(
+                            button(
+                                "update-force-btn",
+                                "Quit and update",
+                                true,
+                                ConfirmQuitAndUpdate,
+                                cx,
+                            )
+                            .bg(theme().danger)
+                            .hover(|s| s.bg(theme().danger_soft)),
+                        ),
+                ),
+        );
+    }
+    if !u.prompt_visible() {
+        return None;
+    }
+    Some(
+        banner(
+            crate::theme::with_alpha(theme().accent, 0.12),
+            theme().accent,
+        )
+        .child(banner_text(prompt_text(&version), theme().text_primary))
+        .child(
+            row()
+                .child(button(
+                    "update-notes-btn",
+                    "Release notes",
+                    false,
+                    OpenReleaseNotes,
+                    cx,
+                ))
+                .child(button("update-later-btn", "Later", false, UpdateLater, cx))
+                .child(button("update-now-btn", "Update now", true, UpdateNow, cx)),
+        ),
+    )
+}
+
+/// The sidebar-header pill: "Update ready · vX.Y.Z" while an update is
+/// staged, or a quiet note when Allele is installed where it cannot update.
+pub(crate) fn render_pill(state: &AppState, cx: &mut Context<AppState>) -> Option<AnyElement> {
+    let u = &state.update;
+    if let Some(version) = u.staged_version() {
+        return Some(
+            div()
+                .id("update-ready-pill")
+                .flex_shrink_0()
+                .cursor_pointer()
+                .px(px(6.0))
+                .py(px(1.0))
+                .rounded(px(4.0))
+                .bg(theme().accent)
+                .text_size(px(9.0))
+                .font_weight(FontWeight::BOLD)
+                .text_color(theme().text_on_accent)
+                .hover(|s| s.bg(theme().info))
+                .child(pill_text(&version.to_string()))
+                .tooltip(|_window, cx| {
+                    cx.new(|_| crate::SimpleTooltip {
+                        text: "A new version is downloaded and verified. Click to update, \
+                               or it installs when you quit."
+                            .into(),
+                    })
+                    .into()
+                })
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|_this: &mut AppState, _event, window, cx| {
+                        window.dispatch_action(ShowUpdate.boxed_clone(), cx);
+                    }),
+                )
+                .into_any_element(),
+        );
+    }
+    u.location_problem()?;
+    Some(
+        div()
+            .id("update-move-pill")
+            .flex_shrink_0()
+            .px(px(6.0))
+            .py(px(1.0))
+            .rounded(px(4.0))
+            .border_1()
+            .border_color(theme().border_default)
+            .text_size(px(9.0))
+            .text_color(theme().text_faint)
+            .child("No updates")
+            .tooltip(|_window, cx| {
+                cx.new(|_| crate::SimpleTooltip {
+                    text: MOVE_TO_APPLICATIONS.into(),
+                })
+                .into()
+            })
+            .into_any_element(),
+    )
+}
+
+/// The Updates card in Settings → General.
+pub(crate) fn render_settings(
+    app: &WeakEntity<AppState>,
+    cx: &mut Context<SettingsWindowState>,
+) -> Div {
+    use crate::settings_window::widgets::{card, section_header};
+
+    let (status, last, can_check) = app
+        .upgrade()
+        .map(|app| {
+            let u = &app.read(cx).update;
+            (u.status_line(), u.last_check(), u.can_check())
+        })
+        .unwrap_or_default();
+    let last = last
+        .map(crate::conversations::relative_time)
+        .unwrap_or_else(|| "never".to_string());
+
+    let check_btn = div()
+        .id("check-for-updates-btn")
+        .flex_shrink_0()
+        .px(px(10.0))
+        .py(px(4.0))
+        .rounded(px(6.0))
+        .text_size(px(12.0))
+        .child("Check for updates");
+    let check_btn = if can_check {
+        let app = app.clone();
+        check_btn
+            .cursor_pointer()
+            .bg(theme().accent)
+            .text_color(theme().text_on_accent)
+            .hover(|s| s.bg(theme().info))
+            .on_mouse_down(MouseButton::Left, move |_, _window, cx| {
+                app.update(cx, |state: &mut AppState, cx| {
+                    state.update.request_check();
+                    cx.notify();
+                })
+                .ok();
+            })
+    } else {
+        check_btn
+            .bg(theme().bg_hover)
+            .text_color(theme().text_faint)
+    };
+
+    let app_for_link = app.clone();
+    let notes_link = div()
+        .id("updates-release-page-link")
+        .cursor_pointer()
+        .text_size(px(12.0))
+        .text_color(theme().accent)
+        .hover(|s| s.underline())
+        .child("Release notes and manual downloads")
+        .on_mouse_down(MouseButton::Left, move |_, _window, cx| {
+            app_for_link
+                .update(cx, |state: &mut AppState, _cx| {
+                    state.platform.shell.open_url(&release::releases_page());
+                })
+                .ok();
+        });
+
+    card()
+        .child(section_header("Updates"))
+        .child(
+            div()
+                .text_size(px(12.0))
+                .text_color(theme().text_primary)
+                .child(format!("Allele v{}", env!("CARGO_PKG_VERSION"))),
+        )
+        .child(
+            div()
+                .text_size(px(12.0))
+                .text_color(theme().text_secondary)
+                .child(status),
+        )
+        .child(
+            row()
+                .justify_between()
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(theme().text_faint)
+                        .child(format!("Last checked: {last}")),
+                )
+                .child(check_btn),
+        )
+        .child(notes_link)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{pill_text, prompt_text};
+
+    #[test]
+    fn the_prompt_asks_with_the_version() {
+        assert_eq!(
+            prompt_text("0.12.1"),
+            "Allele v0.12.1 is ready. No sessions are running. Update now?"
+        );
+    }
+
+    #[test]
+    fn the_pill_names_the_version() {
+        assert_eq!(pill_text("0.12.1"), "Update ready \u{00b7} v0.12.1");
+    }
+}

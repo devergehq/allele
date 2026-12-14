@@ -3,7 +3,7 @@
 //!
 //! Layout matches the platform convention: section list on the left,
 //! editor pane for the selected section on the right. Sections today:
-//! Sessions (cleanup paths), Agents (coding-agent registry), Editor
+//! General (version and updates), Sessions (cleanup paths), Agents (coding-agent registry), Editor
 //! (external editor command), Browser (Chrome integration toggle).
 //!
 //! The window owns no persistent state. It mirrors the relevant fields
@@ -32,7 +32,7 @@ mod pairing;
 mod projects;
 mod sessions;
 mod sync;
-mod widgets;
+pub(crate) mod widgets;
 use agents::AgentsSection;
 use appearance::AppearanceSection;
 use browser::BrowserSection;
@@ -46,6 +46,7 @@ use sync::SyncSection;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Section {
+    General,
     Projects,
     Infrastructure,
     Sessions,
@@ -61,6 +62,7 @@ enum Section {
 impl Section {
     fn label(self) -> &'static str {
         match self {
+            Section::General => "General",
             Section::Projects => "Projects",
             Section::Infrastructure => "Infrastructure",
             Section::Sessions => "Sessions",
@@ -83,6 +85,16 @@ impl Section {
     /// size", "chrome") rather than the drawer it happens to live in.
     fn keywords(self) -> &'static [&'static str] {
         match self {
+            Section::General => &[
+                "general",
+                "update",
+                "updates",
+                "upgrade",
+                "version",
+                "release",
+                "check for updates",
+                "download",
+            ],
             Section::Projects => &[
                 "project",
                 "repository",
@@ -328,6 +340,7 @@ fn render_sidebar(
         .trim()
         .to_lowercase();
     let sections = [
+        Section::General,
         Section::Projects,
         Section::Infrastructure,
         Section::Sessions,
@@ -448,6 +461,7 @@ fn render_section_pane(
     cx: &mut Context<SettingsWindowState>,
 ) -> AnyElement {
     match this.selected {
+        Section::General => render_general(this, cx).into_any_element(),
         Section::Projects => this.projects.render(&this.app, cx).into_any_element(),
         Section::Infrastructure => this.infrastructure.render(&this.app, cx).into_any_element(),
         Section::Sessions => this.sessions.render(cx).into_any_element(),
@@ -459,6 +473,30 @@ fn render_section_pane(
         Section::Sync => this.sync.render(cx).into_any_element(),
         Section::Machines => this.machines.render(cx).into_any_element(),
     }
+}
+
+/// Settings → General: the app's version and updates (DEV-1494). The card
+/// reads the updater's state from the app on every render; the updater
+/// redraws this window when that state changes.
+fn render_general(
+    this: &mut SettingsWindowState,
+    cx: &mut Context<SettingsWindowState>,
+) -> impl IntoElement {
+    div()
+        .id("general-pane")
+        // Fill and scroll as the other panes do (DEV-399).
+        .h_full()
+        .min_h(px(0.0))
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_w(px(0.0))
+        .overflow_x_hidden()
+        .overflow_y_scroll()
+        .p(px(20.0))
+        .gap(px(12.0))
+        .child(widgets::section_title("General"))
+        .child(crate::update::ui::render_settings(&this.app, cx))
 }
 
 impl SettingsWindowState {

@@ -538,6 +538,9 @@ pub(crate) struct AppState {
     /// The pairing request waiting for approval, if any, for the main
     /// window's banner (DEV-1188).
     pub(crate) pairing_alert: crate::pairing_alert::PairingAlert,
+    /// Self-update from GitHub Releases: what is staged, and the prompt
+    /// (DEV-1494).
+    pub(crate) update: crate::update::Updater,
     /// Set by the Debug menu or agent request-file watcher.
     pub(crate) capture_ui_requested: bool,
     /// The decision list: questions sessions posted for the developer, their
@@ -1134,6 +1137,7 @@ pub(crate) mod fixture {
                     pull_warning: None,
                     sync_notice: None,
                     pairing_alert: Default::default(),
+                    update: Default::default(),
                     main_tab: MainTab::Claude,
                     usage: crate::usage::UsageTracker::load(None),
                     window_focused: true,

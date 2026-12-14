@@ -1560,7 +1560,9 @@ impl Render for AppState {
                                             .font_weight(FontWeight::BOLD)
                                             .text_color(theme().bg_base)
                                             .child("SANDBOX")
-                                    })),
+                                    }))
+                                    // "Update ready · vX.Y.Z" (DEV-1494).
+                                    .children(crate::update::ui::render_pill(self, cx)),
                             )
                             .child(
                                 div()
@@ -2035,6 +2037,12 @@ impl Render for AppState {
                 // --- Pairing request banner (DEV-1188). Drawn first so the
                 // short-lived banners below sit on top of it. ---
                 if let Some(banner) = crate::pairing_alert::render_banner(self, cx) {
+                    main_area = main_area.child(banner);
+                }
+
+                // --- "Update now?" or the Quit and update confirmation
+                // (DEV-1494). Below the quit banner, which stays on top. ---
+                if let Some(banner) = crate::update::ui::render_banner(self, cx) {
                     main_area = main_area.child(banner);
                 }
 

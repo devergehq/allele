@@ -100,6 +100,10 @@ fn needs_project(state: &AppState) -> Option<&'static str> {
     state.active.is_none().then_some("Select a project first")
 }
 
+fn needs_staged_update(state: &AppState) -> Option<&'static str> {
+    (!state.update.is_staged()).then_some("No update is ready")
+}
+
 fn needs_browser_tab(state: &AppState) -> Option<&'static str> {
     (!state.browser_tab_available()).then_some("No linked Chrome tab for this session")
 }
@@ -229,6 +233,10 @@ pub(crate) const COMMANDS: &[Command] = &[
     app!("allele.quit", Quit, "Quit Allele", ["cmd-q"],
         "Quit Allele (asks first when sessions are running).",
         palette(None, "exit close", always)),
+    app!("allele.quit_and_update", crate::update::QuitAndUpdate, "Quit and Update", [],
+        "Quit, install the downloaded update and relaunch. Asks first when sessions are working; they resume after the update.",
+        palette(Some("Installs the downloaded update and relaunches"),
+            "update upgrade install restart relaunch new version", needs_staged_update)),
     // ── Compose bar (Rich Mode) ───────────────────────────────────
     edit!("compose.cursor_left", cb::CursorLeft, cb::KEY_CONTEXT, ["left"], "Move the cursor one character left."),
     edit!("compose.cursor_right", cb::CursorRight, cb::KEY_CONTEXT, ["right"], "Move the cursor one character right."),
