@@ -172,6 +172,11 @@ impl Setup {
             if let Ok(Ok(Some(paths))) = paths.await {
                 let _ = this.update(cx, |this: &mut Self, cx| {
                     for path in paths {
+                        // Session folders are copies of a git repository, so
+                        // the folder becomes one, as Add project… does.
+                        if let Err(e) = crate::git::git_init(&path) {
+                            tracing::warn!("git_init: {} failed: {e}", path.display());
+                        }
                         add_folder(&mut this.projects, path);
                     }
                     cx.notify();
@@ -188,6 +193,13 @@ impl Setup {
             return;
         };
         let name = self.name_text(cx);
+        // Checked again: another setup may have taken the name since Next,
+        // and `save_in` writes over a file of the same name.
+        if let Some(problem) = name_problem(&name, &root) {
+            self.error = Some(problem);
+            cx.notify();
+            return;
+        }
         let projects = if with_projects {
             self.projects.clone()
         } else {

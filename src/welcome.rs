@@ -203,14 +203,6 @@ pub(crate) fn register_actions(cx: &mut App) {
     cx.on_action(|_: &NewWindow, cx| cx.defer(show));
 }
 
-/// The welcome window is the window in front.
-pub(crate) fn is_front(cx: &mut App) -> bool {
-    let front = cx.active_window();
-    cx.default_global::<WelcomeWindow>()
-        .0
-        .is_some_and(|h| Some(AnyWindowHandle::from(h)) == front)
-}
-
 /// Show the dialog `build` makes over the welcome window, opening the
 /// window first if it is closed (DEV-1507's picker and setup). Call from
 /// outside any window's update.

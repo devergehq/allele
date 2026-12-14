@@ -364,7 +364,9 @@ pub(crate) fn quit(cx: &mut App) {
         let _ = window.update(cx, |state, _window, _cx| {
             state.record_orderly_quit();
             state.flush_persistence_blocking();
-            open.push(state.reopen_entry());
+            // No dialog asked, so every workspace reopens, whatever its
+            // remembered session tick says.
+            open.push((state.reopen_entry().0, true));
         });
     }
     // The workspaces themselves reopen, each in its window (DEV-1507).

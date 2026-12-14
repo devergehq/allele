@@ -13,10 +13,10 @@
 //!
 //! **Where a dialog is shown.** The picker and the setup can be asked for
 //! from the welcome window, a workspace window, or with neither in front
-//! (Settings is). Each is a view of its own, shown over whichever of the two
-//! is in front ([`present`]); with neither, over the last workspace window
-//! used, else over the welcome window. A dialog says it is done by emitting
-//! [`Dismiss`].
+//! (Settings is). Each is a view of its own, shown over the workspace window
+//! in front ([`present`]), else over the welcome window, so it never opens
+//! out of sight. Add project… and Close workspace act only on a workspace
+//! window in front. A dialog says it is done by emitting [`Dismiss`].
 //!
 //! **Why every handler defers.** A key or menu action is dispatched while its
 //! window is being updated, and GPUI cannot update a window inside its own
@@ -60,20 +60,19 @@ enum Host {
     Welcome,
 }
 
-/// The window a dialog asked for now belongs over: the welcome window or a
-/// workspace window if either is in front, else the last workspace window
-/// used, else the welcome window.
+/// The window a dialog asked for now belongs over: the workspace window in
+/// front, else the welcome window, opened if need be. Never a workspace
+/// window behind another (Settings, say): the dialog would open out of sight.
 fn host(cx: &mut App) -> Host {
-    if crate::welcome::is_front(cx) {
-        return Host::Welcome;
-    }
-    let windows = crate::open_windows::handles(cx);
-    if let Some(front) = cx.active_window() {
-        if let Some(h) = windows.iter().find(|h| AnyWindowHandle::from(**h) == front) {
-            return Host::Window(*h);
-        }
-    }
-    windows.first().map_or(Host::Welcome, |h| Host::Window(*h))
+    front_workspace(cx).map_or(Host::Welcome, Host::Window)
+}
+
+/// The workspace window in front, if the window in front is one.
+fn front_workspace(cx: &mut App) -> Option<WindowHandle<AppState>> {
+    let front = cx.active_window()?;
+    crate::open_windows::handles(cx)
+        .into_iter()
+        .find(|h| AnyWindowHandle::from(*h) == front)
 }
 
 /// Show the dialog `build` makes over the window [`host`] picks, focused,
@@ -130,7 +129,7 @@ pub(crate) fn open_setup(cx: &mut App) {
 /// window has no workspace to add to, so it gets the folder dialog it always
 /// had.
 pub(crate) fn open_add_project(cx: &mut App) {
-    let Host::Window(handle) = host(cx) else {
+    let Some(handle) = front_workspace(cx) else {
         return;
     };
     let _ = handle.update(cx, |state, window, cx| {
@@ -147,7 +146,7 @@ pub(crate) fn open_add_project(cx: &mut App) {
 /// Close workspace (⇧⌘W): close the window in front the way its red button
 /// does, asking first when a session is working or waiting (W8).
 pub(crate) fn close_front(cx: &mut App) {
-    let Host::Window(handle) = host(cx) else {
+    let Some(handle) = front_workspace(cx) else {
         return;
     };
     let _ = handle.update(cx, |state, window, cx| {
