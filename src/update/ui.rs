@@ -29,19 +29,38 @@ pub(crate) fn pill_text(version: &str) -> String {
     format!("Update ready \u{00b7} v{version}")
 }
 
-/// A small banner button that dispatches `action`.
+/// How a banner button is painted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Plain,
+    Primary,
+    Danger,
+}
+
+impl Kind {
+    /// Background, text and hover colours. The hover belongs here, not on the
+    /// caller: GPUI panics when an element's hover style is set twice, which
+    /// is how the Quit and update confirmation crashed Allele in v0.12.x.
+    fn colors(self) -> (Hsla, Hsla, Hsla) {
+        let t = theme();
+        match self {
+            Kind::Plain => (t.bg_hover, t.text_primary, t.bg_active),
+            Kind::Primary => (t.accent, t.text_on_accent, t.info),
+            Kind::Danger => (t.danger, t.text_on_accent, t.danger_soft),
+        }
+    }
+}
+
+/// A small banner button that dispatches `action`. Its one hover style is set
+/// here; never chain another `.hover()` onto the result.
 fn button(
     id: &'static str,
     label: &'static str,
-    primary: bool,
+    kind: Kind,
     action: impl Action + Clone,
     cx: &mut Context<AppState>,
 ) -> Stateful<Div> {
-    let (bg, fg, hover) = if primary {
-        (theme().accent, theme().text_on_accent, theme().info)
-    } else {
-        (theme().bg_hover, theme().text_primary, theme().bg_active)
-    };
+    let (bg, fg, hover) = kind.colors();
     div()
         .id(id)
         .flex_shrink_0()
@@ -63,12 +82,13 @@ fn button(
 }
 
 /// The banner frame every main-window banner uses (see the pairing banner).
+/// A chrome strip, not an overlay (DEV-1497): it sits in the layout above the
+/// session area, so the session moves down instead of being covered. `tint`
+/// must be opaque.
 fn banner(tint: Hsla, border: Hsla) -> Div {
     div()
-        .absolute()
-        .top(px(0.0))
-        .left(px(0.0))
-        .right(px(0.0))
+        .w_full()
+        .flex_shrink_0()
         .px(px(16.0))
         .py(px(10.0))
         .bg(tint)
@@ -115,28 +135,24 @@ pub(crate) fn render_banner(state: &AppState, cx: &mut Context<AppState>) -> Opt
                         .child(button(
                             "update-notes-btn",
                             "Release notes",
-                            false,
+                            Kind::Plain,
                             OpenReleaseNotes,
                             cx,
                         ))
                         .child(button(
                             "update-cancel-btn",
                             "Cancel",
-                            false,
+                            Kind::Plain,
                             CancelQuitAndUpdate,
                             cx,
                         ))
-                        .child(
-                            button(
-                                "update-force-btn",
-                                "Quit and update",
-                                true,
-                                ConfirmQuitAndUpdate,
-                                cx,
-                            )
-                            .bg(theme().danger)
-                            .hover(|s| s.bg(theme().danger_soft)),
-                        ),
+                        .child(button(
+                            "update-force-btn",
+                            "Quit and update",
+                            Kind::Danger,
+                            ConfirmQuitAndUpdate,
+                            cx,
+                        )),
                 ),
         );
     }
@@ -144,23 +160,32 @@ pub(crate) fn render_banner(state: &AppState, cx: &mut Context<AppState>) -> Opt
         return None;
     }
     Some(
-        banner(
-            crate::theme::with_alpha(theme().accent, 0.12),
-            theme().accent,
-        )
-        .child(banner_text(prompt_text(&version), theme().text_primary))
-        .child(
-            row()
-                .child(button(
-                    "update-notes-btn",
-                    "Release notes",
-                    false,
-                    OpenReleaseNotes,
-                    cx,
-                ))
-                .child(button("update-later-btn", "Later", false, UpdateLater, cx))
-                .child(button("update-now-btn", "Update now", true, UpdateNow, cx)),
-        ),
+        banner(theme().tint_accent_soft, theme().accent)
+            .child(banner_text(prompt_text(&version), theme().text_primary))
+            .child(
+                row()
+                    .child(button(
+                        "update-notes-btn",
+                        "Release notes",
+                        Kind::Plain,
+                        OpenReleaseNotes,
+                        cx,
+                    ))
+                    .child(button(
+                        "update-later-btn",
+                        "Later",
+                        Kind::Plain,
+                        UpdateLater,
+                        cx,
+                    ))
+                    .child(button(
+                        "update-now-btn",
+                        "Update now",
+                        Kind::Primary,
+                        UpdateNow,
+                        cx,
+                    )),
+            ),
     )
 }
 
@@ -328,5 +353,32 @@ mod tests {
     #[test]
     fn the_pill_names_the_version() {
         assert_eq!(pill_text("0.12.1"), "Update ready \u{00b7} v0.12.1");
+    }
+
+    /// Builds the banner in each of its states. Building is where GPUI panics
+    /// on a hover style set twice, which crashed Allele whenever the Quit and
+    /// update confirmation appeared (v0.12.0 and v0.12.1).
+    #[gpui::test]
+    fn every_banner_state_builds(cx: &mut gpui::TestAppContext) {
+        use crate::update::check::Staged;
+        use crate::update::release::Version;
+
+        let fixture = crate::app_state::fixture::Fixture::new(cx);
+        fixture
+            .window
+            .update(cx, |state, _window, cx| {
+                assert!(super::render_banner(state, cx).is_none(), "nothing staged");
+                state.update.staged = Some(Staged {
+                    version: Version::parse("0.12.2").unwrap_or_else(|| panic!("version")),
+                    app: std::path::PathBuf::from("/cache/Allele.app"),
+                    release_url: "https://example/r".into(),
+                });
+                assert!(super::render_banner(state, cx).is_some(), "the prompt");
+                state.update.confirming = true;
+                assert!(super::render_banner(state, cx).is_some(), "idle confirm");
+                state.update.busy = 2;
+                assert!(super::render_banner(state, cx).is_some(), "busy confirm");
+            })
+            .unwrap_or_else(|e| panic!("window: {e}"));
     }
 }

@@ -72,6 +72,9 @@ pub struct Theme {
     pub tint_danger_soft: Hsla,
     pub tint_warning: Hsla,
     pub tint_warning_soft: Hsla,
+    /// Opaque accent wash: the accent at ~12% over `bg_base`, baked in so
+    /// chrome strips never let content show through.
+    pub tint_accent_soft: Hsla,
 
     // ── Text ─────────────────────────────────────────────────────
     pub text_primary: Hsla,
@@ -149,6 +152,7 @@ impl Theme {
             tint_danger_soft: c(0x3b1e1e),
             tint_warning: c(0x3b2f1e),
             tint_warning_soft: c(0x2e2a1e),
+            tint_accent_soft: c(0x2b3046),
 
             text_primary: c(0xcdd6f4),
             text_body: c(0xbac2de),

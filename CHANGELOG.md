@@ -13,6 +13,9 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+### Fixed
+- **The "Update now?" prompt no longer covers the session (DEV-1497).** It and the pairing request are now opaque strips at the top of the content column, above the session's header and tabs. The session moves down instead of being hidden under a see-through overlay.
+
 ## [0.12.1] - 2026-12-14
 
 ### Changed
