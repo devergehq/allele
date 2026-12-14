@@ -53,6 +53,10 @@ pub(crate) enum ChipTone {
     Plain,
     /// Accent fill: this value was chosen here.
     Accent,
+    /// Teal fill: the value comes from a versioned file in the repo.
+    Teal,
+    /// Danger fill: the value's source is broken.
+    Danger,
 }
 
 impl Source {
@@ -118,7 +122,8 @@ pub(crate) struct SettingRow {
     new_here: bool,
     control: Option<AnyElement>,
     body: Option<AnyElement>,
-    source: Option<Source>,
+    chip: Option<(SharedString, ChipTone)>,
+    changed: bool,
     on_reset: Option<ResetHandler>,
     breadcrumb: Option<AnyElement>,
     query: Option<String>,
@@ -135,7 +140,8 @@ impl SettingRow {
             new_here: false,
             control: None,
             body: None,
-            source: None,
+            chip: None,
+            changed: false,
             on_reset: None,
             breadcrumb: None,
             query: None,
@@ -207,7 +213,15 @@ impl SettingRow {
     /// Where the value comes from. Rows without one (an action, a read-only
     /// fact) leave the chip column empty.
     pub(crate) fn source(mut self, source: Source) -> Self {
-        self.source = Some(source);
+        self.changed = source.is_changed();
+        self.chip = Some((source.chip_text(), source.tone()));
+        self
+    }
+
+    /// A chip that is not a value's source, such as a project's summary
+    /// ("3 of its own"). Reset stays hidden.
+    pub(crate) fn chip(mut self, text: impl Into<SharedString>, tone: ChipTone) -> Self {
+        self.chip = Some((text.into(), tone));
         self
     }
 
@@ -258,13 +272,13 @@ impl SettingRow {
             );
         }
 
-        let changed = self.source.as_ref().is_some_and(Source::is_changed);
-        let chip = div()
+        let changed = self.changed;
+        let chip_column = div()
             .w(px(CHIP_COLUMN))
             .flex_shrink_0()
             .flex()
             .justify_center()
-            .children(self.source.as_ref().map(source_chip));
+            .children(self.chip.map(|(text, tone)| chip(text, tone)));
         let reset_id = SharedString::from(format!("{}-reset", element_id_text(&self.id)));
         let reset = div()
             .w(px(RESET_COLUMN))
@@ -301,7 +315,7 @@ impl SettingRow {
                     .justify_end()
                     .children(self.control),
             )
-            .child(chip)
+            .child(chip_column)
             .child(reset);
 
         let focused = PANE_FOCUS.with(|focus| {
@@ -417,23 +431,28 @@ fn element_id_text(id: &ElementId) -> String {
     }
 }
 
-/// The chip in the source column.
-fn source_chip(source: &Source) -> Div {
-    let text = source.chip_text();
-    match source.tone() {
-        ChipTone::Plain => div()
-            .text_size(px(TEXT_XS))
-            .text_color(theme().text_faint)
-            .child(text),
-        ChipTone::Accent => div()
-            .px(px(8.0))
-            .py(px(2.0))
-            .rounded_full()
-            .bg(with_alpha(theme().accent, 0.18))
-            .text_size(px(TEXT_XS))
-            .text_color(theme().accent)
-            .child(text),
-    }
+/// A chip in `tone`: plain text, or a tinted pill.
+pub(crate) fn chip(text: impl Into<SharedString>, tone: ChipTone) -> Div {
+    let text = text.into();
+    let color = match tone {
+        ChipTone::Plain => {
+            return div()
+                .text_size(px(TEXT_XS))
+                .text_color(theme().text_faint)
+                .child(text)
+        }
+        ChipTone::Accent => theme().accent,
+        ChipTone::Teal => theme().teal,
+        ChipTone::Danger => theme().danger,
+    };
+    div()
+        .px(px(8.0))
+        .py(px(2.0))
+        .rounded_full()
+        .bg(with_alpha(color, 0.18))
+        .text_size(px(TEXT_XS))
+        .text_color(color)
+        .child(text)
 }
 
 /// Small green tag beside a label or nav item ("new here", "new").
@@ -454,31 +473,12 @@ pub(crate) fn group(heading: &'static str, rows: Vec<AnyElement>) -> Div {
 }
 
 /// [`group`] with any heading text, and something on the heading's right
-/// (the file a scope's results are saved in).
+/// (the file a scope's results are saved in, or "peers.json").
 pub(crate) fn group_with(
     heading: impl Into<SharedString>,
     extra: Option<AnyElement>,
     rows: Vec<AnyElement>,
 ) -> Div {
-    let mut card = div()
-        .flex()
-        .flex_col()
-        .w_full()
-        .min_w(px(0.0))
-        .rounded(px(crate::theme::RADIUS_LG))
-        .bg(with_alpha(theme().bg_raised, 0.4))
-        .border_1()
-        .border_color(with_alpha(theme().border_subtle, 0.6));
-    for (i, row) in rows.into_iter().enumerate() {
-        card = card.child(
-            div()
-                .when(i > 0, |d| {
-                    d.border_t_1()
-                        .border_color(with_alpha(theme().border_subtle, 0.6))
-                })
-                .child(row),
-        );
-    }
     div()
         .flex()
         .flex_col()
@@ -500,7 +500,31 @@ pub(crate) fn group_with(
                 )
                 .children(extra),
         )
-        .child(card)
+        .child(rows_card(rows))
+}
+
+/// Rows in one card with a divider between them.
+pub(crate) fn rows_card(rows: Vec<AnyElement>) -> Div {
+    let mut card = div()
+        .flex()
+        .flex_col()
+        .w_full()
+        .min_w(px(0.0))
+        .rounded(px(crate::theme::RADIUS_LG))
+        .bg(with_alpha(theme().bg_raised, 0.4))
+        .border_1()
+        .border_color(with_alpha(theme().border_subtle, 0.6));
+    for (i, row) in rows.into_iter().enumerate() {
+        card = card.child(
+            div()
+                .when(i > 0, |d| {
+                    d.border_t_1()
+                        .border_color(with_alpha(theme().border_subtle, 0.6))
+                })
+                .child(row),
+        );
+    }
+    card
 }
 
 /// A clickable on/off switch for a row's control column.
@@ -649,7 +673,7 @@ pub(crate) fn step_ladder(ladder: &[u64], current: u64, up: bool) -> u64 {
 pub(crate) fn pane(
     id: &'static str,
     title: &'static str,
-    description: &'static str,
+    description: impl Into<SharedString>,
     file: Option<AnyElement>,
 ) -> Stateful<Div> {
     let scroll = PANE_FOCUS.with(|f| f.borrow().as_ref().map(|f| f.scroll.clone()));
@@ -688,7 +712,7 @@ pub(crate) fn pane(
                     div()
                         .text_size(px(TEXT_SM))
                         .text_color(theme().text_secondary)
-                        .child(description),
+                        .child(description.into()),
                 ),
         )
 }

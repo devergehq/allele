@@ -1,6 +1,8 @@
-//! Machines settings section (DEV-1159) — this machine's name and id on the
-//! network, and the relay server its endpoint uses — plus pairing and the
-//! paired machines (DEV-1160, rendered by `super::pairing`).
+//! Settings → Machines (DEV-1159, frame S4 in DEV-1511). The job comes
+//! first: a waiting pairing request, then the paired machines and pairing a
+//! new one (DEV-1160, rendered by `super::pairing`). This Mac's name (which
+//! other Macs see, and can be edited) and its machine ID (fixed), then the
+//! relay, sit below.
 //!
 //! Opening it is the identity's "first use": the secret key is generated and
 //! stored in the Keychain the first time it is needed.
@@ -9,7 +11,8 @@ use std::sync::Arc;
 
 use gpui::*;
 
-use super::widgets::{card, input_frame, labeled_row, section_note, section_title};
+use super::row::{group, group_with, SettingRow, Source};
+use super::widgets::input_frame;
 use super::SettingsWindowState;
 use crate::remote::{
     resolve_machine_name, LocalIdentity, PeerId, RelayChoice, RemoteService, RemoteStatus,
@@ -27,9 +30,9 @@ enum IdStatus {
 }
 
 /// Position of the pairing block among the pane's direct children in
-/// `render`: title, note, name card, ID card, note, relay card, note, pairing.
+/// `render`: the header, then a waiting request or the paired machines.
 /// Keep in step with `render` if a child is added above it.
-const PAIRING_CHILD_INDEX: usize = 7;
+const PAIRING_CHILD_INDEX: usize = 1;
 
 pub(super) struct MachinesSection {
     name_input: Entity<TextInput>,
@@ -207,103 +210,179 @@ impl MachinesSection {
         .detach();
     }
 
+    /// Whether a pairing request is waiting for an answer, for the nav badge.
+    pub(super) fn waiting(&self) -> bool {
+        self.status.as_ref().is_some_and(|s| {
+            matches!(
+                s.host,
+                crate::remote::pairing::HostView::AwaitingApproval { .. }
+            )
+        })
+    }
+
     pub(super) fn render(&self, cx: &mut Context<SettingsWindowState>) -> impl IntoElement {
         let typed = self.name_input.read(cx).text().to_string();
         let shown_as = resolve_machine_name(Some(&typed), self.computer_name.clone());
         let (id_text, id_color) = match &self.id {
-            IdStatus::Loading => ("Loading…".to_string(), theme().text_faint),
-            IdStatus::Ready(id) => (id.clone(), theme().text_secondary),
+            IdStatus::Loading => ("Loading\u{2026}".to_string(), theme().text_faint),
+            IdStatus::Ready(id) => (short_id(id), theme().text_secondary),
             IdStatus::Failed(e) => (e.clone(), theme().danger),
         };
 
-        let mut relay_card = card().child(labeled_row(
-            "Relay server",
-            input_frame(self.relay_input.clone()),
-        ));
+        let mut pane = super::row::pane(
+            "machines-pane",
+            "Machines",
+            "Other Macs that can see this Mac's sessions, and how this Mac appears to them.",
+            super::settings_file_link(cx),
+        )
+        .track_scroll(&self.scroll);
+
+        // The job first: a waiting request, then the paired Macs and pairing.
+        if let Some(status) = &self.status {
+            if let Some(banner) = super::pairing::approval_banner(status, cx) {
+                pane = pane.child(banner);
+            }
+            let allow = self
+                .remote
+                .as_ref()
+                .is_some_and(RemoteService::allows_connections);
+            pane = pane.child(group_with(
+                "Paired machines",
+                Some("peers.json".into()),
+                super::pairing::paired_rows(
+                    status,
+                    allow,
+                    &self.code_input,
+                    self.confirm_remove,
+                    cx,
+                ),
+            ));
+        }
+
+        let name_input = self.name_input.clone();
+        let name_row = SettingRow::new("machine-name", "Name")
+            .help(format!(
+                "Shown to other Macs as \u{201c}{shown_as}\u{201d}. Leave blank to use the \
+                 computer name from System Settings."
+            ))
+            .key("remote.machine_name")
+            .control(
+                div()
+                    .w(px(180.0))
+                    .flex()
+                    .child(input_frame(self.name_input.clone())),
+            )
+            .source(Source::of(&typed.trim().is_empty(), &true, |_| {
+                "computer name".to_string()
+            }))
+            .on_reset(cx.listener(move |this, _, _, cx| {
+                name_input.update(cx, |i, cx| i.set_text_silent("", cx));
+                push(
+                    crate::SettingsAction::UpdateMachineName(String::new()),
+                    &this.app,
+                    cx,
+                );
+                cx.notify();
+            }))
+            .into_any_element();
+
+        let copy_id = match &self.id {
+            IdStatus::Ready(id) => Some(id.clone()),
+            _ => None,
+        };
+        let id_row = SettingRow::new("machine-id", "Machine ID")
+            .help(
+                "This Mac's public key, and fixed. The secret half is in the macOS Keychain, \
+                 never in ~/.allele. A sandboxed Allele has an ID of its own.",
+            )
+            .control(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .font_family(crate::theme::FONT_MONO)
+                            .text_color(id_color)
+                            .child(id_text),
+                    )
+                    .children(copy_id.map(|id| {
+                        super::row::button("copy-machine-id", "Copy", move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(id.clone()));
+                        })
+                    })),
+            )
+            .into_any_element();
+
+        let relay_text = self.relay_input.read(cx).text().to_string();
+        let mut relay_body = div().flex().flex_col().gap(px(2.0));
+        let mut relay_has_body = false;
         if let Some(err) = &self.relay_error {
-            relay_card = relay_card.child(
+            relay_body = relay_body.child(
                 div()
                     .text_size(px(11.0))
                     .text_color(theme().danger)
                     .child(err.clone()),
             );
+            relay_has_body = true;
         }
         if self.status.as_ref().is_some_and(|s| s.reconnecting) {
-            relay_card = relay_card.child(
+            relay_body = relay_body.child(
                 div()
                     .text_size(px(11.0))
                     .text_color(theme().text_faint)
                     .child(RECONNECTING_NOTICE),
             );
+            relay_has_body = true;
+        }
+        let relay_input = self.relay_input.clone();
+        let mut relay_row = SettingRow::new("relay-url", "Relay server")
+            .help(
+                "Used when two Macs can't reach each other directly. Leave blank for n0's \
+                 public relays, or enter your own iroh-relay. Traffic stays end-to-end \
+                 encrypted. Takes effect on the next connection.",
+            )
+            .key("remote.relay_url")
+            .control(
+                div()
+                    .w(px(180.0))
+                    .flex()
+                    .child(input_frame(self.relay_input.clone())),
+            )
+            .source(Source::of(&relay_text.trim().is_empty(), &true, |_| {
+                "n0 relays".to_string()
+            }))
+            .on_reset(cx.listener(move |this, _, _, cx| {
+                relay_input.update(cx, |i, cx| i.set_text_silent("", cx));
+                this.machines.relay_error = None;
+                push(
+                    crate::SettingsAction::UpdateRelayUrl(String::new()),
+                    &this.app,
+                    cx,
+                );
+                cx.notify();
+            }));
+        if relay_has_body {
+            relay_row = relay_row.body(relay_body);
         }
 
-        div()
-            .id("machines-pane")
-            // Same scroll contract as every other section (DEV-399).
-            .h_full()
-            .min_h(px(0.0))
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_w(px(0.0))
-            .overflow_x_hidden()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
-            .p(px(20.0))
-            .gap(px(12.0))
-            .child(section_title("Machines"))
-            .child(section_note(
-                "How this Mac appears to your other Macs. Leave the name blank to \
-                 use the computer name from System Settings.",
-            ))
-            .child(
-                card()
-                    .child(labeled_row("Name", input_frame(self.name_input.clone())))
-                    .child(
-                        div()
-                            .text_size(px(11.0))
-                            .text_color(theme().text_faint)
-                            .child(format!(
-                                "Shown to other machines as \u{201c}{shown_as}\u{201d}"
-                            )),
-                    ),
-            )
-            .child(
-                card().child(labeled_row(
-                    "Machine ID",
-                    div()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .text_size(px(11.0))
-                        .font_family("Menlo")
-                        .text_color(id_color)
-                        .overflow_hidden()
-                        .child(id_text),
-                )),
-            )
-            .child(section_note(
-                "The machine ID is this Mac's public key. Its secret half is kept in \
-                 the macOS Keychain, never in ~/.allele. A sandboxed or redirected \
-                 Allele has an ID of its own.",
-            ))
-            .child(relay_card)
-            .child(section_note(
-                "Used when two Macs cannot reach each other directly. Leave blank for \
-                 n0's public relays, or enter the URL of your own iroh-relay. Traffic \
-                 through a relay stays end-to-end encrypted. Takes effect the next \
-                 time the connection starts.",
-            ))
-            .child(match &self.status {
-                Some(status) => {
-                    let allow = self
-                        .remote
-                        .as_ref()
-                        .is_some_and(RemoteService::allows_connections);
-                    super::pairing::render(status, allow, &self.code_input, self.confirm_remove, cx)
-                }
-                None => div(),
-            })
+        pane.child(group("This Mac", vec![name_row, id_row]))
+            .child(group("Connection", vec![relay_row.into_any_element()]))
     }
+}
+
+/// The first 16 hex digits of a machine ID in groups of four, as other Macs
+/// show it. Copy copies the whole ID.
+fn short_id(id: &str) -> String {
+    let head: Vec<char> = id.chars().take(16).collect();
+    let groups: Vec<String> = head.chunks(4).map(|c| c.iter().collect()).collect();
+    let mut short = groups.join(" ");
+    if id.chars().count() > 16 {
+        short.push('\u{2026}');
+    }
+    short
 }
 
 fn push(
@@ -331,5 +410,19 @@ impl SettingsWindowState {
             self.machines.status = Some(remote.status());
         }
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::short_id;
+
+    #[test]
+    fn a_machine_id_shows_its_first_sixteen_digits() {
+        assert_eq!(
+            short_id("e41c9a0755d2b3f8aa00bb11"),
+            "e41c 9a07 55d2 b3f8\u{2026}"
+        );
+        assert_eq!(short_id("e41c9a07"), "e41c 9a07");
     }
 }

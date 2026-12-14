@@ -721,6 +721,18 @@ fn nav_badge(this: &SettingsWindowState, section: Section) -> Option<AnyElement>
         Section::Alerts => this.alerts.changed_count(),
         _ => 0,
     };
+    if section == Section::Machines && this.machines.waiting() {
+        return Some(
+            div()
+                .px(px(6.0))
+                .rounded_full()
+                .bg(crate::theme::with_alpha(theme().accent, 0.18))
+                .text_size(px(10.0))
+                .text_color(theme().accent)
+                .child("1 waiting")
+                .into_any_element(),
+        );
+    }
     if changed > 0 {
         return Some(
             div()
