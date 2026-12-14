@@ -426,8 +426,9 @@ pub(crate) struct AppState {
     pub(crate) sync_notice: Option<String>,
     /// Which view the center column is currently showing.
     pub(crate) main_tab: MainTab,
-    /// Local per-tab focused-time counters (DEV-1265). Observes only.
-    pub(crate) usage: crate::usage::UsageTracker,
+    /// Local per-tab focused-time counters (DEV-1265). Observes only. One per
+    /// process, shared by every window (DEV-1506).
+    pub(crate) usage: crate::app_services::Shared<crate::usage::UsageTracker>,
     /// Whether the main window is the key window, kept current by the
     /// activation observer in `main.rs`. Gates the usage counters.
     pub(crate) window_focused: bool,
@@ -540,17 +541,22 @@ pub(crate) struct AppState {
     /// Host side of the status feed paired clients subscribe to (DEV-1162).
     /// A cheap clone handle: the transport holds its own copy.
     pub(crate) status_feed: crate::status_feed::StatusFeed,
+    /// This window's share of `status_feed` (DEV-1506): one feed per process,
+    /// each window publishing its own sessions into it.
+    pub(crate) feed_part: u64,
     /// The pairing request waiting for approval, if any, for the main
     /// window's banner (DEV-1188).
     pub(crate) pairing_alert: crate::pairing_alert::PairingAlert,
     /// Self-update from GitHub Releases: what is staged, and the prompt
-    /// (DEV-1494).
-    pub(crate) update: crate::update::Updater,
+    /// (DEV-1494). One per process, shared by every window (DEV-1506).
+    pub(crate) update: crate::app_services::Shared<crate::update::Updater>,
     /// Set by the Debug menu or agent request-file watcher.
     pub(crate) capture_ui_requested: bool,
     /// The decision list: questions sessions posted for the developer, their
-    /// answers, and the strip's view state (DEV-1267).
-    pub(crate) decisions: crate::decisions::Decisions,
+    /// answers, and the strip's view state (DEV-1267). One list per process,
+    /// shared by every window; each window shows its own sessions' questions
+    /// (DEV-1506).
+    pub(crate) decisions: crate::app_services::Shared<crate::decisions::Decisions>,
 }
 
 /// How long to wait between `state.json` writes.
@@ -597,10 +603,10 @@ impl AppState {
     /// Republish the status feed from the current sessions. Cheap and
     /// idempotent; see [`crate::status_feed::StatusFeed::publish`].
     pub(crate) fn publish_status_feed(&self) {
-        self.status_feed
-            .publish(crate::status_feed::host::entries_from_projects(
-                &self.projects,
-            ));
+        self.status_feed.publish_part(
+            self.feed_part,
+            crate::status_feed::host::entries_from_projects(&self.projects),
+        );
     }
 
     /// Flag that user settings (`settings.json`) have been mutated
@@ -624,7 +630,8 @@ impl AppState {
         if self.settings_dirty {
             self.flush_settings(cx);
         }
-        if self.decisions.dirty {
+        let decisions_dirty = self.decisions.borrow().dirty;
+        if decisions_dirty {
             self.flush_decisions(cx);
         }
     }
@@ -649,6 +656,7 @@ impl AppState {
         self.settings_gate.in_flight = true;
 
         let snapshot = self.settings_snapshot();
+        self.share_settings(&snapshot, cx);
         let repo = self.repos.settings.clone();
         cx.spawn(async move |this, cx| {
             cx.background_executor()
@@ -666,6 +674,21 @@ impl AppState {
             });
         })
         .detach();
+    }
+
+    /// Hand what this window is about to write to `settings.json` to every
+    /// other open window (DEV-1506). Each window keeps its own copy of
+    /// Allele's settings; without this, the next window to save would write
+    /// its stale copy over the change. Window-level values (sidebar width,
+    /// drawer height) live in each window's own state, so they are not
+    /// disturbed.
+    fn share_settings(&self, snapshot: &Settings, cx: &mut gpui::Context<Self>) {
+        for other in crate::open_windows::others(cx) {
+            other.update(cx, |other, cx| {
+                other.user_settings = snapshot.clone();
+                cx.notify();
+            });
+        }
     }
 
     /// Write `state.json` if one is due; otherwise make sure one is coming.
@@ -727,13 +750,28 @@ impl AppState {
         .detach();
     }
 
+    /// Quit Allele from this window: it and every other open window record
+    /// what to reopen next launch (DEV-1449) and write what they have, then
+    /// the process exits (DEV-1506). Debounced writes must land before exit.
+    pub(crate) fn quit_every_window(&mut self, cx: &mut gpui::Context<Self>) {
+        self.record_orderly_quit();
+        self.flush_persistence_blocking();
+        for other in crate::open_windows::others(cx) {
+            other.update(cx, |other, _cx| {
+                other.record_orderly_quit();
+                other.flush_persistence_blocking();
+            });
+        }
+        crate::startup::actions::exit(cx);
+    }
+
     /// Write anything outstanding right now, blocking the caller.
     ///
     /// Only for quit. The debounce means up to [`PERSIST_DEBOUNCE`] of changes
     /// may not have reached disk, and the process is about to stop existing —
     /// so an orderly exit pays the write rather than losing the state.
     pub(crate) fn flush_persistence_blocking(&mut self) {
-        self.usage.flush();
+        self.usage.borrow_mut().flush();
         if self.state_dirty {
             self.save_state();
             self.state_dirty = false;
@@ -742,11 +780,12 @@ impl AppState {
             self.save_settings();
             self.settings_dirty = false;
         }
-        if self.decisions.dirty && !self.decisions.save_blocked {
-            if let Err(e) = self.repos.decisions.save(&self.decisions.book) {
+        let mut decisions = self.decisions.borrow_mut();
+        if decisions.dirty && !decisions.save_blocked {
+            if let Err(e) = self.repos.decisions.save(&decisions.book) {
                 tracing::warn!("Failed to save decisions.json: {e}");
             }
-            self.decisions.dirty = false;
+            decisions.dirty = false;
         }
     }
 }
@@ -1145,7 +1184,7 @@ pub(crate) mod fixture {
                     pairing_alert: Default::default(),
                     update: Default::default(),
                     main_tab: MainTab::Claude,
-                    usage: crate::usage::UsageTracker::load(None),
+                    usage: crate::app_services::shared(crate::usage::UsageTracker::load(None)),
                     window_focused: true,
                     browser_status: String::new(),
                     scratch_pad: None,
@@ -1190,7 +1229,18 @@ pub(crate) mod fixture {
                     capture_ui_requested: false,
                     decisions: Default::default(),
                     status_feed: Default::default(),
+                    feed_part: 0,
                 }
+            });
+
+            // Registered like a real window, so per-process code that looks
+            // windows up (dispatch routing, the decision sweep) finds it, and
+            // a test can stand two windows side by side (DEV-1506).
+            cx.update(|cx| {
+                let state = window
+                    .update(cx, |_, _, cx| cx.entity())
+                    .expect("fixture window is live");
+                crate::open_windows::register(cx, window, &state);
             });
 
             Self {

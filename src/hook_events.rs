@@ -27,6 +27,27 @@ impl AppState {
     ///
     /// Guards against mis-attachment: it only re-keys when exactly one live
     /// session's cwd matches. Zero or multiple matches → `None` (drop).
+    /// Whether this window should take `event` (DEV-1506): it holds the
+    /// event's session, or — after a `/clear` rotated the id — a session in
+    /// the event's working directory. Mirrors the lookup in
+    /// [`Self::apply_hook_event`], without changing anything.
+    pub(crate) fn claims_hook_event(&self, event: &hooks::HookEvent) -> bool {
+        if self.holds_session(&event.session_id) {
+            return true;
+        }
+        let Some(raw_cwd) = event.cwd.as_ref() else {
+            return false;
+        };
+        let target =
+            std::fs::canonicalize(raw_cwd).unwrap_or_else(|_| std::path::PathBuf::from(raw_cwd));
+        self.projects.iter().any(|p| {
+            p.sessions.iter().any(|s| {
+                let cwd = s.clone_path.as_deref().unwrap_or(&p.source_path);
+                std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf()) == target
+            })
+        })
+    }
+
     fn rekey_session_by_cwd(
         &mut self,
         event: &hooks::HookEvent,

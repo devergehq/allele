@@ -101,7 +101,7 @@ fn needs_project(state: &AppState) -> Option<&'static str> {
 }
 
 fn needs_staged_update(state: &AppState) -> Option<&'static str> {
-    (!state.update.is_staged()).then_some("No update is ready")
+    (!state.update.borrow().is_staged()).then_some("No update is ready")
 }
 
 fn needs_browser_tab(state: &AppState) -> Option<&'static str> {

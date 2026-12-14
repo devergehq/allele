@@ -17,8 +17,6 @@
 
 use std::time::Duration;
 
-use gpui::Context;
-
 use super::SessionStatus;
 use crate::app_state::AppState;
 
@@ -47,20 +45,32 @@ pub(crate) fn should_keep_awake(
 }
 
 impl AppState {
-    /// Bring the power assertion in line with the setting and the sessions.
-    /// Cheap and idempotent; safe to call every tick.
-    pub(crate) fn reconcile_keep_awake(&self) {
-        let want = should_keep_awake(
+    /// Whether this window wants the Mac kept awake: the setting is on and
+    /// one of its sessions is working.
+    pub(crate) fn wants_keep_awake(&self) -> bool {
+        should_keep_awake(
             self.user_settings.keep_awake_while_working,
             self.projects
                 .iter()
                 .flat_map(|p| p.sessions.iter())
                 .map(|s| s.status),
-        );
-        self.set_keep_awake(want);
+        )
     }
 
-    fn set_keep_awake(&self, want: bool) {
+    /// Bring the power assertion in line with the setting and every open
+    /// window's sessions, now rather than at the next tick. Cheap and
+    /// idempotent.
+    pub(crate) fn reconcile_keep_awake(&self, cx: &mut gpui::Context<Self>) {
+        let enabled = self.user_settings.keep_awake_while_working;
+        let others = crate::open_windows::others(cx);
+        let want = should_keep_awake(
+            enabled,
+            self.projects
+                .iter()
+                .chain(others.iter().flat_map(|o| o.read(cx).projects.iter()))
+                .flat_map(|p| p.sessions.iter())
+                .map(|s| s.status),
+        );
         if let Err(e) = self.platform.power.set_prevent_idle_sleep(want) {
             tracing::warn!("keep-awake: could not set idle-sleep assertion to {want}: {e}");
         }
@@ -68,27 +78,39 @@ impl AppState {
 }
 
 /// Start the reconcile poller and release the assertion on quit. Called once,
-/// from [`crate::startup::pollers::spawn_all`].
-pub(crate) fn spawn(cx: &mut Context<AppState>) {
+/// from [`crate::startup::pollers::spawn_app`].
+///
+/// One assertion per process: the Mac stays awake while a session in *any*
+/// open window is working (DEV-1506). Per window, the windows would turn each
+/// other's assertion off.
+pub(crate) fn spawn(cx: &mut gpui::App) {
     // Every quit path (menu, ⌘Q, the quit confirmation, the control socket)
     // ends in `cx.quit()`, which runs these. The kernel also drops a dead
     // process's assertions, so a crash cannot pin the Mac awake either.
-    cx.on_app_quit(|this: &mut AppState, _cx| {
-        this.set_keep_awake(false);
+    cx.on_app_quit(|_cx| {
+        set_prevent_idle_sleep(false);
         async {}
     })
     .detach();
 
-    cx.spawn(async move |this, cx| loop {
-        if this
-            .update(cx, |this: &mut AppState, _cx| this.reconcile_keep_awake())
-            .is_err()
-        {
-            break; // AppState dropped — app is exiting
+    cx.spawn(async move |cx| loop {
+        let windows = cx.update(crate::open_windows::states);
+        let mut want = false;
+        for window in windows {
+            want |= window
+                .read_with(cx, |this: &AppState, _cx| this.wants_keep_awake())
+                .unwrap_or(false);
         }
+        set_prevent_idle_sleep(want);
         cx.background_executor().timer(RECONCILE_INTERVAL).await;
     })
     .detach();
+}
+
+fn set_prevent_idle_sleep(want: bool) {
+    if let Err(e) = crate::platform::global().power.set_prevent_idle_sleep(want) {
+        tracing::warn!("keep-awake: could not set idle-sleep assertion to {want}: {e}");
+    }
 }
 
 #[cfg(test)]
@@ -179,15 +201,15 @@ mod tests {
     fn reconcile_holds_while_running_and_releases_once_idle(cx: &mut TestAppContext) {
         let (fx, power) = fixture_with(Running, cx);
 
-        fx.update(cx, |state, _w, _cx| state.reconcile_keep_awake());
+        fx.update(cx, |state, _w, cx| state.reconcile_keep_awake(cx));
         assert!(
             power.is_preventing_idle_sleep(),
             "a Running session holds it"
         );
 
-        fx.update(cx, |state, _w, _cx| {
+        fx.update(cx, |state, _w, cx| {
             state.projects[0].sessions[0].status = Idle;
-            state.reconcile_keep_awake();
+            state.reconcile_keep_awake(cx);
         });
         assert!(
             !power.is_preventing_idle_sleep(),
@@ -200,7 +222,7 @@ mod tests {
     #[gpui::test]
     fn turning_the_setting_off_releases_immediately(cx: &mut TestAppContext) {
         let (fx, power) = fixture_with(AwaitingInput, cx);
-        fx.update(cx, |state, _w, _cx| state.reconcile_keep_awake());
+        fx.update(cx, |state, _w, cx| state.reconcile_keep_awake(cx));
         assert!(power.is_preventing_idle_sleep());
 
         let (_, settings_dirty) = fx.dispatch(SettingsAction::UpdateKeepAwake(false), cx);

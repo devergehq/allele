@@ -19,7 +19,7 @@
 //! coordinator like `state.json`. Private to Allele: nothing else is meant to
 //! read it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui::{Context, Entity};
@@ -699,7 +699,7 @@ fn resolve_caller(state: &AppState, caller: Option<&str>) -> Result<(String, Str
 impl AppState {
     /// Flag `decisions.json` for the next `checkpoint_persistence()`.
     pub(crate) fn mark_decisions_dirty(&mut self) {
-        self.decisions.dirty = true;
+        self.decisions.borrow_mut().dirty = true;
     }
 
     /// `decisions_post`: record the question and return at once.
@@ -712,12 +712,14 @@ impl AppState {
             Ok(p) => p,
             Err(reason) => return bad_request(reason),
         };
-        let summary = match self
+        let posted = self
             .decisions
+            .borrow_mut()
             .book
             .post(&session_id, &label, post, now_secs())
-        {
-            Ok(d) => Box::new(summarise(d)),
+            .map(|d| Box::new(summarise(d)));
+        let summary = match posted {
+            Ok(summary) => summary,
             Err(reason) => return bad_request(reason),
         };
         self.mark_decisions_dirty();
@@ -734,6 +736,7 @@ impl AppState {
         Response::Decisions {
             decisions: self
                 .decisions
+                .borrow()
                 .book
                 .for_session(&session_id)
                 .into_iter()
@@ -753,8 +756,14 @@ impl AppState {
             Ok(v) => v,
             Err(r) => return r,
         };
-        let summary = match self.decisions.book.withdraw(&session_id, id, now_secs()) {
-            Ok(d) => Box::new(summarise(d)),
+        let withdrawn = self
+            .decisions
+            .borrow_mut()
+            .book
+            .withdraw(&session_id, id, now_secs())
+            .map(|d| Box::new(summarise(d)));
+        let summary = match withdrawn {
+            Ok(summary) => summary,
             Err(reason) => return bad_request(reason),
         };
         self.mark_decisions_dirty();
@@ -765,16 +774,20 @@ impl AppState {
     /// The developer clicked an option. Takes the note field's text with it,
     /// then tries to deliver straight away.
     pub(crate) fn answer_decision(&mut self, id: &str, choice: usize, cx: &mut Context<Self>) {
-        let note = self
-            .decisions
-            .note
+        let note_input = self.decisions.borrow().note.clone();
+        let note = note_input
             .as_ref()
             .map(|input| input.read(cx).text().to_string());
-        match self.decisions.book.answer(id, choice, note, now_secs()) {
+        let answered = self
+            .decisions
+            .borrow_mut()
+            .book
+            .answer(id, choice, note, now_secs());
+        match answered {
             Ok(()) => {
                 // Cleared only once the answer is taken, so a refused click
                 // (the question expired a moment ago) keeps what was typed.
-                if let Some(input) = self.decisions.note.clone() {
+                if let Some(input) = note_input {
                     input.update(cx, |input, cx| input.set_text_silent("", cx));
                 }
                 self.mark_decisions_dirty();
@@ -787,16 +800,30 @@ impl AppState {
 
     /// Expire stale questions and send waiting answers to sessions that are
     /// idle at their prompt. Runs every [`SWEEP_EVERY`] and after each answer.
+    ///
+    /// The list is shared by every workspace window (DEV-1506), and each
+    /// window delivers only to the sessions it holds. A question whose session
+    /// another window holds is left for that window; one whose session no
+    /// window holds is settled as gone, as it always was.
     pub(crate) fn sweep_decisions(&mut self, cx: &mut Context<Self>) {
         let now = now_secs();
-        let mut changed = self.decisions.book.expire(now);
+        let mut changed = self.decisions.borrow_mut().book.expire(now);
+        let waiting = self.decisions.borrow().book.sessions_waiting();
+        let elsewhere = if waiting.is_empty() {
+            HashSet::new()
+        } else {
+            crate::open_windows::sessions_held_elsewhere(cx)
+        };
 
-        for session_id in self.decisions.book.sessions_waiting() {
+        for session_id in waiting {
             let session = self
                 .projects
                 .iter()
                 .flat_map(|p| p.sessions.iter())
                 .find(|s| s.id == session_id);
+            if session.is_none() && elsewhere.contains(&session_id) {
+                continue;
+            }
             let view = session.map(|s| {
                 let pid = crate::away::live_pid(s, cx);
                 SessionView {
@@ -807,31 +834,34 @@ impl AppState {
                     turn: s.turn,
                 }
             });
-            match target(view, self.decisions.last_sent.get(&session_id).copied()) {
+            let last_sent = self.decisions.borrow().last_sent.get(&session_id).copied();
+            match target(view, last_sent) {
                 Target::Hold => {}
                 Target::Gone => {
                     self.decisions
+                        .borrow_mut()
                         .book
                         .settle(&session_id, Delivery::SessionGone);
                     changed = true;
                 }
                 Target::Deliver => {
-                    let (Some(tv), Some(text)) = (
-                        session.and_then(|s| s.terminal_view.clone()),
-                        self.decisions.book.frame_waiting(&session_id),
-                    ) else {
+                    let text = self.decisions.borrow().book.frame_waiting(&session_id);
+                    let (Some(tv), Some(text)) =
+                        (session.and_then(|s| s.terminal_view.clone()), text)
+                    else {
                         continue;
                     };
                     let turn = session.map(|s| s.turn).unwrap_or_default();
                     crate::dispatch::pty::deliver(&tv, text, &[], cx);
-                    self.decisions.last_sent.insert(
+                    let mut decisions = self.decisions.borrow_mut();
+                    decisions.last_sent.insert(
                         session_id.clone(),
                         Sent {
                             at: SystemTime::now(),
                             turn,
                         },
                     );
-                    self.decisions
+                    decisions
                         .book
                         .settle(&session_id, Delivery::Sent { at: now });
                     changed = true;
@@ -840,7 +870,7 @@ impl AppState {
         }
 
         if changed {
-            self.decisions.book.prune();
+            self.decisions.borrow_mut().book.prune();
             self.mark_decisions_dirty();
             cx.notify();
         }
@@ -849,25 +879,27 @@ impl AppState {
     /// Write `decisions.json` off the foreground, on the same debounce as
     /// `state.json`.
     pub(crate) fn flush_decisions(&mut self, cx: &mut Context<Self>) {
-        if self.decisions.save_blocked {
-            self.decisions.dirty = false;
-            return;
-        }
-        if self.decisions.gate.in_flight {
-            return;
-        }
-        if !crate::app_state::persist_is_due(
-            self.decisions.gate.written_at,
-            std::time::Instant::now(),
-        ) {
-            self.schedule_persist_flush(cx);
-            return;
-        }
-        self.decisions.dirty = false;
-        self.decisions.gate.written_at = Some(std::time::Instant::now());
-        self.decisions.gate.in_flight = true;
+        let shared = self.decisions.clone();
+        let snapshot = {
+            let mut d = shared.borrow_mut();
+            if d.save_blocked {
+                d.dirty = false;
+                return;
+            }
+            if d.gate.in_flight {
+                return;
+            }
+            if !crate::app_state::persist_is_due(d.gate.written_at, std::time::Instant::now()) {
+                drop(d);
+                self.schedule_persist_flush(cx);
+                return;
+            }
+            d.dirty = false;
+            d.gate.written_at = Some(std::time::Instant::now());
+            d.gate.in_flight = true;
+            d.book.clone()
+        };
 
-        let snapshot = self.decisions.book.clone();
         let repo = self.repos.decisions.clone();
         cx.spawn(async move |this, cx| {
             cx.background_executor()
@@ -877,26 +909,29 @@ impl AppState {
                     }
                 })
                 .await;
-            let _ = this.update(cx, |this: &mut Self, cx| {
-                this.decisions.gate.in_flight = false;
-                if this.decisions.dirty {
-                    this.schedule_persist_flush(cx);
-                }
-            });
+            // Through the shared handle, not `this`: the list outlives this
+            // window, and a gate left in flight would stop every later write.
+            let again = {
+                let mut d = shared.borrow_mut();
+                d.gate.in_flight = false;
+                d.dirty
+            };
+            if again {
+                let _ = this.update(cx, |this: &mut Self, cx| this.schedule_persist_flush(cx));
+            }
         })
         .detach();
     }
 }
 
-/// Run [`AppState::sweep_decisions`] for the life of the app.
-pub(crate) fn spawn_sweeper(cx: &mut Context<AppState>) {
-    cx.spawn(async move |this, cx| loop {
+/// Run [`AppState::sweep_decisions`] in every workspace window for the life
+/// of the app. At `App` scope, so it outlives any one window (DEV-1506).
+pub(crate) fn spawn_sweeper(cx: &mut gpui::App) {
+    cx.spawn(async move |cx| loop {
         cx.background_executor().timer(SWEEP_EVERY).await;
-        if this
-            .update(cx, |state, cx| state.sweep_decisions(cx))
-            .is_err()
-        {
-            return;
+        let states = cx.update(crate::open_windows::states);
+        for state in states {
+            let _ = state.update(cx, |state: &mut AppState, cx| state.sweep_decisions(cx));
         }
     })
     .detach();
@@ -1323,7 +1358,9 @@ mod tests {
                 other => panic!("{caller:?} posted: {other:?}"),
             }
         }
-        let open = fx.update(cx, |state, _w, _cx| state.decisions.book.open().len());
+        let open = fx.update(cx, |state, _w, _cx| {
+            state.decisions.borrow().book.open().len()
+        });
         assert_eq!(open, 1);
     }
 
@@ -1333,7 +1370,7 @@ mod tests {
         call(&fx, post_as(Some("s-1"), "Mine?"), cx);
         call(&fx, post_as(Some("s-2"), "Theirs?"), cx);
         let id = fx.update(cx, |state, _w, _cx| {
-            state.decisions.book.open()[0].id.clone()
+            state.decisions.borrow().book.open()[0].id.clone()
         });
         fx.update(cx, |state, _w, cx| state.answer_decision(&id, 1, cx));
 
@@ -1356,7 +1393,7 @@ mod tests {
         let fx = fixture(cx);
         call(&fx, post_as(Some("s-1"), "Q?"), cx);
         let id = fx.update(cx, |state, _w, _cx| {
-            state.decisions.book.open()[0].id.clone()
+            state.decisions.borrow().book.open()[0].id.clone()
         });
         let as_other = crate::dispatch::protocol::Request::DecisionsWithdraw {
             id: id.clone(),
@@ -1381,11 +1418,11 @@ mod tests {
             state.projects[0].sessions.retain(|s| s.id != "s-2");
         });
         let id = fx.update(cx, |state, _w, _cx| {
-            state.decisions.book.open()[0].id.clone()
+            state.decisions.borrow().book.open()[0].id.clone()
         });
         fx.update(cx, |state, _w, cx| state.answer_decision(&id, 0, cx));
         let d = fx.update(cx, |state, _w, _cx| {
-            state.decisions.book.history()[0].clone()
+            state.decisions.borrow().book.history()[0].clone()
         });
         let answer = d.answer.expect("recorded");
         assert_eq!(answer.choice, 0);
@@ -1400,18 +1437,71 @@ mod tests {
         call(&fx, post_as(Some("s-1"), "Open one?"), cx);
         call(&fx, post_as(Some("s-1"), "Answered one?"), cx);
         let id = fx.update(cx, |state, _w, _cx| {
-            state.decisions.book.open()[1].id.clone()
+            state.decisions.borrow().book.open()[1].id.clone()
         });
         fx.update(cx, |state, _w, cx| state.answer_decision(&id, 1, cx));
 
         let (before, repo) = fx.update(cx, |state, _w, _cx| {
-            assert!(state.decisions.dirty, "posting and answering mark dirty");
+            assert!(
+                state.decisions.borrow().dirty,
+                "posting and answering mark dirty"
+            );
             state.flush_persistence_blocking();
-            (state.decisions.book.clone(), state.repos.decisions.clone())
+            (
+                state.decisions.borrow().book.clone(),
+                state.repos.decisions.clone(),
+            )
         });
         let reopened = Decisions::load(&*repo);
         assert_eq!(reopened.book, before);
         assert_eq!(reopened.book.open().len(), 1);
         assert_eq!(reopened.book.history().len(), 1);
+    }
+
+    /// Two workspace windows share one list (DEV-1506). An answer to a
+    /// question from a session in the other window is left for that window to
+    /// deliver: this window's sweep must not settle it as gone because the
+    /// session is not one of its own.
+    #[gpui::test]
+    fn another_windows_session_is_not_settled_as_gone(cx: &mut gpui::TestAppContext) {
+        let a = fixture(cx);
+        let mut beta =
+            crate::project::Project::new("beta".into(), std::path::PathBuf::from("/tmp/beta"));
+        let now = SystemTime::now();
+        beta.sessions
+            .push(crate::session::Session::suspended_from_persisted(
+                "s-9".into(),
+                "s-9".into(),
+                now,
+                now,
+                Duration::ZERO,
+                None,
+                crate::session::Orchestration::Full,
+            ));
+        let b = crate::app_state::fixture::Fixture::with_projects(vec![beta], cx);
+        let shared = a.update(cx, |state, _w, _cx| state.decisions.clone());
+        b.update(cx, |state, _w, _cx| state.decisions = shared.clone());
+
+        call(&b, post_as(Some("s-9"), "Theirs?"), cx);
+        let id = shared.borrow().book.open()[0].id.clone();
+        a.update(cx, |state, _w, cx| state.answer_decision(&id, 0, cx));
+        assert_eq!(
+            shared.borrow().book.sessions_waiting(),
+            vec!["s-9".to_string()],
+            "held for the window that has the session"
+        );
+
+        // Once no window holds the session, it is gone, as before.
+        b.update(cx, |state, _w, _cx| state.projects[0].sessions.clear());
+        a.update(cx, |state, _w, cx| state.sweep_decisions(cx));
+        assert!(shared.borrow().book.sessions_waiting().is_empty());
+        assert_eq!(
+            shared.borrow().book.history()[0]
+                .answer
+                .as_ref()
+                .expect("answered")
+                .delivery,
+            Delivery::SessionGone
+        );
     }
 }

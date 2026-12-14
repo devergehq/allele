@@ -60,7 +60,9 @@ ergonomic.
 src/
 ├── main.rs                 # entry point, AppState constructor, Render impl,
 │                           # panic hook, macOS app menu, About panel
-├── app_state.rs            # AppState struct + 5 cohesive sub-structs
+├── app_state.rs            # AppState struct + 5 cohesive sub-structs (one per window)
+├── app_services.rs         # AppServices: what there is one of per process (§4.11)
+├── open_windows.rs         # registry of open workspace windows, most recent first
 ├── actions.rs              # PendingAction + 8 family enums (command pattern)
 ├── errors.rs               # AlleleError + Result<T> alias
 ├── commands.rs             # the named command table: keymap, palette, menus
@@ -528,6 +530,31 @@ golden JSON fixtures that must round-trip (DEV-1254). `state.json` and
   process or no bracketed paste is `session_not_live`. Delivery is `pty::deliver` with no Enter
   retries, because a retry that lands after the turn starts could grant the
   permission prompt the turn raised.
+
+### 4.11 One `AppState` per window; one `AppServices` per process
+
+Each workspace window is its own `AppState` entity (DEV-1506). What there
+must be exactly one of lives in the `app_services::AppServices` GPUI global,
+started once by `app_services::start` before any window opens: the control
+socket and its router, the hook-event watcher, the remote service, the paired
+Macs' status feed, the updater, usage, the decision book, the pairing and
+remote alerts, keep-awake, and the app-scope action handlers.
+
+- **Shared state is `Rc<RefCell<_>>`, borrowed briefly.** `AppState.update`,
+  `.usage` and `.decisions` point at the process's copy. Never hold a borrow
+  across a call that can reach another window: drop it first.
+- **Per-process work goes to a window through `open_windows`.** Actions run in
+  `open_windows::active` (the window in front, or the last one that was).
+  Control-socket requests that name a session go to `open_windows::owner`;
+  list requests ask every window and join the answers; a hook event goes to
+  the first window whose `claims_hook_event` is true.
+- **A window never reads itself through the registry.** Reading an entity
+  that is being updated panics, so code running inside one window uses
+  `open_windows::others(cx)`, which leaves the caller out.
+- **Each window publishes its own part of the status feed** (`feed_part`), and
+  its part is removed when the window is released.
+- **Quit is for every window.** Each records an orderly quit and writes what
+  it has before `startup::actions::exit` ends the process.
 
 ## 5. Extension recipes
 

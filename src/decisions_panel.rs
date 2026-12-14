@@ -24,22 +24,34 @@ const MAX_ROWS_HEIGHT: f32 = 320.0;
 impl AppState {
     /// The strip, or `None` when nothing is open and history is not shown.
     pub(crate) fn render_decisions_panel(&mut self, cx: &mut Context<Self>) -> Option<Div> {
-        let open_count = self.decisions.book.open().len();
-        let show_history = self.decisions.show_history;
+        // One list per process; this window shows its own sessions'
+        // questions, and those of sessions no open window holds (DEV-1506).
+        let elsewhere = crate::open_windows::sessions_held_elsewhere(cx);
+        let shared = self.decisions.clone();
+        let shown = |d: &&Decision| !elsewhere.contains(&d.session_id);
+        let open_count = shared
+            .borrow()
+            .book
+            .open()
+            .into_iter()
+            .filter(shown)
+            .count();
+        let show_history = shared.borrow().show_history;
         if open_count == 0 && !show_history {
             return None;
         }
-        if self.decisions.note.is_none() {
-            self.decisions.note = Some(cx.new(|cx| {
+        if shared.borrow().note.is_none() {
+            let note = cx.new(|cx| {
                 TextInput::new(
                     cx,
                     "",
                     "Optional note — sent with the next option you click",
                 )
-            }));
+            });
+            shared.borrow_mut().note = Some(note);
         }
 
-        let collapsed = self.decisions.collapsed;
+        let collapsed = shared.borrow().collapsed;
         let mut strip = div()
             .w_full()
             .flex_shrink_0()
@@ -62,7 +74,9 @@ impl AppState {
             .overflow_y_scroll();
 
         if show_history {
-            let history = self.decisions.book.history();
+            let decisions = shared.borrow();
+            let history: Vec<&Decision> =
+                decisions.book.history().into_iter().filter(shown).collect();
             if history.is_empty() {
                 rows = rows.child(dim_line("No answered questions yet."));
             }
@@ -70,7 +84,8 @@ impl AppState {
                 rows = rows.child(self.render_history_row(idx, d));
             }
         } else {
-            if let Some(note) = self.decisions.note.clone() {
+            let note = shared.borrow().note.clone();
+            if let Some(note) = note {
                 rows = rows.child(
                     div()
                         .w_full()
@@ -81,7 +96,8 @@ impl AppState {
                 );
             }
             let this: &Self = self;
-            for (idx, d) in this.decisions.book.open().into_iter().enumerate() {
+            let decisions = shared.borrow();
+            for (idx, d) in decisions.book.open().into_iter().filter(shown).enumerate() {
                 rows = rows.child(this.render_open_row(idx, d, cx));
             }
         }
@@ -144,7 +160,9 @@ impl AppState {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this: &mut Self, _e, _w, cx| {
-                            this.decisions.collapsed = !this.decisions.collapsed;
+                            let mut d = this.decisions.borrow_mut();
+                            d.collapsed = !d.collapsed;
+                            drop(d);
                             cx.notify();
                         }),
                     ),
@@ -166,8 +184,10 @@ impl AppState {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this: &mut Self, _e, _w, cx| {
-                            this.decisions.show_history = !this.decisions.show_history;
-                            this.decisions.collapsed = false;
+                            let mut d = this.decisions.borrow_mut();
+                            d.show_history = !d.show_history;
+                            d.collapsed = false;
+                            drop(d);
                             cx.notify();
                         }),
                     ),

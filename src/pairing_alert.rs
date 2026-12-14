@@ -114,25 +114,27 @@ pub(crate) fn banner_text(machine_name: &str) -> String {
 ///
 /// A timer, not the render tick: the render tick stops when the display
 /// sleeps, and a request can arrive while it does.
-pub(crate) fn spawn_watcher(cx: &mut Context<AppState>) {
-    cx.spawn(async move |this, cx| loop {
+pub(crate) fn spawn_watcher(cx: &mut gpui::App) {
+    // One watcher per process (DEV-1506). Every workspace window shows the
+    // banner; only the most recent one posts the notification.
+    cx.spawn(async move |cx| loop {
         cx.background_executor().timer(POLL).await;
-        let alive = this.update(cx, |state: &mut AppState, cx| {
-            let host = state.remote.status().host;
-            match state.pairing_alert.observe(&host) {
-                Change::None => {}
-                Change::Raised(request) => {
-                    if state.user_settings.notifications_enabled {
-                        let (title, body) = notification_text(&request.machine_name);
-                        hooks::show_notification(&title, &body);
+        let windows = cx.update(crate::open_windows::states);
+        for (i, window) in windows.iter().enumerate() {
+            let _ = window.update(cx, |state: &mut AppState, cx| {
+                let host = state.remote.status().host;
+                match state.pairing_alert.observe(&host) {
+                    Change::None => {}
+                    Change::Raised(request) => {
+                        if i == 0 && state.user_settings.notifications_enabled {
+                            let (title, body) = notification_text(&request.machine_name);
+                            hooks::show_notification(&title, &body);
+                        }
+                        cx.notify();
                     }
-                    cx.notify();
+                    Change::Cleared => cx.notify(),
                 }
-                Change::Cleared => cx.notify(),
-            }
-        });
-        if alive.is_err() {
-            break;
+            });
         }
     })
     .detach();

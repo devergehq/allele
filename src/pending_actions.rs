@@ -1404,7 +1404,7 @@ impl AppState {
                 *skip_refocus = true;
                 self.user_settings.keep_awake_while_working = enabled;
                 self.mark_settings_dirty();
-                self.reconcile_keep_awake();
+                self.reconcile_keep_awake(cx);
             }
             SettingsAction::UpdateContinueInterrupted(enabled) => {
                 *skip_refocus = true;

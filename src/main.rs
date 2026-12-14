@@ -2,6 +2,7 @@ mod accessibility;
 mod actions;
 mod agent_guide;
 mod agents;
+mod app_services;
 mod app_state;
 mod archive_retention;
 mod assets;
@@ -1885,12 +1886,15 @@ fn main() {
             }
         }
 
+        // What there is one of per process: the control socket, the remote
+        // endpoint, the updater, the app-scope actions (DEV-1506).
+        app_services::start(cx, &loaded_settings, hooks_settings_path);
+
         startup::window::open_legacy(
             cx,
             startup::window::Seed {
                 settings: loaded_settings,
                 state: loaded_state,
-                hooks_settings_path,
             },
         );
     });
