@@ -5,11 +5,57 @@
 use gpui::*;
 
 use super::row::{group, stepper, switch, SettingRow, Source};
+use super::search::{grouped, SettingSpec};
 use super::{push, SettingsWindowState};
 use crate::settings::Settings;
 use crate::terminal::{clamp_font_size, DEFAULT_FONT_SIZE, MAX_FONT_SIZE, MIN_FONT_SIZE};
 use crate::theme::{theme, FONT_MONO, TEXT_SM};
 use crate::{AppState, SettingsAction};
+
+const FONT_SIZE: SettingSpec = SettingSpec {
+    id: "font-size",
+    group: "Terminal",
+    label: "Font size",
+    help: "Every terminal, sessions and drawer tabs, changes live. \u{2318}= / \u{2318}- / \
+           \u{2318}0 change the same value from inside a terminal.",
+    key: Some("font_size"),
+    keywords: &[
+        "text size",
+        "font size",
+        "preview",
+        "zoom",
+        "bigger",
+        "smaller",
+    ],
+};
+const MACHINES_ON_TOP: SettingSpec = SettingSpec {
+    id: "machines-on-top",
+    group: "Sidebar",
+    label: "Show machines above projects",
+    help: "Paired Macs and their sessions are listed first.",
+    key: Some("sidebar_machines_on_top"),
+    keywords: &["machines on top", "order"],
+};
+const ACTIVE_ONLY: SettingSpec = SettingSpec {
+    id: "active-only",
+    group: "Sidebar",
+    label: "Show only active sessions",
+    help: "Hides sessions that are resting or archived. The sidebar's filter button \
+           flips the same value.",
+    key: Some("sidebar_active_only"),
+    keywords: &["filter", "hide"],
+};
+const THEME: SettingSpec = SettingSpec {
+    id: "theme",
+    group: "Theme",
+    label: "Theme",
+    help: "Catppuccin Mocha. Light and follow-system are not built yet.",
+    key: None,
+    keywords: &["colour", "color", "dark", "light", "appearance"],
+};
+
+/// Every Appearance row, in pane order (DEV-1513).
+pub(super) const SETTINGS: &[SettingSpec] = &[FONT_SIZE, MACHINES_ON_TOP, ACTIVE_ONLY, THEME];
 
 /// Mirrors the Appearance settings.
 pub(super) struct AppearanceSection {
@@ -59,44 +105,38 @@ impl AppearanceSection {
         push(SettingsAction::UpdateFontSize(size), app, cx);
     }
 
-    pub(super) fn render(&self, cx: &mut Context<SettingsWindowState>) -> impl IntoElement {
+    /// The row `id` names, built as the pane shows it.
+    pub(super) fn setting(
+        &self,
+        id: &str,
+        cx: &mut Context<SettingsWindowState>,
+    ) -> Option<SettingRow> {
         let [font, machines_on_top, active_only] = self.sources();
         let size = self.font_size;
-
-        let font_row = SettingRow::new("font-size", "Font size")
-            .help(
-                "Every terminal, sessions and drawer tabs, changes live. \u{2318}= / \u{2318}- / \
-                 \u{2318}0 change the same value from inside a terminal.",
-            )
-            .key("font_size")
-            .control(stepper(
-                "font-size",
-                format!("{size:.0} pt"),
-                size > MIN_FONT_SIZE + f32::EPSILON,
-                size < MAX_FONT_SIZE - f32::EPSILON,
-                cx.listener(|this, _, _, cx| {
-                    let next = this.appearance.font_size - 1.0;
-                    this.appearance.set_font_size(next, &this.app, cx);
-                }),
-                cx.listener(|this, _, _, cx| {
-                    let next = this.appearance.font_size + 1.0;
-                    this.appearance.set_font_size(next, &this.app, cx);
-                }),
-            ))
-            .body(preview(size))
-            .source(font)
-            .on_reset(cx.listener(|this, _, _, cx| {
-                this.appearance
-                    .set_font_size(DEFAULT_FONT_SIZE, &this.app, cx);
-            }))
-            .into_any_element();
-
-        let sidebar = vec![
-            sidebar_row(
-                "machines-on-top",
-                "Show machines above projects",
-                "Paired Macs and their sessions are listed first.",
-                "sidebar_machines_on_top",
+        let row = match id {
+            id if id == FONT_SIZE.id => SettingRow::of(&FONT_SIZE)
+                .control(stepper(
+                    "font-size",
+                    format!("{size:.0} pt"),
+                    size > MIN_FONT_SIZE + f32::EPSILON,
+                    size < MAX_FONT_SIZE - f32::EPSILON,
+                    cx.listener(|this, _, _, cx| {
+                        let next = this.appearance.font_size - 1.0;
+                        this.appearance.set_font_size(next, &this.app, cx);
+                    }),
+                    cx.listener(|this, _, _, cx| {
+                        let next = this.appearance.font_size + 1.0;
+                        this.appearance.set_font_size(next, &this.app, cx);
+                    }),
+                ))
+                .body(preview(size))
+                .source(font)
+                .on_reset(cx.listener(|this, _, _, cx| {
+                    this.appearance
+                        .set_font_size(DEFAULT_FONT_SIZE, &this.app, cx);
+                })),
+            id if id == MACHINES_ON_TOP.id => sidebar_row(
+                &MACHINES_ON_TOP,
                 self.sidebar_machines_on_top,
                 machines_on_top,
                 |s| &mut s.sidebar_machines_on_top,
@@ -104,12 +144,8 @@ impl AppearanceSection {
                 SettingsAction::SetSidebarMachinesOnTop,
                 cx,
             ),
-            sidebar_row(
-                "active-only",
-                "Show only active sessions",
-                "Hides sessions that are resting or archived. The sidebar's filter button \
-                 flips the same value.",
-                "sidebar_active_only",
+            id if id == ACTIVE_ONLY.id => sidebar_row(
+                &ACTIVE_ONLY,
                 self.sidebar_active_only,
                 active_only,
                 |s| &mut s.sidebar_active_only,
@@ -117,11 +153,7 @@ impl AppearanceSection {
                 SettingsAction::SetSidebarActiveOnly,
                 cx,
             ),
-        ];
-
-        let theme_row = SettingRow::new("theme", "Theme")
-            .help("Catppuccin Mocha. Light and follow-system are not built yet.")
-            .control(
+            id if id == THEME.id => SettingRow::of(&THEME).control(
                 div()
                     .w(px(132.0))
                     .px(px(8.0))
@@ -133,18 +165,29 @@ impl AppearanceSection {
                     .text_size(px(TEXT_SM))
                     .text_color(theme().text_faint)
                     .child("Dark"),
-            )
-            .into_any_element();
+            ),
+            _ => return None,
+        };
+        Some(row)
+    }
 
-        super::row::pane(
+    pub(super) fn render(&self, cx: &mut Context<SettingsWindowState>) -> impl IntoElement {
+        let pane = super::row::pane(
             "appearance-pane",
             "Appearance",
             "Text size and what the sidebar shows. Allele has one theme today.",
             super::settings_file_link(cx),
-        )
-        .child(group("Terminal", vec![font_row]))
-        .child(group("Sidebar", sidebar))
-        .child(group("Theme", vec![theme_row]))
+        );
+        grouped(SETTINGS)
+            .into_iter()
+            .fold(pane, |pane, (heading, specs)| {
+                let rows = specs
+                    .iter()
+                    .filter_map(|spec| self.setting(spec.id, cx))
+                    .map(IntoElement::into_any_element)
+                    .collect();
+                pane.child(group(heading, rows))
+            })
     }
 }
 
@@ -188,30 +231,24 @@ fn preview(size: f32) -> Div {
         .child(line("  Edited 2 files \u{b7} 14 lines", theme().success))
 }
 
-#[allow(clippy::too_many_arguments)]
 fn sidebar_row(
-    id: &'static str,
-    label: &'static str,
-    help: &'static str,
-    key: &'static str,
+    spec: &'static SettingSpec,
     value: bool,
     source: Source,
     field: fn(&mut AppearanceSection) -> &mut bool,
     default: bool,
     action: fn(bool) -> SettingsAction,
     cx: &mut Context<SettingsWindowState>,
-) -> AnyElement {
+) -> SettingRow {
     let set =
         move |this: &mut SettingsWindowState, next: bool, cx: &mut Context<SettingsWindowState>| {
             *field(&mut this.appearance) = next;
             push(action(next), &this.app, cx);
         };
-    SettingRow::new(id, label)
-        .help(help)
-        .key(key)
+    SettingRow::of(spec)
         .new_here()
         .control(switch(
-            id,
+            spec.id,
             value,
             cx.listener(move |this, _, _, cx| {
                 let next = !*field(&mut this.appearance);
@@ -220,7 +257,6 @@ fn sidebar_row(
         ))
         .source(source)
         .on_reset(cx.listener(move |this, _, _, cx| set(this, default, cx)))
-        .into_any_element()
 }
 
 #[cfg(test)]

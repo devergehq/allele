@@ -6,6 +6,7 @@
 use gpui::*;
 
 use super::row::{group, on_off, step_ladder, stepper, switch, SettingRow, Source};
+use super::search::{grouped, SettingSpec};
 use super::widgets::input_frame;
 use super::{push, SettingsWindowState};
 use crate::archive_retention::MAX_RETENTION_DAYS_IN_UI;
@@ -20,12 +21,96 @@ const REST_AFTER_HOURS: &[u64] = &[0, 1, 2, 4, 8, 12, 24, 48, 72, 168];
 /// Stops for "Stop idle drawer terminals after", in minutes. `0` is off.
 const PARK_IDLE_MINS: &[u64] = &[0, 5, 10, 15, 30, 60, 120, 240, 480];
 
+const PULL: SettingSpec = SettingSpec {
+    id: "pull-before-creating",
+    group: "New sessions",
+    label: "Pull before creating",
+    help: "Runs git pull in the project's source folder first. If the pull fails, \
+           the session starts from what is on disk.",
+    key: Some("git_pull_before_new_session"),
+    keywords: &["fetch", "update source"],
+};
+const CLEANUP: SettingSpec = SettingSpec {
+    id: "cleanup-paths",
+    group: "New sessions",
+    label: "Cleanup paths",
+    help: "Deleted from every new clone, and again when a discarded session \
+           moves to trash. Stale sockets, pid files and build caches.",
+    key: Some("session_cleanup_paths"),
+    keywords: &["workspace", "path", "socket", "pid", "cache"],
+};
+const CONTINUE: SettingSpec = SettingSpec {
+    id: "continue-interrupted",
+    group: "New sessions",
+    label: "Continue interrupted sessions",
+    help: "When a quit or restart cuts sessions off mid-task, Allele reopens them \
+           and asks each to carry on, three at a time.",
+    key: Some("continue_interrupted_sessions"),
+    keywords: &["resume", "carry on", "crash"],
+};
+const PROMOTE: SettingSpec = SettingSpec {
+    id: "promote-attention",
+    group: "Sidebar",
+    label: "Move sessions that need you to the top",
+    help: "Waiting for input, or a reply is ready.",
+    key: Some("promote_attention_sessions"),
+    keywords: &["attention", "promote", "sort", "order"],
+};
+const REST: SettingSpec = SettingSpec {
+    id: "rest-after",
+    group: "Sidebar",
+    label: "Fade idle sessions after",
+    help: "The row shows what closing it would lose, then fades. Off turns this off.",
+    key: Some("rest_after_hours"),
+    keywords: &["rest", "resting", "dim"],
+};
+const AWAKE: SettingSpec = SettingSpec {
+    id: "keep-awake",
+    group: "This Mac",
+    label: "Keep this Mac awake while sessions work",
+    help: "While any session is running or waiting for you. The display still sleeps.",
+    key: Some("keep_awake_while_working"),
+    keywords: &["power", "caffeinate", "battery"],
+};
+const USAGE: SettingSpec = SettingSpec {
+    id: "usage-counting",
+    group: "This Mac",
+    label: "Count time on each tab",
+    help: "Kept in ~/.allele/tab-usage.json and never sent anywhere.",
+    key: Some("usage_counting_enabled"),
+    keywords: &["usage", "tracking", "statistics"],
+};
+const PARK: SettingSpec = SettingSpec {
+    id: "park-idle",
+    group: "This Mac",
+    label: "Stop idle drawer terminals after",
+    help: "Kills the dev server, worker or bundler in an idle session's drawer to \
+           free memory.",
+    key: Some("drawer_park_idle_mins"),
+    keywords: &["park", "memory", "dev server"],
+};
+const RETENTION: SettingSpec = SettingSpec {
+    id: "archive-retention",
+    group: "Archives",
+    label: "Keep archives for",
+    help: "A discarded session can be restored until then. Its trash copy is \
+           deleted with it. Checked at launch and hourly.",
+    key: Some("archive_retention_days"),
+    keywords: &["retention", "days", "restore", "discard", "delete"],
+};
+
+/// Every Sessions row, in pane order. The pane renders from this and search
+/// indexes it (DEV-1513).
+pub(super) const SETTINGS: &[SettingSpec] = &[
+    PULL, CLEANUP, CONTINUE, PROMOTE, REST, AWAKE, USAGE, PARK, RETENTION,
+];
+
 /// Mirrors the Sessions settings and pushes each edit back to the app.
 pub(super) struct SessionsSection {
     cleanup_paths: Vec<String>,
     draft_input: Entity<TextInput>,
     git_pull_before_new_session: bool,
-    promote_attention_sessions: bool,
+    pub(super) promote_attention_sessions: bool,
     keep_awake_while_working: bool,
     continue_interrupted_sessions: bool,
     usage_counting_enabled: bool,
@@ -143,18 +228,19 @@ impl SessionsSection {
         }
     }
 
-    pub(super) fn render(&self, cx: &mut Context<SettingsWindowState>) -> impl IntoElement {
+    /// The row `id` names, built as the pane shows it. `None` for an id this
+    /// pane does not own.
+    pub(super) fn setting(
+        &self,
+        id: &str,
+        cx: &mut Context<SettingsWindowState>,
+    ) -> Option<SettingRow> {
         let [pull, cleanup, carry_on, promote, rest, awake, usage, park, retention] =
             self.sources();
         let d = &self.defaults;
-
-        let new_sessions = vec![
-            bool_row(
-                "pull-before-creating",
-                "Pull before creating",
-                "Runs git pull in the project's source folder first. If the pull fails, \
-                 the session starts from what is on disk.",
-                "git_pull_before_new_session",
+        let row = match id {
+            id if id == PULL.id => bool_row(
+                &PULL,
                 self.git_pull_before_new_session,
                 d.git_pull_before_new_session,
                 pull,
@@ -162,12 +248,7 @@ impl SessionsSection {
                 SettingsAction::UpdateGitPullBeforeNewSession,
                 cx,
             ),
-            SettingRow::new("cleanup-paths", "Cleanup paths")
-                .help(
-                    "Deleted from every new clone, and again when a discarded session \
-                     moves to trash. Stale sockets, pid files and build caches.",
-                )
-                .key("session_cleanup_paths")
+            id if id == CLEANUP.id => SettingRow::of(&CLEANUP)
                 .body(self.render_cleanup_paths(cx))
                 .source(cleanup)
                 .on_reset(cx.listener(|this, _, _, cx| {
@@ -178,14 +259,9 @@ impl SessionsSection {
                         &this.app,
                         cx,
                     );
-                }))
-                .into_any_element(),
-            bool_row(
-                "continue-interrupted",
-                "Continue interrupted sessions",
-                "When a quit or restart cuts sessions off mid-task, Allele reopens them \
-                 and asks each to carry on, three at a time.",
-                "continue_interrupted_sessions",
+                })),
+            id if id == CONTINUE.id => bool_row(
+                &CONTINUE,
                 self.continue_interrupted_sessions,
                 d.continue_interrupted_sessions,
                 carry_on,
@@ -193,14 +269,8 @@ impl SessionsSection {
                 SettingsAction::UpdateContinueInterrupted,
                 cx,
             ),
-        ];
-
-        let sidebar = vec![
-            bool_row(
-                "promote-attention",
-                "Move sessions that need you to the top",
-                "Waiting for input, or a reply is ready.",
-                "promote_attention_sessions",
+            id if id == PROMOTE.id => bool_row(
+                &PROMOTE,
                 self.promote_attention_sessions,
                 d.promote_attention_sessions,
                 promote,
@@ -208,11 +278,8 @@ impl SessionsSection {
                 SettingsAction::UpdatePromoteAttentionSessions,
                 cx,
             ),
-            ladder_row(
-                "rest-after",
-                "Fade idle sessions after",
-                "The row shows what closing it would lose, then fades. Off turns this off.",
-                "rest_after_hours",
+            id if id == REST.id => ladder_row(
+                &REST,
                 self.rest_after_hours,
                 rest,
                 REST_AFTER_HOURS,
@@ -222,14 +289,8 @@ impl SessionsSection {
                 SettingsAction::UpdateRestAfterHours,
                 cx,
             ),
-        ];
-
-        let this_mac = vec![
-            bool_row(
-                "keep-awake",
-                "Keep this Mac awake while sessions work",
-                "While any session is running or waiting for you. The display still sleeps.",
-                "keep_awake_while_working",
+            id if id == AWAKE.id => bool_row(
+                &AWAKE,
                 self.keep_awake_while_working,
                 d.keep_awake_while_working,
                 awake,
@@ -237,11 +298,8 @@ impl SessionsSection {
                 SettingsAction::UpdateKeepAwake,
                 cx,
             ),
-            bool_row(
-                "usage-counting",
-                "Count time on each tab",
-                "Kept in ~/.allele/tab-usage.json and never sent anywhere.",
-                "usage_counting_enabled",
+            id if id == USAGE.id => bool_row(
+                &USAGE,
                 self.usage_counting_enabled,
                 d.usage_counting_enabled,
                 usage,
@@ -249,12 +307,8 @@ impl SessionsSection {
                 SettingsAction::UpdateUsageCounting,
                 cx,
             ),
-            ladder_row(
-                "park-idle",
-                "Stop idle drawer terminals after",
-                "Kills the dev server, worker or bundler in an idle session's drawer to \
-                 free memory.",
-                "drawer_park_idle_mins",
+            id if id == PARK.id => ladder_row(
+                &PARK,
                 self.drawer_park_idle_mins,
                 park,
                 PARK_IDLE_MINS,
@@ -264,31 +318,35 @@ impl SessionsSection {
                 SettingsAction::UpdateDrawerParkIdleMins,
                 cx,
             ),
-        ];
+            id if id == RETENTION.id => self.retention_row(retention, cx),
+            _ => return None,
+        };
+        Some(row)
+    }
 
-        let archives = vec![self.retention_row(retention, cx)];
-
-        super::row::pane(
+    pub(super) fn render(&self, cx: &mut Context<SettingsWindowState>) -> impl IntoElement {
+        let pane = super::row::pane(
             "sessions-pane",
             "Sessions",
             "How new sessions start, how idle ones fade, and how long discarded ones are kept.",
             super::settings_file_link(cx),
-        )
-        .child(group("New sessions", new_sessions))
-        .child(group("Sidebar", sidebar))
-        .child(group("This Mac", this_mac))
-        .child(group("Archives", archives))
+        );
+        grouped(SETTINGS)
+            .into_iter()
+            .fold(pane, |pane, (heading, specs)| {
+                let rows = specs
+                    .iter()
+                    .filter_map(|spec| self.setting(spec.id, cx))
+                    .map(IntoElement::into_any_element)
+                    .collect();
+                pane.child(group(heading, rows))
+            })
     }
 
-    fn retention_row(&self, source: Source, cx: &mut Context<SettingsWindowState>) -> AnyElement {
+    fn retention_row(&self, source: Source, cx: &mut Context<SettingsWindowState>) -> SettingRow {
         let days_now = self.archive_retention_days;
         let upper = MAX_RETENTION_DAYS_IN_UI.max(days_now);
-        SettingRow::new("archive-retention", "Keep archives for")
-            .help(
-                "A discarded session can be restored until then. Its trash copy is \
-                 deleted with it. Checked at launch and hourly.",
-            )
-            .key("archive_retention_days")
+        SettingRow::of(&RETENTION)
             .control(stepper(
                 "archive-retention",
                 days(days_now),
@@ -303,7 +361,6 @@ impl SessionsSection {
                 let delta = default as i64 - this.sessions.archive_retention_days as i64;
                 this.sessions.set_retention(delta, &this.app, cx);
             }))
-            .into_any_element()
     }
 
     /// Step the retention by `delta` days, within 1 and the larger of the UI
@@ -405,29 +462,23 @@ impl SessionsSection {
 
 /// An on/off row whose switch flips the field `field` picks out and pushes
 /// `action` with the new value; Reset puts `default` back.
-#[allow(clippy::too_many_arguments)]
 fn bool_row(
-    id: &'static str,
-    label: &'static str,
-    help: &'static str,
-    key: &'static str,
+    spec: &'static SettingSpec,
     value: bool,
     default: bool,
     source: Source,
     field: fn(&mut SessionsSection) -> &mut bool,
     action: fn(bool) -> SettingsAction,
     cx: &mut Context<SettingsWindowState>,
-) -> AnyElement {
+) -> SettingRow {
     let set =
         move |this: &mut SettingsWindowState, next: bool, cx: &mut Context<SettingsWindowState>| {
             *field(&mut this.sessions) = next;
             push(action(next), &this.app, cx);
         };
-    SettingRow::new(id, label)
-        .help(help)
-        .key(key)
+    SettingRow::of(spec)
         .control(switch(
-            id,
+            spec.id,
             value,
             cx.listener(move |this, _, _, cx| {
                 let next = !*field(&mut this.sessions);
@@ -436,16 +487,12 @@ fn bool_row(
         ))
         .source(source)
         .on_reset(cx.listener(move |this, _, _, cx| set(this, default, cx)))
-        .into_any_element()
 }
 
 /// A stepper row over the stops in `ladder`; Reset puts `default` back.
 #[allow(clippy::too_many_arguments)]
 fn ladder_row(
-    id: &'static str,
-    label: &'static str,
-    help: &'static str,
-    key: &'static str,
+    spec: &'static SettingSpec,
     value: u64,
     source: Source,
     ladder: &'static [u64],
@@ -454,7 +501,7 @@ fn ladder_row(
     default: u64,
     action: fn(u64) -> SettingsAction,
     cx: &mut Context<SettingsWindowState>,
-) -> AnyElement {
+) -> SettingRow {
     let set =
         move |this: &mut SettingsWindowState, next: u64, cx: &mut Context<SettingsWindowState>| {
             let slot = field(&mut this.sessions);
@@ -471,12 +518,10 @@ fn ladder_row(
     };
     let lowest = ladder.first().copied().unwrap_or(0);
     let highest = ladder.last().copied().unwrap_or(0);
-    SettingRow::new(id, label)
-        .help(help)
-        .key(key)
+    SettingRow::of(spec)
         .new_here()
         .control(stepper(
-            id,
+            spec.id,
             describe(value),
             value > lowest,
             value < highest,
@@ -485,7 +530,6 @@ fn ladder_row(
         ))
         .source(source)
         .on_reset(cx.listener(move |this, _, _, cx| set(this, default, cx)))
-        .into_any_element()
 }
 
 /// Adapt a `(state, cx)` closure to a mouse listener's shape.
