@@ -13,6 +13,8 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+## [0.11.0] - 2026-12-14
+
 ### Added
 - **A project can strip its own build output when a session is discarded (DEV-1473).** Set `session_cleanup_paths` in a project's settings (for example `["build"]`) and those paths are removed alongside the global list, after cloning and from the trash copy of a discarded workspace. A porch workspace's 13 GB `build/` no longer sits in trash. Restore reads the archive, never the trash copy, so nothing is lost.
 - **A discarded workspace's trash copy now keeps only what git cannot restore (DEV-1473).** When the session was fully archived, its copy in `~/.allele/trash` is stripped to git-ignored local state such as `.env` and local databases, plus `.git`. Tracked files, build output, `node_modules` and `vendor` are removed, since restore gets all of them from the archive and the project. If the archive could not be confirmed complete, the copy is kept whole apart from the cleanup paths.
@@ -705,7 +707,8 @@ merge batch. Core proof-of-concept complete and runnable.
   browser with merge/delete actions.
 - Per-session drawer terminal panel and auto-naming of sessions from the first prompt.
 
-[Unreleased]: https://github.com/devergehq/allele/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/devergehq/allele/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/devergehq/allele/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/devergehq/allele/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/devergehq/allele/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/devergehq/allele/compare/v0.7.2...v0.8.0
