@@ -197,16 +197,9 @@ First build is slow (~5-10 minutes) because GPUI and alacritty_terminal are larg
 
 Tagged releases are published on the **[GitHub Releases page](https://github.com/devergehq/allele/releases)**, each carrying an auto-generated changelog and a pre-built macOS app bundle (`Allele-<version>-macos.zip`). See [CHANGELOG.md](CHANGELOG.md) for curated highlights and [RELEASING.md](RELEASING.md) for how releases are cut and versioned.
 
-**Binaries are ad-hoc signed but not yet notarised** (pre-alpha), so macOS Gatekeeper shows a one-time warning on first launch. It's expected — pick either route:
+**Releases are signed with Developer ID and notarised by Apple** (from v0.11.0), so you download the zip, unzip it, drag **Allele** to `/Applications` and double-click it. There is no Gatekeeper warning. On first launch macOS may ask for permissions, for example access to the folders your sessions work in.
 
-- **Fastest (Terminal)** — clear the download quarantine, then open normally:
-  ```sh
-  xattr -dr com.apple.quarantine /path/to/Allele.app
-  open /path/to/Allele.app
-  ```
-- **Finder** — double-click **Allele**, dismiss the warning, then open **System Settings → Privacy & Security**, scroll to the bottom, and click **Open Anyway** (macOS 15 Sequoia removed the old right-click → Open shortcut).
-
-Requires macOS 14+ on Apple silicon. Notarised builds (double-click, no prompt) are planned for the beta milestone. If you'd rather build it yourself, see [Building from source](#building-from-source) above.
+Requires macOS 14+ on Apple silicon. If you'd rather build it yourself, see [Building from source](#building-from-source) above. Builds from source are ad-hoc signed.
 
 ## Project status
 
