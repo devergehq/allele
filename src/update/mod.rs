@@ -1,0 +1,637 @@
+//! Allele updates itself from GitHub Releases (DEV-1494).
+//!
+//! It checks at launch and every six hours, downloads and verifies a newer
+//! release in the background, and stages it. A staged update is installed
+//! when Allele quits, by a detached helper that swaps the app once the
+//! process has exited. Allele never restarts on its own while a session is
+//! busy: the "Update now?" prompt appears only when nothing is running, and
+//! "Quit and update" asks before it interrupts anything.
+//!
+//! The updater is on only in a build CI stamped with an update channel
+//! (`ALLELE_UPDATE_CHANNEL`, set in `release.yml`) whose running bundle is
+//! signed by our Apple team. `cargo run` and `bundle-mac.sh` builds never
+//! check.
+//!
+//! - [`release`]: which release to take (pure).
+//! - [`verify`]: sha256, signature and version checks.
+//! - [`policy`]: busy/idle and when to prompt (pure).
+//! - [`check`]: one check, download and verification (blocking).
+//! - [`install`]: install location and the swap helper.
+//! - [`ui`]: the prompt, the pill and the Settings card.
+//!
+//! Testing the swap without a release: in a debug build,
+//! `ALLELE_UPDATE_TEST_ZIP=/path/Allele-vX.Y.Z-macos.zip` (with its `.sha256`
+//! beside it) turns the updater on with that zip as the only source, and
+//! skips the team check. `ALLELE_UPDATE_TEST_AUTO=update-now` (or `quit`)
+//! then acts on the staged update without a click. Release builds ignore both
+//! variables.
+
+pub(crate) mod check;
+pub(crate) mod install;
+pub(crate) mod policy;
+pub(crate) mod release;
+pub(crate) mod ui;
+pub(crate) mod verify;
+
+use std::path::PathBuf;
+use std::time::{Duration, Instant, SystemTime};
+
+use gpui::{actions, App, Context};
+use tracing::{info, warn};
+
+use crate::app_state::AppState;
+use check::{Outcome, Source, Staged};
+use install::LocationProblem;
+use policy::{ForceStep, PromptPolicy};
+use release::Version;
+
+actions!(
+    allele,
+    [
+        QuitAndUpdate,
+        UpdateNow,
+        UpdateLater,
+        ShowUpdate,
+        ConfirmQuitAndUpdate,
+        CancelQuitAndUpdate,
+        OpenReleaseNotes
+    ]
+);
+
+/// The update channel CI stamped in at compile time. `None` in every local
+/// build, which keeps the updater off.
+const CHANNEL: Option<&str> = option_env!("ALLELE_UPDATE_CHANNEL");
+
+/// Debug builds only: a local zip to update from (see the module docs).
+pub(crate) const TEST_ZIP_ENV: &str = "ALLELE_UPDATE_TEST_ZIP";
+
+/// Debug builds with [`TEST_ZIP_ENV`] only: once the test zip is staged, act
+/// as if the user chose `update-now` (Update now) or `quit` (⌘Q), so the
+/// swap can be exercised without clicking.
+pub(crate) const TEST_AUTO_ENV: &str = "ALLELE_UPDATE_TEST_AUTO";
+
+/// How often to check GitHub.
+const CHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
+
+/// How often the updater looks at session state and whether a check is due.
+const TICK: Duration = Duration::from_secs(1);
+
+/// Why the updater is off.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Off {
+    /// No update channel was stamped in: a local build.
+    Development,
+    /// Not running from an `.app` bundle.
+    NoBundle,
+    /// The running bundle is not signed by our team.
+    NotTeamSigned,
+    /// Running from somewhere Allele cannot replace itself.
+    Location(LocationProblem),
+}
+
+/// Whether the updater is on.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) enum Gate {
+    /// Not decided yet (the signature check runs off the main thread).
+    #[default]
+    Pending,
+    On {
+        source: Source,
+        /// The installed bundle the helper replaces.
+        bundle: PathBuf,
+    },
+    Off(Off),
+}
+
+/// The last check's result, for Settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum LastResult {
+    UpToDate,
+    Incomplete(Version),
+    Failed(String),
+}
+
+/// The updater's state, held on `AppState`.
+#[derive(Debug, Default)]
+pub(crate) struct Updater {
+    gate: Gate,
+    checking: bool,
+    check_requested: bool,
+    last_check: Option<SystemTime>,
+    last_check_at: Option<Instant>,
+    last_result: Option<LastResult>,
+    staged: Option<Staged>,
+    prompt: PromptPolicy,
+    /// Busy sessions at the last tick.
+    busy: usize,
+    /// "Quit and update" is waiting for a yes to interrupt busy sessions.
+    confirming: bool,
+    /// Relaunch after the swap: set by "Update now" and "Quit and update",
+    /// not by a plain ⌘Q.
+    relaunch: bool,
+}
+
+impl Updater {
+    pub(crate) fn staged_version(&self) -> Option<Version> {
+        self.staged.as_ref().map(|s| s.version)
+    }
+
+    pub(crate) fn is_staged(&self) -> bool {
+        self.staged.is_some()
+    }
+
+    /// Whether the "Update now?" prompt is showing.
+    pub(crate) fn prompt_visible(&self) -> bool {
+        !self.confirming && self.prompt.should_show(self.is_staged(), self.busy)
+    }
+
+    /// Whether the "N sessions will be interrupted" confirmation is showing.
+    pub(crate) fn confirming(&self) -> bool {
+        self.confirming && self.is_staged()
+    }
+
+    pub(crate) fn busy(&self) -> usize {
+        self.busy
+    }
+
+    /// Where the "Release notes" link goes.
+    pub(crate) fn release_url(&self) -> String {
+        self.staged
+            .as_ref()
+            .map(|s| s.release_url.clone())
+            .unwrap_or_else(release::releases_page)
+    }
+
+    /// Whether the updater is off because of where Allele is installed.
+    pub(crate) fn location_problem(&self) -> Option<&LocationProblem> {
+        match &self.gate {
+            Gate::Off(Off::Location(p)) => Some(p),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn can_check(&self) -> bool {
+        matches!(self.gate, Gate::On { .. }) && !self.checking
+    }
+
+    /// Ask for a check on the next tick (Settings → Check for updates).
+    pub(crate) fn request_check(&mut self) {
+        if matches!(self.gate, Gate::On { .. }) {
+            self.check_requested = true;
+        }
+    }
+
+    pub(crate) fn last_check(&self) -> Option<SystemTime> {
+        self.last_check
+    }
+
+    fn check_is_due(&self, now: Instant) -> bool {
+        matches!(self.gate, Gate::On { .. })
+            && !self.checking
+            && (self.check_requested
+                || self
+                    .last_check_at
+                    .is_none_or(|t| now.saturating_duration_since(t) >= CHECK_EVERY))
+    }
+
+    /// One line on what the updater is doing, for Settings.
+    pub(crate) fn status_line(&self) -> String {
+        match &self.gate {
+            Gate::Pending => return "Checking whether this copy can update itself\u{2026}".into(),
+            Gate::Off(Off::Development) => {
+                return "Updates are off in development builds.".into();
+            }
+            Gate::Off(Off::NoBundle) => {
+                return "Updates are off: Allele is not running from an app bundle.".into();
+            }
+            Gate::Off(Off::NotTeamSigned) => {
+                return "Updates are off: this copy is not signed by Deverge.".into();
+            }
+            Gate::Off(Off::Location(_)) => return ui::MOVE_TO_APPLICATIONS.into(),
+            Gate::On { .. } => {}
+        }
+        if self.checking {
+            return "Checking for updates\u{2026}".into();
+        }
+        if let Some(v) = self.staged_version() {
+            return format!("Allele v{v} is ready. It installs when you quit.");
+        }
+        match &self.last_result {
+            None => "Not checked yet.".into(),
+            Some(LastResult::UpToDate) => "Allele is up to date.".into(),
+            Some(LastResult::Incomplete(v)) => {
+                format!("v{v} is still being published. It downloads on the next check.")
+            }
+            Some(LastResult::Failed(why)) => format!("The last check failed: {why}"),
+        }
+    }
+
+    /// Fold in a check's result. Returns whether the staged update changed.
+    fn apply(&mut self, outcome: Outcome) -> bool {
+        self.checking = false;
+        self.last_check = Some(SystemTime::now());
+        self.last_check_at = Some(Instant::now());
+        match outcome {
+            Outcome::Staged(staged) => {
+                self.staged = Some(staged);
+                self.last_result = None;
+                return true;
+            }
+            Outcome::AlreadyStaged => self.last_result = None,
+            Outcome::UpToDate => self.last_result = Some(LastResult::UpToDate),
+            Outcome::Incomplete(v) => self.last_result = Some(LastResult::Incomplete(v)),
+            // A failed check keeps whatever is already staged: it was verified.
+            Outcome::Failed(why) => self.last_result = Some(LastResult::Failed(why)),
+        }
+        false
+    }
+
+    /// The helper to start at quit, if an update is staged.
+    fn swap_request(&self) -> Option<install::SwapRequest> {
+        let Gate::On { bundle, .. } = &self.gate else {
+            return None;
+        };
+        let staged = self.staged.as_ref()?;
+        let root = check::cache_root()?;
+        let log = crate::paths::logs_dir()
+            .filter(|d| d.is_dir())
+            .unwrap_or_else(|| root.clone())
+            .join("update.log");
+        Some(install::SwapRequest {
+            pid: std::process::id(),
+            target: bundle.clone(),
+            staged: staged.app.clone(),
+            relaunch: self.relaunch,
+            script: root.join("apply-update.sh"),
+            log,
+        })
+    }
+}
+
+/// Decide whether the updater is on. Blocking: runs `codesign`.
+fn decide_gate() -> Gate {
+    let test_zip = cfg!(debug_assertions)
+        .then(|| std::env::var_os(TEST_ZIP_ENV))
+        .flatten()
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    let source = match (test_zip, CHANNEL) {
+        (Some(zip), _) => Source::LocalZip(zip),
+        (None, Some(_)) => Source::GitHub,
+        (None, None) => return Gate::Off(Off::Development),
+    };
+    let Some(bundle) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| install::bundle_of(&exe))
+    else {
+        return Gate::Off(Off::NoBundle);
+    };
+    if source == Source::GitHub {
+        if let Err(e) = verify::codesign_verify(&bundle, Some(&verify::requirement())) {
+            info!("update: off, {e}");
+            return Gate::Off(Off::NotTeamSigned);
+        }
+    }
+    if let Some(problem) = install::location_problem(&bundle, install::is_writable(&bundle)) {
+        info!(
+            "update: off, cannot replace {} ({problem:?})",
+            bundle.display()
+        );
+        return Gate::Off(Off::Location(problem));
+    }
+    Gate::On { source, bundle }
+}
+
+/// Start the updater for the life of the app. Called once at launch.
+pub(crate) fn spawn(cx: &mut Context<AppState>) {
+    // Install on quit: every quit path ends in `App::shutdown`, which runs
+    // these observers. The helper is started synchronously; the observer's
+    // future has nothing left to do.
+    cx.on_app_quit(|state: &mut AppState, _cx| {
+        if let Some(req) = state.update.swap_request() {
+            match install::spawn_helper(&req) {
+                Ok(()) => info!(
+                    "update: helper started to install {} over {} (relaunch: {})",
+                    req.staged.display(),
+                    req.target.display(),
+                    req.relaunch
+                ),
+                Err(e) => warn!("update: could not start the helper: {e}"),
+            }
+        }
+        async {}
+    })
+    .detach();
+
+    cx.spawn(async move |this, cx| {
+        let gate = cx
+            .background_executor()
+            .spawn(async move { decide_gate() })
+            .await;
+        info!("update: {gate:?} (channel {CHANNEL:?})");
+        let alive = this.update(cx, |state: &mut AppState, cx| {
+            state.update.gate = gate;
+            refresh_settings_window(state, cx);
+            cx.notify();
+        });
+        if alive.is_err() {
+            return;
+        }
+        loop {
+            cx.background_executor().timer(TICK).await;
+            let Ok(job) = this.update(cx, tick) else {
+                break;
+            };
+            let Some((source, current, staged)) = job else {
+                continue;
+            };
+            let outcome = cx
+                .background_executor()
+                .spawn(async move { check::run(&source, current, staged) })
+                .await;
+            let alive = this.update(cx, |state: &mut AppState, cx| {
+                if state.update.apply(outcome) {
+                    crate::mac_menu::set_menus(cx, true);
+                    test_auto(state, cx);
+                }
+                refresh_settings_window(state, cx);
+                cx.notify();
+            });
+            if alive.is_err() {
+                break;
+            }
+        }
+    })
+    .detach();
+}
+
+/// One tick: track busy sessions for the prompt, and start a check when one
+/// is due. Returns the check to run off the main thread.
+fn tick(
+    state: &mut AppState,
+    cx: &mut Context<AppState>,
+) -> Option<(Source, Version, Option<Version>)> {
+    let busy = policy::busy_count(
+        state
+            .projects
+            .iter()
+            .flat_map(|p| &p.sessions)
+            .map(|s| s.status),
+    );
+    let now = Instant::now();
+    let u = &mut state.update;
+    let shown = (u.prompt_visible(), u.confirming(), u.busy);
+    u.busy = busy;
+    u.prompt.observe(busy, now);
+    if shown != (u.prompt_visible(), u.confirming(), u.busy) {
+        cx.notify();
+    }
+    if !u.check_is_due(now) {
+        return None;
+    }
+    let Gate::On { source, .. } = &u.gate else {
+        return None;
+    };
+    let source = source.clone();
+    let current = Version::current()?;
+    u.checking = true;
+    u.check_requested = false;
+    let staged = u.staged_version();
+    refresh_settings_window(state, cx);
+    Some((source, current, staged))
+}
+
+/// Redraw the Settings window, whose General pane shows the updater's status.
+fn refresh_settings_window(state: &AppState, cx: &mut App) {
+    if let Some(window) = state.settings_window {
+        window.update(cx, |_, _, cx| cx.notify()).ok();
+    }
+}
+
+/// The debug-only [`TEST_AUTO_ENV`] hook. Does nothing unless the update came
+/// from a local test zip, which only a debug build accepts.
+fn test_auto(state: &mut AppState, cx: &mut Context<AppState>) {
+    let local = matches!(
+        state.update.gate,
+        Gate::On {
+            source: Source::LocalZip(_),
+            ..
+        }
+    );
+    if !cfg!(debug_assertions) || !local {
+        return;
+    }
+    match std::env::var(TEST_AUTO_ENV).as_deref() {
+        Ok("update-now") => {
+            info!("update: {TEST_AUTO_ENV}=update-now");
+            quit_and_update(state, cx);
+        }
+        Ok("quit") => {
+            info!("update: {TEST_AUTO_ENV}=quit");
+            cx.defer(|cx| cx.dispatch_action(&crate::Quit));
+        }
+        _ => {}
+    }
+}
+
+/// Quit so the helper swaps the update in and relaunches. Everything that was
+/// open reopens, and a session cut off mid-task is marked interrupted by quit,
+/// as after any quit.
+fn quit_for_update(state: &mut AppState, cx: &mut Context<AppState>) {
+    state.update.confirming = false;
+    state.update.relaunch = true;
+    // Reopen regardless of the quit banner's tick: the confirmation promised
+    // the sessions resume after the update.
+    state.record_quit_reopening(true);
+    state.flush_persistence_blocking();
+    crate::dispatch::server::cleanup();
+    cx.quit();
+}
+
+/// "Quit and update" and "Update now": straight away when nothing is busy,
+/// otherwise after a confirmation.
+fn quit_and_update(state: &mut AppState, cx: &mut Context<AppState>) {
+    if !state.update.is_staged() {
+        return;
+    }
+    let busy = state.update.busy;
+    match policy::force_step(busy) {
+        ForceStep::QuitNow => quit_for_update(state, cx),
+        ForceStep::Confirm(_) => {
+            state.update.confirming = true;
+            cx.notify();
+        }
+    }
+}
+
+/// Register the updater's App-scope action handlers. Called once at launch.
+pub(crate) fn register_actions(cx: &mut Context<AppState>) {
+    type Handler = fn(&mut AppState, &mut Context<AppState>);
+    let handle = cx.entity().downgrade();
+    let run = move |f: Handler| {
+        let handle = handle.clone();
+        move |cx: &mut App| {
+            handle.update(cx, f).ok();
+        }
+    };
+    let quit = run(quit_and_update);
+    App::on_action::<QuitAndUpdate>(cx, move |_, cx| quit(cx));
+    let now = run(quit_and_update);
+    App::on_action::<UpdateNow>(cx, move |_, cx| now(cx));
+    let confirm = run(quit_for_update);
+    App::on_action::<ConfirmQuitAndUpdate>(cx, move |_, cx| confirm(cx));
+    let cancel = run(|state, cx| {
+        state.update.confirming = false;
+        cx.notify();
+    });
+    App::on_action::<CancelQuitAndUpdate>(cx, move |_, cx| cancel(cx));
+    let later = run(|state, cx| {
+        state.update.prompt.later(Instant::now());
+        cx.notify();
+    });
+    App::on_action::<UpdateLater>(cx, move |_, cx| later(cx));
+    // The pill: the prompt when nothing is busy, else the Quit and update
+    // confirmation.
+    let show = run(|state, cx| {
+        if state.update.busy == 0 {
+            state.update.prompt.unsnooze();
+            state.update.confirming = false;
+        } else {
+            state.update.confirming = true;
+        }
+        cx.notify();
+    });
+    App::on_action::<ShowUpdate>(cx, move |_, cx| show(cx));
+    let notes = run(|state, _cx| {
+        state.platform.shell.open_url(&state.update.release_url());
+    });
+    App::on_action::<OpenReleaseNotes>(cx, move |_, cx| notes(cx));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn on() -> Updater {
+        Updater {
+            gate: Gate::On {
+                source: Source::GitHub,
+                bundle: PathBuf::from("/Applications/Allele.app"),
+            },
+            ..Default::default()
+        }
+    }
+
+    fn staged(v: &str) -> Staged {
+        Staged {
+            version: Version::parse(v).unwrap_or_else(|| panic!("{v}")),
+            app: PathBuf::from("/cache/Allele.app"),
+            release_url: "https://example/r".into(),
+        }
+    }
+
+    #[test]
+    fn a_development_build_is_off_and_never_checks() {
+        // `cargo test` builds without ALLELE_UPDATE_CHANNEL, like every
+        // local build, and without the test zip variable.
+        if std::env::var_os(TEST_ZIP_ENV).is_none() {
+            assert_eq!(CHANNEL, None);
+            assert_eq!(decide_gate(), Gate::Off(Off::Development));
+        }
+        let mut u = Updater {
+            gate: Gate::Off(Off::Development),
+            ..Default::default()
+        };
+        u.request_check();
+        assert!(!u.check_is_due(Instant::now()));
+        assert_eq!(u.status_line(), "Updates are off in development builds.");
+    }
+
+    #[test]
+    fn checks_run_at_launch_then_every_six_hours() {
+        let mut u = on();
+        let t0 = Instant::now();
+        assert!(u.check_is_due(t0), "first tick checks");
+        u.last_check_at = Some(t0);
+        assert!(!u.check_is_due(t0 + Duration::from_secs(5 * 3600)));
+        assert!(u.check_is_due(t0 + CHECK_EVERY));
+        u.request_check();
+        assert!(u.check_is_due(t0), "Check for updates checks now");
+        u.checking = true;
+        assert!(!u.check_is_due(t0 + CHECK_EVERY), "one check at a time");
+    }
+
+    #[test]
+    fn a_staged_update_survives_a_later_failed_check() {
+        let mut u = on();
+        assert!(u.apply(Outcome::Staged(staged("0.12.0"))));
+        assert!(!u.apply(Outcome::Failed("offline".into())));
+        assert_eq!(
+            u.staged_version().map(|v| v.to_string()).as_deref(),
+            Some("0.12.0")
+        );
+        assert_eq!(
+            u.status_line(),
+            "Allele v0.12.0 is ready. It installs when you quit."
+        );
+    }
+
+    #[test]
+    fn a_failed_check_says_why() {
+        let mut u = on();
+        u.apply(Outcome::Failed("sha256 mismatch".into()));
+        assert_eq!(u.status_line(), "The last check failed: sha256 mismatch");
+        assert!(!u.is_staged());
+    }
+
+    #[test]
+    fn nothing_is_installed_at_quit_without_a_staged_update() {
+        assert!(on().swap_request().is_none());
+        let off = Updater {
+            gate: Gate::Off(Off::Development),
+            staged: Some(staged("0.12.0")),
+            ..Default::default()
+        };
+        assert!(off.swap_request().is_none());
+    }
+
+    #[test]
+    fn a_plain_quit_installs_without_relaunching() {
+        let mut u = on();
+        u.apply(Outcome::Staged(staged("0.12.0")));
+        let req = u.swap_request();
+        assert_eq!(req.as_ref().map(|r| r.relaunch), Some(false));
+        assert_eq!(
+            req.map(|r| r.target),
+            Some(PathBuf::from("/Applications/Allele.app"))
+        );
+        u.relaunch = true;
+        assert_eq!(u.swap_request().map(|r| r.relaunch), Some(true));
+    }
+
+    #[test]
+    fn the_prompt_waits_for_idle_and_gives_way_to_the_confirmation() {
+        let mut u = on();
+        u.apply(Outcome::Staged(staged("0.12.0")));
+        assert!(u.prompt_visible());
+        u.busy = 1;
+        assert!(!u.prompt_visible());
+        u.busy = 0;
+        u.confirming = true;
+        assert!(!u.prompt_visible());
+        assert!(u.confirming());
+    }
+
+    #[test]
+    fn a_misplaced_copy_says_move_to_applications() {
+        let u = Updater {
+            gate: Gate::Off(Off::Location(LocationProblem::Translocated)),
+            ..Default::default()
+        };
+        assert_eq!(
+            u.status_line(),
+            "Move Allele to Applications to get updates."
+        );
+        assert!(u.location_problem().is_some());
+    }
+}

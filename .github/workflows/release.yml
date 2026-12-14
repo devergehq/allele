@@ -90,6 +90,10 @@ jobs:
             ${{ runner.os }}-cargo-release-
 
       - name: Build and bundle Allele.app
+        env:
+          # Compiled in with option_env! (DEV-1494): turns the in-app updater
+          # on. Local builds never set it, so they never update themselves.
+          ALLELE_UPDATE_CHANNEL: stable
         run: |
           set -euo pipefail
           chmod +x script/bundle-mac.sh
