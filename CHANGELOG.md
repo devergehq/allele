@@ -12,11 +12,13 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 ## [Unreleased]
 
 Changes on `master` awaiting the next tagged release.
+### Fixed
+- **Nothing behind Allele's window shows through the sidebar any more (DEV-1522, DEV-1490).** The sidebar was 85% opaque over the blurred window, so every strip without a fill of its own let the window behind it show through. That covered the header beside the traffic lights, the search row, the "Put N to rest" strip and the space under the list. Over a white window the header and the rest strip's grey text washed out. The sidebar is now an opaque fill, the same colour as its rows, in light and dark.
+
 
 ## [0.13.1] - 2026-12-15
 
 ### Fixed
-- **Nothing behind Allele's window shows through the sidebar any more (DEV-1522, DEV-1490).** The sidebar was 85% opaque over the blurred window, so every strip without a fill of its own let the window behind it show through. That covered the header beside the traffic lights, the search row, the "Put N to rest" strip and the space under the list. Over a white window the header and the rest strip's grey text washed out. The sidebar is now an opaque fill, the same colour as its rows, in light and dark.
 - **Sessions a quit cut off mid-task now actually carry on when Allele reopens (DEV-1516).** In 0.12.2 and 0.13.0 the carry-on from DEV-1499 never prompted anything: its list of sessions was dropped on the first render, before the reopen had added any to it, so every interrupted session came back "interrupted by quit · waiting for you". Carry-on now stays in place while the reopen is still starting sessions. Sessions you started yourself carry on as well as dispatched ones. The log says once at launch whether carry-on is armed and for how many sessions.
 
 ## [0.13.0] - 2026-12-15
