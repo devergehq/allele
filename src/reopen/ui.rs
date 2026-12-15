@@ -58,6 +58,16 @@ pub(crate) struct ReopenState {
     /// The last run went down soon after carrying sessions on, so this
     /// launch does not carry any on (DEV-1501).
     crash_loop: bool,
+    /// Tests only: the queue treats each resume as started (the session goes
+    /// Running) without spawning a PTY, so a real launch's order can be
+    /// driven end to end.
+    #[cfg(test)]
+    fake_resume: bool,
+    /// Tests only: each carry-on prompt sent, and how it was answered.
+    #[cfg(test)]
+    carry_on_sent: Vec<String>,
+    #[cfg(test)]
+    carry_on_answers: Vec<(String, crate::dispatch::protocol::Response)>,
 }
 
 impl Default for ReopenState {
@@ -79,6 +89,12 @@ impl Default for ReopenState {
             carry_on: None,
             carried_on_at: None,
             crash_loop: false,
+            #[cfg(test)]
+            fake_resume: false,
+            #[cfg(test)]
+            carry_on_sent: Vec::new(),
+            #[cfg(test)]
+            carry_on_answers: Vec::new(),
         }
     }
 }
@@ -365,8 +381,18 @@ impl AppState {
                     carry_on::CRASH_WINDOW.as_secs()
                 );
             }
+            let mid_task = self.reopen.batch.mid_task.len();
             if carry && self.reopen.carry_on.is_none() {
                 self.reopen.carry_on = Some(CarryOn::default());
+                tracing::info!(
+                    "reopen: carry-on armed for {mid_task} mid-task session(s); each is \
+                     prompted once its agent is up"
+                );
+            } else if !carry && mid_task > 0 {
+                tracing::info!(
+                    "reopen: carry-on not armed; {mid_task} mid-task session(s) reopen \
+                     waiting for you"
+                );
             }
         }
         self.drive_carry_on(cx);
@@ -440,6 +466,14 @@ impl AppState {
             } else {
                 ResumeMode::Background
             };
+            #[cfg(test)]
+            let started = if self.reopen.fake_resume {
+                session.set_status(SessionStatus::Running);
+                true
+            } else {
+                self.resume_session(cursor, mode, window, cx)
+            };
+            #[cfg(not(test))]
             let started = self.resume_session(cursor, mode, window, cx);
             if started && mode == ResumeMode::Foreground {
                 // As the launch auto-resume did through its action.
@@ -511,6 +545,8 @@ impl AppState {
         while let Some(id) = c.take_next(now) {
             sent = true;
             tracing::info!("reopen: prompting {id} to carry on after the restart");
+            #[cfg(test)]
+            self.reopen.carry_on_sent.push(id.clone());
             cx.spawn(async move |this, cx| {
                 let response = crate::dispatch::manage::prompt_session(
                     id.clone(),
@@ -528,12 +564,19 @@ impl AppState {
                     if let Some(c) = state.reopen.carry_on.as_mut() {
                         c.answered(&id, outcome, Instant::now());
                     }
+                    #[cfg(test)]
+                    state.reopen.carry_on_answers.push((id.clone(), response));
                     cx.notify();
                 });
             })
             .detach();
         }
-        self.reopen.carry_on = (!c.is_finished()).then_some(c);
+        // Kept while the reopen queue runs, empty or not: the queue adds the
+        // mid-task sessions as it starts them, after this first runs. An
+        // empty list reads as finished, so dropping it here dropped carry-on
+        // before it had anything to send (DEV-1516).
+        let queue_running = self.reopen.queue.is_some();
+        self.reopen.carry_on = (queue_running || !c.is_finished()).then_some(c);
         if sent {
             self.mark_carried_on(cx);
         }
@@ -1698,6 +1741,108 @@ mod tests {
             state.drive_reopen(window, cx);
             assert!(!state.reopen.is_carrying_on("run"));
             assert!(state.reopen.carry_on.is_none(), "nothing left to send");
+        });
+    }
+
+    /// DEV-1516: a real launch in its real order. The Reopen plan arms
+    /// carry-on with nothing in it, the first drive runs before any session
+    /// has started, and only then does the queue add the mid-task sessions.
+    /// Carry-on must still be there to take them, and each is prompted once
+    /// its SessionStart says the agent is up — a session a person started as
+    /// well as a dispatched one: Allele prompts any session, where an agent
+    /// may prompt only those agents created.
+    #[gpui::test]
+    fn a_real_launch_prompts_its_mid_task_sessions_to_carry_on(cx: &mut TestAppContext) {
+        use crate::dispatch::protocol::{ErrorCode, Response};
+        use crate::session::SessionOrigin;
+
+        let fx = fleet(cx);
+        fx.update(cx, |state, _w, _cx| {
+            for s in &mut state.projects[0].sessions {
+                s.set_status(SessionStatus::Suspended);
+            }
+            // "run" a person started; "idle" another session dispatched.
+            state.projects[0].sessions[1].origin = SessionOrigin::Dispatched {
+                by_session_id: "boss".into(),
+                by_label: "boss".into(),
+                depth: 1,
+            };
+        });
+        assert!(fx.update(cx, |state, _w, _cx| {
+            !state.projects[0].sessions[0].origin.is_dispatched()
+        }));
+        launch_reopening(
+            &fx,
+            Batch {
+                ids: ids(&["run", "idle"]),
+                mid_task: ids(&["run", "idle"]),
+                carry_on: Some(true),
+                ..Batch::default()
+            },
+            None,
+            cx,
+        );
+        fx.update(cx, |state, window, cx| {
+            state.reopen.fake_resume = true;
+            assert!(state.reopen.carry_on.is_none(), "armed by the first drive");
+
+            // First render: arms carry-on, then starts the queue.
+            state.drive_reopen(window, cx);
+            for id in ["run", "idle"] {
+                let s = state.projects[0]
+                    .sessions
+                    .iter()
+                    .find(|s| s.id == id)
+                    .unwrap();
+                assert_eq!(s.status, SessionStatus::Running, "{id} reopened");
+                assert!(s.interrupted_by_quit.is_some(), "{id} marked mid-task");
+                assert!(
+                    state.reopen.is_carrying_on(id),
+                    "carry-on survives until the queue has added {id}"
+                );
+            }
+            assert!(state.reopen.carry_on_sent.is_empty(), "agents not up yet");
+
+            // A render before the agents report in changes nothing.
+            state.drive_reopen(window, cx);
+            assert!(state.reopen.carry_on_sent.is_empty());
+            assert!(state.reopen.is_carrying_on("run"));
+            assert!(state.reopen.is_carrying_on("idle"));
+
+            // `claude --resume` comes back in both.
+            state.apply_hook_event(hook("run", "session_start"), cx);
+            state.apply_hook_event(hook("idle", "session_start"), cx);
+            state.drive_reopen(window, cx);
+            let mut sent = state.reopen.carry_on_sent.clone();
+            sent.sort();
+            assert_eq!(sent, ids(&["idle", "run"]), "both were prompted");
+            assert!(
+                state.reopen.carried_on_at.is_some(),
+                "and the mark is on disk"
+            );
+        });
+
+        // Both sends reached the session itself. Neither was refused as not
+        // dispatched, the answer an agent's prompt gets for "run". (With no
+        // PTY here the send stops at the terminal gate instead.)
+        cx.run_until_parked();
+        fx.update(cx, |state, _w, _cx| {
+            let answers = &state.reopen.carry_on_answers;
+            let mut answered: Vec<_> = answers.iter().map(|(id, _)| id.clone()).collect();
+            answered.sort();
+            assert_eq!(answered, ids(&["idle", "run"]));
+            for (id, response) in answers {
+                assert!(
+                    !matches!(
+                        response,
+                        Response::Error {
+                            code: ErrorCode::NotDispatched | ErrorCode::SessionNotFound,
+                            ..
+                        }
+                    ),
+                    "{id}: {response:?}"
+                );
+            }
         });
     }
 

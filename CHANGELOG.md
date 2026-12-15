@@ -13,6 +13,9 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+### Fixed
+- **Sessions a quit cut off mid-task now actually carry on when Allele reopens (DEV-1516).** In 0.12.2 and 0.13.0 the carry-on from DEV-1499 never prompted anything: its list of sessions was dropped on the first render, before the reopen had added any to it, so every interrupted session came back "interrupted by quit · waiting for you". Carry-on now stays in place while the reopen is still starting sessions. Sessions you started yourself carry on as well as dispatched ones. The log says once at launch whether carry-on is armed and for how many sessions.
+
 ## [0.13.0] - 2026-12-15
 
 ### Added
