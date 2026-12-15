@@ -1503,9 +1503,8 @@ impl Render for AppState {
         // Outer non-flex container that hosts the flex row AND the drag overlay.
         // Keeping the overlay OUTSIDE the flex container ensures Taffy's layout
         // engine doesn't try to allocate flex space to an absolutely-positioned element.
-        // No window-wide opaque bg: the blurred window background shows
-        // through the translucent sidebar; the content column paints its own
-        // opaque base so terminal/content legibility is untouched.
+        // No window-wide bg here: the sidebar and the content column each
+        // paint their own opaque fill (DEV-1522).
         let mut flex_row = div()
             .id("app-root")
             .flex()
@@ -1520,7 +1519,13 @@ impl Render for AppState {
                     .w(px(sidebar_w))
                     .flex_shrink_0()
                     .h_full()
-                    .bg(with_alpha(theme().bg_surface, 0.85))
+                    // Opaque, so nothing behind the window shows through
+                    // (DEV-1522, DEV-1490). It was 85% over the blurred
+                    // window, and every strip without its own fill (this
+                    // header beside the traffic lights, the search row, the
+                    // rest strip, the space under the list) let a light
+                    // window behind Allele bloom through and wash out text.
+                    .bg(theme().bg_surface)
                     .border_r_1()
                     .border_color(theme().border_subtle)
                     .font_family(crate::theme::FONT_UI)
