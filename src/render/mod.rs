@@ -1545,12 +1545,9 @@ impl Render for AppState {
                                     .flex_row()
                                     .items_center()
                                     .gap(px(8.0))
-                                    .child(
-                                        div()
-                                            .text_size(px(13.0))
-                                            .font_weight(FontWeight::BOLD)
-                                            .child("Allele"),
-                                    )
+                                    // The workspace's name, in its colour,
+                                    // opens its menu (DEV-1506, DEV-1507).
+                                    .child(self.render_workspace_pill(cx))
                                     // Two identical windows side by side is its
                                     // own hazard, so a redirected root says so
                                     // where the eye already is (DEV-487).
@@ -2062,103 +2059,10 @@ impl Render for AppState {
                     );
                 }
 
-                // --- Reopening sessions after a relaunch (DEV-1449). Drawn
-                // before the quit banner so that one stays on top. ---
+                // --- Reopening sessions after a relaunch (DEV-1449). The quit
+                // confirmation is a dialog in the top layer (DEV-1507). ---
                 if let Some(notice) = self.render_reopen_notice(cx) {
                     main_area = main_area.child(notice);
-                }
-
-                // --- Quit confirmation banner (absolute overlay at top) ---
-                if self.confirming.quit {
-                    // Every session whose agent is up — the same count the
-                    // tick offers to reopen (DEV-1449).
-                    let active_count = self.quit_banner_ids().len();
-                    let reopen_tick = self.render_reopen_tick(active_count, cx);
-                    // Beside it, one quit's opt-out from carrying on (DEV-1499).
-                    let carry_on_tick = self.render_carry_on_tick(cx);
-                    let label = crate::reopen::ui::quit_banner_label(active_count);
-                    main_area = main_area.child(
-                        div()
-                            .absolute()
-                            .top(px(0.0))
-                            .left(px(0.0))
-                            .right(px(0.0))
-                            .px(px(16.0))
-                            .py(px(10.0))
-                            .bg(theme().tint_danger_soft) // subtle red tint
-                            .border_b_1()
-                            .border_color(theme().danger)
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .text_size(px(13.0))
-                                    .text_color(theme().danger) // red
-                                    .child(label),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap(px(8.0))
-                                    .child(div().mr(px(4.0)).child(reopen_tick))
-                                    .children(carry_on_tick.map(|t| div().mr(px(4.0)).child(t)))
-                                    .child(
-                                        div()
-                                            .id("quit-confirm-btn")
-                                            .cursor_pointer()
-                                            .px(px(10.0))
-                                            .py(px(4.0))
-                                            .rounded(px(6.0))
-                                            .bg(theme().danger)
-                                            .text_size(px(11.0))
-                                            .text_color(theme().text_on_accent)
-                                            .hover(|s| s.bg(theme().danger_soft))
-                                            .child("Quit")
-                                            .on_mouse_down(
-                                                MouseButton::Left,
-                                                cx.listener(
-                                                    |this: &mut Self, _event, _window, cx| {
-                                                        this.confirming.quit = false;
-                                                        // What to reopen next
-                                                        // launch (DEV-1449).
-                                                        this.record_orderly_quit();
-                                                        // See the Quit action:
-                                                        // debounced writes must
-                                                        // land before exit.
-                                                        this.flush_persistence_blocking();
-                                                        cx.quit();
-                                                    },
-                                                ),
-                                            ),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("quit-cancel-btn")
-                                            .cursor_pointer()
-                                            .px(px(10.0))
-                                            .py(px(4.0))
-                                            .rounded(px(6.0))
-                                            .bg(theme().bg_hover)
-                                            .text_size(px(11.0))
-                                            .text_color(theme().text_primary)
-                                            .hover(|s| s.bg(theme().bg_active))
-                                            .child("Cancel")
-                                            .on_mouse_down(
-                                                MouseButton::Left,
-                                                cx.listener(
-                                                    |this: &mut Self, _event, _window, cx| {
-                                                        this.confirming.quit = false;
-                                                        cx.notify();
-                                                    },
-                                                ),
-                                            ),
-                                    ),
-                            ),
-                    );
                 }
 
                 // --- Pull warning banner (absolute overlay at top) ---
@@ -2541,6 +2445,17 @@ impl Render for AppState {
         outer = outer.child(self.render_remote_session_menu(cx));
         outer = outer.child(self.render_project_context_menu(cx));
         outer = outer.child(self.render_group_context_menu(cx));
+        // The workspace menu, its dialogs, and closing and quitting (DEV-1507).
+        outer = outer.child(self.render_workspace_menu(cx));
+        if let Some(dialog) = self.workspace_ui.dialog.clone() {
+            outer = outer.child(deferred(dialog).with_priority(1));
+        }
+        if let Some(dialog) = self.render_close_dialog(cx) {
+            outer = outer.child(dialog);
+        }
+        if let Some(dialog) = self.render_quit_dialog(cx) {
+            outer = outer.child(dialog);
+        }
         if let Some(popover) = self.render_wants_popover(cx) {
             outer = outer.child(popover);
         }

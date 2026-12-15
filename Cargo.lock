@@ -170,7 +170,7 @@ dependencies = [
 
 [[package]]
 name = "allele"
-version = "0.12.2"
+version = "0.13.0"
 dependencies = [
  "age",
  "alacritty_terminal",
@@ -204,6 +204,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
+ "toml 0.9.12+spec-1.1.0",
  "tracing",
  "tracing-subscriber",
  "tree-sitter",

@@ -26,6 +26,7 @@ macro_rules! assets {
 
 assets!(
     "icons/svg/alert-triangle.svg",
+    "icons/svg/app-window.svg",
     "icons/svg/archive.svg",
     "icons/svg/check.svg",
     "icons/svg/chevron-down.svg",
@@ -38,8 +39,12 @@ assets!(
     "icons/svg/corner-down-right.svg",
     "icons/svg/file-text.svg",
     "icons/svg/filter.svg",
+    "icons/svg/folder-open.svg",
+    "icons/svg/folder-plus.svg",
+    "icons/svg/folder.svg",
     "icons/svg/helix.svg",
     "icons/svg/help-circle.svg",
+    "icons/svg/history.svg",
     "icons/svg/image.svg",
     "icons/svg/loader.svg",
     "icons/svg/lock.svg",
@@ -48,6 +53,7 @@ assets!(
     "icons/svg/pause.svg",
     "icons/svg/pin.svg",
     "icons/svg/plus.svg",
+    "icons/svg/search.svg",
     "icons/svg/settings.svg",
     "icons/svg/square-terminal.svg",
     "icons/svg/star-fill.svg",

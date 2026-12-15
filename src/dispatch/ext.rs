@@ -366,6 +366,30 @@ pub(crate) fn view(
     view
 }
 
+/// Fold a second window's view into the first (DEV-1506): the stream shows
+/// every open window's sessions, and the dispatch cap counts them all.
+pub(crate) fn merge_views(mut into: View, next: View) -> View {
+    into.sessions.extend(next.sessions);
+    into.archived.extend(next.archived);
+    into.archived_ids.extend(next.archived_ids);
+    into.limits.live_dispatched += next.limits.live_dispatched;
+    into
+}
+
+/// The view while no workspace window is open: no sessions, and the limits
+/// Allele read at launch.
+pub(crate) fn empty_view(cx: &gpui::App) -> View {
+    let limits = crate::app_services::get(cx).dispatch_limits;
+    View {
+        limits: contract::DispatchLimits {
+            max_depth: limits.max_depth,
+            max_sessions: limits.max_sessions as u64,
+            live_dispatched: 0,
+        },
+        ..View::default()
+    }
+}
+
 /// Rewrite a `parent` that holds a live session's Claude conversation id to
 /// that session's Allele id. Sessions dispatched before DEV-1268 stored the
 /// caller's conversation id, which matches no `session_id` once the parent's

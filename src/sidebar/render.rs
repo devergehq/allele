@@ -624,12 +624,12 @@ fn verdict_color(verdict: &LossVerdict) -> Hsla {
 fn discard_prompt(verdict: Option<&LossVerdict>) -> String {
     match verdict {
         Some(v) if v.would_lose_work() => {
-            format!("Discard this workspace? It holds {}.", v.label())
+            format!("Discard this session folder? It holds {}.", v.label())
         }
         Some(LossVerdict::WorkspaceMissing) => {
-            "Remove this session? Its workspace is already gone.".into()
+            "Remove this session? Its session folder is already gone.".into()
         }
-        _ => "Discard this workspace? Uncommitted work is lost.".into(),
+        _ => "Discard this session folder? Uncommitted work is lost.".into(),
     }
 }
 
@@ -660,7 +660,11 @@ pub(crate) fn build_sidebar_items(
     let group_rename_focus = state.group_headers.rename_focus.clone();
     // One clock for the whole pass, so every row's fade and verdict agree.
     let rest_now = std::time::SystemTime::now();
-    let rest_after = state.user_settings.rest_after();
+    // Each project's own `rest_after_hours`, over its workspace's (DEV-1506).
+    let rest_scope = state.scope_settings();
+    let rest_after = |project: &crate::project::Project| {
+        crate::app_state::AppState::rest_after_for(&rest_scope, project)
+    };
 
     // Pure iteration over cached verdicts: no git runs here (DEV-1260).
     if !filtering {
@@ -1077,7 +1081,8 @@ pub(crate) fn build_sidebar_items(
                     .into_any_element(),
             );
 
-            // Default branch + remote — live inputs (empty = auto/origin)
+            // Base branch + remote — live inputs. Empty inherits Allele's
+            // value, else detects; the line below says which (DEV-1510).
             let settings_input_row =
                 |label: &'static str, input: Entity<crate::text_input::TextInput>| -> AnyElement {
                     div()
@@ -1111,13 +1116,35 @@ pub(crate) fn build_sidebar_items(
                         .into_any_element()
                 };
             sidebar_items.push(settings_input_row(
-                "Default branch",
+                "Base branch",
                 state.project_branch_input.clone(),
             ));
             sidebar_items.push(settings_input_row(
                 "Remote",
                 state.project_remote_input.clone(),
             ));
+            if let Some((_, resolved)) = state
+                .project_repo_resolved
+                .as_ref()
+                .filter(|(idx, _)| *idx == p_idx)
+            {
+                for line in [
+                    format!("Remote: {}", resolved.remote),
+                    format!("Base branch: {}", resolved.base),
+                ] {
+                    sidebar_items.push(
+                        div()
+                            .pl(px(24.0))
+                            .pr(px(12.0))
+                            .py(px(1.0))
+                            .bg(theme().bg_base)
+                            .text_size(px(11.0))
+                            .text_color(theme().text_faint)
+                            .child(line)
+                            .into_any_element(),
+                    );
+                }
+            }
 
             // Bottom border
             sidebar_items.push(
@@ -1359,13 +1386,21 @@ pub(crate) fn build_sidebar_items(
             let is_confirming_discard = state.confirming.discard == Some(session_cursor);
             // What closing this session would lose, once it has been idle long
             // enough to be judged; the row dims further the longer it idles.
-            let loss_verdict =
-                rest::shown_verdict(session, project, &state.loss_verdicts, rest_now, rest_after)
-                    .cloned();
+            let loss_verdict = rest::shown_verdict(
+                session,
+                project,
+                &state.loss_verdicts,
+                rest_now,
+                rest_after(project),
+            )
+            .cloned();
             let row_opacity = if is_active || is_confirming_discard {
                 1.0
             } else {
-                rest::fade(rest::idle_for(session.last_active, rest_now), rest_after)
+                rest::fade(
+                    rest::idle_for(session.last_active, rest_now),
+                    rest_after(project),
+                )
             };
 
             let label_color = if is_suspended {

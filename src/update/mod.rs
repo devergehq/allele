@@ -367,13 +367,16 @@ fn decide_gate() -> Gate {
     Gate::On { source, bundle }
 }
 
-/// Start the updater for the life of the app. Called once at launch.
-pub(crate) fn spawn(cx: &mut Context<AppState>) {
+/// Start the updater for the life of the app. Called once at launch, at
+/// `App` scope: one updater per process however many workspace windows are
+/// open (DEV-1506).
+pub(crate) fn spawn(cx: &mut App) {
     // Install on quit: every quit path ends in `App::shutdown`, which runs
     // these observers. The helper is started synchronously; the observer's
     // future has nothing left to do.
-    cx.on_app_quit(|state: &mut AppState, _cx| {
-        match state.update.quit_plan() {
+    cx.on_app_quit(|cx| {
+        let plan = crate::app_services::get(cx).update.borrow().quit_plan();
+        match plan {
             QuitPlan::Nothing => {}
             QuitPlan::Swap(req) => match install::spawn_helper(&req) {
                 Ok(()) => info!(
@@ -399,7 +402,7 @@ pub(crate) fn spawn(cx: &mut Context<AppState>) {
     })
     .detach();
 
-    cx.spawn(async move |this, cx| {
+    cx.spawn(async move |cx| {
         let (gate, failure) = cx
             .background_executor()
             .spawn(async move {
@@ -417,77 +420,99 @@ pub(crate) fn spawn(cx: &mut Context<AppState>) {
         if let Some(why) = &failure {
             warn!("update: the last install failed: {why}");
         }
-        let alive = this.update(cx, |state: &mut AppState, cx| {
-            state.update.gate = gate;
-            state.update.last_failure = failure;
-            refresh_settings_window(state, cx);
-            cx.notify();
+        cx.update(|cx| {
+            {
+                let mut u = crate::app_services::get(cx).update.borrow_mut();
+                u.gate = gate;
+                u.last_failure = failure;
+            }
+            refresh_windows(cx);
         });
-        if alive.is_err() {
-            return;
-        }
         loop {
             cx.background_executor().timer(TICK).await;
-            let Ok(job) = this.update(cx, tick) else {
-                break;
-            };
-            let Some((source, current, staged)) = job else {
+            let Some((source, current, staged)) = cx.update(tick) else {
                 continue;
             };
             let outcome = cx
                 .background_executor()
                 .spawn(async move { check::run(&source, current, staged) })
                 .await;
-            let alive = this.update(cx, |state: &mut AppState, cx| {
-                if state.update.apply(outcome) {
+            let staged_now = cx.update(|cx| {
+                let applied = crate::app_services::get(cx)
+                    .update
+                    .borrow_mut()
+                    .apply(outcome);
+                if applied {
                     crate::mac_menu::set_menus(cx, true);
-                    test_auto(state, cx);
                 }
-                refresh_settings_window(state, cx);
-                cx.notify();
+                refresh_windows(cx);
+                applied
             });
-            if alive.is_err() {
-                break;
+            if staged_now {
+                if let Some(lead) = cx.update(crate::open_windows::lead) {
+                    let _ = lead.update(cx, |state: &mut AppState, cx| test_auto(state, cx));
+                }
             }
         }
     })
     .detach();
 }
 
+/// Redraw every workspace window and its Settings window, whose General
+/// pane shows the updater's status.
+fn refresh_windows(cx: &mut App) {
+    for window in crate::open_windows::states(cx) {
+        let _ = window.update(cx, |state: &mut AppState, cx| {
+            refresh_settings_window(state, cx);
+            cx.notify();
+        });
+    }
+}
+
 /// One tick: track busy sessions for the prompt, and start a check when one
-/// is due. Returns the check to run off the main thread.
-fn tick(
-    state: &mut AppState,
-    cx: &mut Context<AppState>,
-) -> Option<(Source, Version, Option<Version>)> {
-    let busy = policy::busy_count(
-        state
-            .projects
-            .iter()
-            .flat_map(|p| &p.sessions)
-            .map(|s| s.status),
-    );
+/// is due. Returns the check to run off the main thread. Busy counts every
+/// open window's sessions: an update quits all of them.
+fn tick(cx: &mut App) -> Option<(Source, Version, Option<Version>)> {
+    let mut statuses = Vec::new();
+    for window in crate::open_windows::states(cx) {
+        if let Some(state) = window.upgrade() {
+            statuses.extend(
+                state
+                    .read(cx)
+                    .projects
+                    .iter()
+                    .flat_map(|p| &p.sessions)
+                    .map(|s| s.status),
+            );
+        }
+    }
+    let busy = policy::busy_count(statuses);
     let now = Instant::now();
-    let u = &mut state.update;
+    let shared = crate::app_services::get(cx).update.clone();
+    let mut u = shared.borrow_mut();
     let shown = (u.prompt_visible(), u.confirming(), u.busy);
     u.busy = busy;
     u.prompt.observe(busy, now);
-    if shown != (u.prompt_visible(), u.confirming(), u.busy) {
-        cx.notify();
+    let changed = shown != (u.prompt_visible(), u.confirming(), u.busy);
+    let job = (|| {
+        if !u.check_is_due(now) {
+            return None;
+        }
+        let Gate::On { source, .. } = &u.gate else {
+            return None;
+        };
+        let source = source.clone();
+        let current = Version::current()?;
+        u.checking = true;
+        u.check_requested = false;
+        let staged = u.staged_version();
+        Some((source, current, staged))
+    })();
+    drop(u);
+    if changed || job.is_some() {
+        refresh_windows(cx);
     }
-    if !u.check_is_due(now) {
-        return None;
-    }
-    let Gate::On { source, .. } = &u.gate else {
-        return None;
-    };
-    let source = source.clone();
-    let current = Version::current()?;
-    u.checking = true;
-    u.check_requested = false;
-    let staged = u.staged_version();
-    refresh_settings_window(state, cx);
-    Some((source, current, staged))
+    job
 }
 
 /// Redraw the Settings window, whose General pane shows the updater's status.
@@ -501,7 +526,7 @@ fn refresh_settings_window(state: &AppState, cx: &mut App) {
 /// from a local test zip, which only a debug build accepts.
 fn test_auto(state: &mut AppState, cx: &mut Context<AppState>) {
     let local = matches!(
-        state.update.gate,
+        state.update.borrow_mut().gate,
         Gate::On {
             source: Source::LocalZip(_),
             ..
@@ -532,7 +557,7 @@ fn test_auto(state: &mut AppState, cx: &mut Context<AppState>) {
         }
         Ok("confirm") => {
             info!("update: {TEST_AUTO_ENV}=confirm");
-            state.update.confirming = true;
+            state.update.borrow_mut().confirming = true;
         }
         _ => {}
     }
@@ -550,20 +575,26 @@ fn relaunch(bundle: &std::path::Path) {
 /// staged app is still there and still signed, then quit to install it. If it
 /// is not, stay open and download it again (DEV-1498).
 fn begin_update_quit(state: &mut AppState, cx: &mut Context<AppState>) {
-    if state.update.preparing {
+    if state.update.borrow_mut().preparing {
         return;
     }
-    let Some(app) = state.update.staged.as_ref().map(|s| s.app.clone()) else {
+    let Some(app) = state
+        .update
+        .borrow_mut()
+        .staged
+        .as_ref()
+        .map(|s| s.app.clone())
+    else {
         return;
     };
-    let requirement = match &state.update.gate {
+    let requirement = match &state.update.borrow_mut().gate {
         Gate::On {
             source: Source::GitHub,
             ..
         } => Some(verify::requirement()),
         _ => None,
     };
-    state.update.preparing = true;
+    state.update.borrow_mut().preparing = true;
     cx.spawn(async move |this, cx| {
         let result = cx
             .background_executor()
@@ -574,11 +605,11 @@ fn begin_update_quit(state: &mut AppState, cx: &mut Context<AppState>) {
             })
             .await;
         this.update(cx, |state: &mut AppState, cx| {
-            state.update.preparing = false;
+            state.update.borrow_mut().preparing = false;
             match result {
                 Ok(()) => quit_for_update(state, cx),
                 Err(why) => {
-                    state.update.redownload(&why);
+                    state.update.borrow_mut().redownload(&why);
                     crate::mac_menu::set_menus(cx, false);
                     refresh_settings_window(state, cx);
                     cx.notify();
@@ -594,12 +625,22 @@ fn begin_update_quit(state: &mut AppState, cx: &mut Context<AppState>) {
 /// open reopens, and a session cut off mid-task is marked interrupted by quit,
 /// as after any quit.
 fn quit_for_update(state: &mut AppState, cx: &mut Context<AppState>) {
-    state.update.confirming = false;
-    state.update.relaunch = true;
+    state.update.borrow_mut().confirming = false;
+    state.update.borrow_mut().relaunch = true;
     // Reopen regardless of the quit banner's tick: the confirmation promised
     // the sessions resume after the update.
     state.record_quit_reopening(true);
     state.flush_persistence_blocking();
+    // Every workspace open now opens again after the relaunch (DEV-1507).
+    let mut open = vec![(state.reopen_entry().0, true)];
+    for other in crate::open_windows::others(cx) {
+        other.update(cx, |other, _cx| {
+            other.record_quit_reopening(true);
+            other.flush_persistence_blocking();
+            open.push((other.reopen_entry().0, true));
+        });
+    }
+    crate::workspace_ui::closing::remember(crate::workspace_ui::closing::to_reopen(open));
     crate::dispatch::server::cleanup();
     cx.quit();
 }
@@ -607,27 +648,30 @@ fn quit_for_update(state: &mut AppState, cx: &mut Context<AppState>) {
 /// "Quit and update" and "Update now": straight away when nothing is busy,
 /// otherwise after a confirmation.
 fn quit_and_update(state: &mut AppState, cx: &mut Context<AppState>) {
-    if !state.update.is_staged() {
+    if !state.update.borrow_mut().is_staged() {
         return;
     }
-    let busy = state.update.busy;
+    let busy = state.update.borrow_mut().busy;
     match policy::force_step(busy) {
         ForceStep::QuitNow => begin_update_quit(state, cx),
         ForceStep::Confirm(_) => {
-            state.update.confirming = true;
+            state.update.borrow_mut().confirming = true;
             cx.notify();
         }
     }
 }
 
 /// Register the updater's App-scope action handlers. Called once at launch.
-pub(crate) fn register_actions(cx: &mut Context<AppState>) {
+///
+/// Each runs in the workspace window in front (DEV-1506); the updater's state
+/// is the process's, so any window will do.
+pub(crate) fn register_actions(cx: &mut App) {
     type Handler = fn(&mut AppState, &mut Context<AppState>);
-    let handle = cx.entity().downgrade();
     let run = move |f: Handler| {
-        let handle = handle.clone();
         move |cx: &mut App| {
-            handle.update(cx, f).ok();
+            if let Some(handle) = crate::open_windows::active(cx) {
+                handle.update(cx, f).ok();
+            }
         }
     };
     let quit = run(quit_and_update);
@@ -637,29 +681,32 @@ pub(crate) fn register_actions(cx: &mut Context<AppState>) {
     let confirm = run(begin_update_quit);
     App::on_action::<ConfirmQuitAndUpdate>(cx, move |_, cx| confirm(cx));
     let cancel = run(|state, cx| {
-        state.update.confirming = false;
+        state.update.borrow_mut().confirming = false;
         cx.notify();
     });
     App::on_action::<CancelQuitAndUpdate>(cx, move |_, cx| cancel(cx));
     let later = run(|state, cx| {
-        state.update.prompt.later(Instant::now());
+        state.update.borrow_mut().prompt.later(Instant::now());
         cx.notify();
     });
     App::on_action::<UpdateLater>(cx, move |_, cx| later(cx));
     // The pill: the prompt when nothing is busy, else the Quit and update
     // confirmation.
     let show = run(|state, cx| {
-        if state.update.busy == 0 {
-            state.update.prompt.unsnooze();
-            state.update.confirming = false;
+        if state.update.borrow_mut().busy == 0 {
+            state.update.borrow_mut().prompt.unsnooze();
+            state.update.borrow_mut().confirming = false;
         } else {
-            state.update.confirming = true;
+            state.update.borrow_mut().confirming = true;
         }
         cx.notify();
     });
     App::on_action::<ShowUpdate>(cx, move |_, cx| show(cx));
     let notes = run(|state, _cx| {
-        state.platform.shell.open_url(&state.update.release_url());
+        state
+            .platform
+            .shell
+            .open_url(&state.update.borrow_mut().release_url());
     });
     App::on_action::<OpenReleaseNotes>(cx, move |_, cx| notes(cx));
 }

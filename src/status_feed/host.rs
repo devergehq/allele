@@ -36,6 +36,9 @@ struct Publisher {
     seq: u64,
     last: Vec<SessionEntry>,
     tx: broadcast::Sender<StatusDelta>,
+    /// Each workspace window's sessions, by the window's part number
+    /// (DEV-1506). The published view is these, in part order.
+    parts: std::collections::BTreeMap<u64, Vec<SessionEntry>>,
 }
 
 #[derive(Clone)]
@@ -54,12 +57,14 @@ impl StatusFeed {
             seq: 0,
             last: Vec::new(),
             tx,
+            parts: Default::default(),
         })))
     }
 
     /// A feed already holding `projects`' sessions. Startup uses this: a
     /// client may subscribe before anything marks state dirty, and must
     /// still see every session in its snapshot.
+    #[cfg(test)]
     pub(crate) fn seeded(projects: &[Project]) -> Self {
         let feed = Self::new();
         feed.publish(entries_from_projects(projects));
@@ -89,6 +94,30 @@ impl StatusFeed {
         // next snapshot is fresh.
         p.last = current;
         emitted
+    }
+
+    /// Replace one window's share of the view and publish the whole
+    /// (DEV-1506). There is one feed per process however many workspace
+    /// windows are open, and a paired Mac sees every one of them.
+    pub(crate) fn publish_part(&self, part: u64, entries: Vec<SessionEntry>) -> usize {
+        let current = {
+            let mut p = self.lock();
+            p.parts.insert(part, entries);
+            p.parts.values().flatten().cloned().collect()
+        };
+        self.publish(current)
+    }
+
+    /// Drop a closed window's share of the view.
+    pub(crate) fn remove_part(&self, part: u64) -> usize {
+        let current = {
+            let mut p = self.lock();
+            if p.parts.remove(&part).is_none() {
+                return 0;
+            }
+            p.parts.values().flatten().cloned().collect()
+        };
+        self.publish(current)
     }
 
     /// Start a subscription. The snapshot and the receiver are taken under
@@ -316,6 +345,35 @@ mod tests {
 
     // AC: a client's subscription receives every host session in the
     // snapshot — including one that subscribes before anything changed.
+    #[test]
+    fn two_windows_publish_the_union_and_a_closed_one_leaves_it() {
+        let feed = StatusFeed::new();
+        let a = vec![project("a", &["s1"])];
+        let b = vec![project("b", &["s2"])];
+        feed.publish_part(1, entries_from_projects(&a));
+        feed.publish_part(2, entries_from_projects(&b));
+        let ids: Vec<String> = feed
+            .subscribe()
+            .snapshot
+            .sessions
+            .iter()
+            .map(|e| e.id.clone())
+            .collect();
+        assert_eq!(ids, ["s1", "s2"]);
+        // Republishing one window leaves the other's sessions in place.
+        feed.publish_part(1, entries_from_projects(&a));
+        assert_eq!(feed.subscribe().snapshot.sessions.len(), 2);
+        feed.remove_part(1);
+        let ids: Vec<String> = feed
+            .subscribe()
+            .snapshot
+            .sessions
+            .iter()
+            .map(|e| e.id.clone())
+            .collect();
+        assert_eq!(ids, ["s2"]);
+    }
+
     #[test]
     fn a_feed_seeded_at_startup_snapshots_every_session() {
         let projects = vec![project("alpha", &["a1", "a2"]), project("beta", &["b1"])];

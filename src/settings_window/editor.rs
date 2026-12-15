@@ -1,12 +1,29 @@
-//! Editor settings section — the external-editor command used by the file
-//! tree's "Open in External Editor" action.
+//! Settings → Editor: the command behind the file tree's "Open in External
+//! Editor" (DEV-1511 moves it onto a row).
 
 use gpui::*;
 
-use super::widgets::{card, input_frame, section_note, section_title};
-use super::SettingsWindowState;
+use super::row::{pane, spec_groups, text_field, SettingRow, Source};
+use super::search::SettingSpec;
+use super::{push, SettingsWindowState};
+use crate::settings::DEFAULT_EXTERNAL_EDITOR;
 use crate::text_input::{TextInput, TextInputEvent};
-use crate::AppState;
+use crate::SettingsAction;
+
+const EDITOR: SettingSpec = SettingSpec {
+    id: "external-editor",
+    group: "External editor",
+    label: "Editor command",
+    help: "Runs for \u{201c}Open in External Editor\u{201d} in the file tree. A command on your \
+           PATH (subl, code, mate) or an absolute path. Blank uses Sublime Text's subl.",
+    key: Some("external_editor_command"),
+    keywords: &[
+        "editor", "external", "subl", "sublime", "zed", "vscode", "code", "open in",
+    ],
+};
+
+/// Every Editor row, in pane order (DEV-1513).
+pub(super) const SETTINGS: &[SettingSpec] = &[EDITOR];
 
 /// Owns the external-editor input and pushes edits back to settings.
 pub(super) struct EditorSection {
@@ -15,59 +32,70 @@ pub(super) struct EditorSection {
 
 impl EditorSection {
     pub(super) fn new(cx: &mut Context<SettingsWindowState>, initial: String) -> Self {
-        let input =
-            cx.new(|cx| TextInput::new(cx, initial, crate::settings::DEFAULT_EXTERNAL_EDITOR));
+        let input = cx.new(|cx| TextInput::new(cx, initial, DEFAULT_EXTERNAL_EDITOR));
         cx.subscribe(&input, |this, input, event: &TextInputEvent, cx| {
             if matches!(event, TextInputEvent::Changed | TextInputEvent::Submitted) {
                 let value = input.read(cx).text().to_string();
-                this.editor.push(value, &this.app, cx);
+                push(SettingsAction::UpdateExternalEditor(value), &this.app, cx);
             }
         })
         .detach();
         Self { input }
     }
 
-    fn push(
+    /// The row `id` names, built as the pane shows it.
+    pub(super) fn setting(
         &self,
-        value: String,
-        app: &WeakEntity<AppState>,
+        id: &str,
         cx: &mut Context<SettingsWindowState>,
-    ) {
-        app.update(cx, |state: &mut AppState, cx| {
-            state.pending_action = Some(crate::SettingsAction::UpdateExternalEditor(value).into());
-            cx.notify();
-        })
-        .ok();
+    ) -> Option<SettingRow> {
+        if id != EDITOR.id {
+            return None;
+        }
+        let typed = self.input.read(cx).text().trim().to_string();
+        let input = self.input.clone();
+        Some(
+            SettingRow::of(&EDITOR)
+                .control(text_field(self.input.clone()))
+                .source(blank_is_default(&typed, DEFAULT_EXTERNAL_EDITOR))
+                .on_reset(cx.listener(move |this, _, _, cx| {
+                    input.update(cx, |i, cx| i.set_text_silent("", cx));
+                    push(
+                        SettingsAction::UpdateExternalEditor(String::new()),
+                        &this.app,
+                        cx,
+                    );
+                    cx.notify();
+                })),
+        )
     }
 
-    pub(super) fn render(&self, _cx: &mut Context<SettingsWindowState>) -> impl IntoElement {
-        let input = input_frame(self.input.clone()).w_full();
-        div()
-            .id("editor-pane")
-            // The section fills the window and scrolls inside it. Without
-            // `min_h`, `min-height: auto` stops this flex item shrinking below
-            // its content, so it lays out at content height — taller than the
-            // window — and `overflow_y_scroll` above has nothing to scroll,
-            // leaving the lower fields clipped and unreachable. See DEV-399.
-            .h_full()
-            .min_h(px(0.0))
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_w(px(0.0))
-            // Horizontal stays clipped as before; vertical scrolls so a short
-            // window can still reach the bottom of the section (DEV-399).
-            .overflow_x_hidden()
-            .overflow_y_scroll()
-            .p(px(20.0))
-            .gap(px(12.0))
-            .child(section_title("Editor"))
-            .child(section_note(
-                "External editor command — used by \"Open in External Editor\" \
-                     in the file tree's right-click menu. Bare binary name (e.g. \
-                     `subl`, `code`, `mate`) if on PATH, or an absolute path. \
-                     Leave blank to use the default (Sublime Text's `subl`).",
-            ))
-            .child(card().child(input))
+    pub(super) fn render(&self, cx: &mut Context<SettingsWindowState>) -> impl IntoElement {
+        let pane = pane(
+            "editor-pane",
+            "Editor",
+            "The app the file tree opens a file in.",
+            super::settings_file_link(cx),
+        );
+        spec_groups(pane, SETTINGS, |spec| self.setting(spec.id, cx))
+    }
+}
+
+/// A text setting where blank means the default: changed once something
+/// other than the default is typed.
+pub(super) fn blank_is_default(typed: &str, default: &str) -> Source {
+    let value = if typed.is_empty() { default } else { typed };
+    Source::of(value, default, |d| d.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::blank_is_default;
+
+    #[test]
+    fn blank_or_the_default_is_not_a_change() {
+        assert!(!blank_is_default("", "subl").is_changed());
+        assert!(!blank_is_default("subl", "subl").is_changed());
+        assert!(blank_is_default("code", "subl").is_changed());
     }
 }

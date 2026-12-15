@@ -103,12 +103,22 @@ pub(crate) const SETTINGS: &[SettingDoc] = &[
     doc(
         "session_cleanup_paths",
         "string[]",
-        "Paths, relative to a session's clone, deleted right after cloning (stale sockets, pid files, path-dependent build caches) and again when a discarded workspace moves to trash, so trash keeps no rebuildable build output.",
+        "Paths, relative to a session's clone, deleted right after cloning (stale sockets, pid files, path-dependent build caches) and again when a discarded session folder moves to trash, so trash keeps no rebuildable build output.",
     ),
     doc(
         "git_pull_before_new_session",
         "bool",
         "Run `git pull` in the project's source before cloning a new session. Failures are logged, not fatal.",
+    ),
+    doc(
+        "git_remote",
+        "string | null",
+        "Remote for every project that does not set its own. `null` detects it: the repo's only remote, or none (\"Choose a remote\") when it has several.",
+    ),
+    doc(
+        "git_base_branch",
+        "string | null",
+        "Base branch for every project that does not set its own. `null` detects it from `refs/remotes/<remote>/HEAD`, and leaves it unset when that is missing.",
     ),
     doc(
         "keep_awake_while_working",
@@ -185,9 +195,13 @@ pub(crate) const SETTINGS: &[SettingDoc] = &[
     doc(
         "projects[].settings.default_branch",
         "string | null",
-        "Base branch for new sessions. `null` auto-detects from `refs/remotes/<remote>/HEAD`, falling back to `master`.",
+        "Base branch for new sessions and for judging their work. `null` inherits `git_base_branch`, else detects from `refs/remotes/<remote>/HEAD`; never guessed.",
     ),
-    doc("projects[].settings.remote", "string | null", "Git remote to fetch and rebase against. `null` means `origin`."),
+    doc(
+        "projects[].settings.remote",
+        "string | null",
+        "Git remote to fetch, rebase and identify the project by. `null` inherits `git_remote`, else the repo's only remote.",
+    ),
     doc(
         "projects[].settings.terminals",
         "object[]",
@@ -222,7 +236,22 @@ pub(crate) const SETTINGS: &[SettingDoc] = &[
     doc(
         "projects[].settings.session_cleanup_paths",
         "string[]",
-        "Extra paths, relative to the clone, added to the global `session_cleanup_paths` for this project only (e.g. a large `build/`). Removed at the same points: after cloning and when a discarded workspace moves to trash. A fully archived trash copy is further stripped to git-ignored files; restore reads the archive ref, never the trash copy.",
+        "Extra paths, relative to the clone, added to the global `session_cleanup_paths` for this project only (e.g. a large `build/`). Removed at the same points: after cloning and when a discarded session folder moves to trash. A fully archived trash copy is further stripped to git-ignored files; restore reads the archive ref, never the trash copy.",
+    ),
+    doc(
+        "projects[].settings.git_pull_before_new_session",
+        "bool",
+        "This project's own `git_pull_before_new_session`. Absent follows the global setting.",
+    ),
+    doc(
+        "projects[].settings.rest_after_hours",
+        "integer",
+        "This project's own `rest_after_hours`. Absent follows the workspace's, then the global setting. The sidebar's fading uses the resolved value.",
+    ),
+    doc(
+        "projects[].settings.archive_retention_days",
+        "integer",
+        "This project's own `archive_retention_days`: its archives are deleted after this many days. Absent follows the global setting.",
     ),
     // Agents
     doc(
@@ -401,9 +430,9 @@ pub(crate) fn render(paths: &GuidePaths) -> String {
     out.push_str("\n### Private to Allele — do not edit, move or delete\n\n");
     out.push_str("| Path | Why |\n|---|---|\n");
     let private: &[(&str, &str)] = &[
-        ("state.json", "**Allele's private state** (sessions, workspaces, history). It is rewritten constantly while Allele runs; an edit is either lost or corrupts every session. Never touch it, or its `.bak` copies."),
-        ("workspaces/", "Session workspaces (APFS clones). Discard a session from the app or with `allele_sessions_discard`; never `rm` one."),
-        ("trash/", "Discarded workspaces; each is deleted with its archive after `archive_retention_days`."),
+        ("state.json", "**Allele's private state** (sessions, archives, history). It is rewritten constantly while Allele runs; an edit is either lost or corrupts every session. Never touch it, or its `.bak` copies."),
+        ("sessions/", "Session folders (APFS clones), one per session at `<project>/<short-id>`. Discard a session from the app or with `allele_sessions_discard`; never `rm` one."),
+        ("trash/", "Discarded session folders; each is deleted with its archive after `archive_retention_days`."),
         ("peers.json", "Paired machines."),
         ("decisions.json", "Questions sessions posted for the developer, and the answers. Use the `allele_decisions_*` tools below, not this file."),
         ("sync-ledger.json", "Session-sync bookkeeping."),
@@ -631,45 +660,18 @@ pub fn install() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde::de::{self, DeserializeOwned, Visitor};
-    use std::cell::Cell;
+    use serde::de::DeserializeOwned;
     use std::collections::BTreeSet;
 
     /// The field names a `#[derive(Deserialize)]` struct accepts, read from
-    /// the derive itself: it hands its full field list to
-    /// `deserialize_struct`, which this deserializer records and then
-    /// refuses. Renames are already applied, so these are the JSON keys.
+    /// the derive itself (see [`crate::workspace::resolve::fields_of`]).
     fn serde_fields<T: DeserializeOwned>() -> &'static [&'static str] {
-        struct Probe<'a>(&'a Cell<Option<&'static [&'static str]>>);
-
-        impl<'de> de::Deserializer<'de> for Probe<'_> {
-            type Error = de::value::Error;
-
-            fn deserialize_any<V: Visitor<'de>>(self, _: V) -> Result<V::Value, Self::Error> {
-                Err(de::Error::custom("not a struct"))
-            }
-
-            fn deserialize_struct<V: Visitor<'de>>(
-                self,
-                _name: &'static str,
-                fields: &'static [&'static str],
-                _visitor: V,
-            ) -> Result<V::Value, Self::Error> {
-                self.0.set(Some(fields));
-                Err(de::Error::custom("probe"))
-            }
-
-            serde::forward_to_deserialize_any! {
-                bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
-                bytes byte_buf option unit unit_struct newtype_struct seq tuple
-                tuple_struct map enum identifier ignored_any
-            }
-        }
-
-        let seen = Cell::new(None);
-        let _ = T::deserialize(Probe(&seen));
-        seen.get()
-            .expect("type must derive Deserialize as a struct")
+        let fields = crate::workspace::resolve::fields_of::<T>();
+        assert!(
+            !fields.is_empty(),
+            "type must derive Deserialize as a struct"
+        );
+        fields
     }
 
     /// Every serde struct reachable from `settings.json`, with the key prefix

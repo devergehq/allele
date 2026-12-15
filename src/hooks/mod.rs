@@ -1121,12 +1121,12 @@ mod tests {
     #[test]
     fn hook_event_line_parses_cwd_when_present() {
         // A SessionStart line as emitted by the receiver after a /clear.
-        let line = r#"{"ts":1751000000,"kind":"session_start","cwd":"/Users/x/.allele/workspaces/allele/e084e960"}"#;
+        let line = r#"{"ts":1751000000,"kind":"session_start","cwd":"/Users/x/.allele/sessions/allele/e084e960"}"#;
         let parsed: HookEventLine = serde_json::from_str(line).unwrap();
         assert_eq!(parsed.kind, "session_start");
         assert_eq!(
             parsed.cwd.as_deref(),
-            Some("/Users/x/.allele/workspaces/allele/e084e960")
+            Some("/Users/x/.allele/sessions/allele/e084e960")
         );
     }
 

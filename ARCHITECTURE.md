@@ -60,7 +60,12 @@ ergonomic.
 src/
 ├── main.rs                 # entry point, AppState constructor, Render impl,
 │                           # panic hook, macOS app menu, About panel
-├── app_state.rs            # AppState struct + 5 cohesive sub-structs
+├── app_state.rs            # AppState struct + 5 cohesive sub-structs (one per window)
+├── app_services.rs         # AppServices: what there is one of per process (§4.11)
+├── open_windows.rs         # registry of open workspace windows, most recent first
+├── open_workspace.rs       # the workspace a window shows; workspace.toml read/write
+├── welcome.rs              # the welcome window: open, new, Recent, Quit
+├── workspace_ui/           # header menu, Open/New workspace, Add project, close & quit (DEV-1507)
 ├── actions.rs              # PendingAction + 8 family enums (command pattern)
 ├── errors.rs               # AlleleError + Result<T> alias
 ├── commands.rs             # the named command table: keymap, palette, menus
@@ -111,7 +116,8 @@ src/
 ├── state/                  # PersistedState (state.json) + archived sessions
 ├── terminal/               # PTY + GPUI terminal grid element
 ├── text_input/             # Reusable focus-aware text input
-└── trust/                  # Claude Code trust file updater
+├── trust/                  # Claude Code trust file updater
+└── workspace/              # workspace.toml model + Allele → workspace → project resolution
 ```
 
 ---
@@ -414,11 +420,20 @@ A session's `id` is a UUID that is passed to claude via
 `~/.claude/projects/<slug>/<id>.jsonl`. Session identity must survive
 rename (e.g. auto-naming updates labels but never IDs).
 
-### 4.7 Clone paths live under `~/.allele/workspaces/<project>/<short-id>/`
+### 4.7 Session folders live under `~/.allele/sessions/<project>/<short-id>/`
 
-`short-id` is the first 8 chars of the session UUID. Collisions are
-astronomically rare; when detected, a `-alt` suffix is appended.
-Never treat clone paths as stable outside this layout.
+A session's clone is its **session folder**. `short-id` is the first 8
+chars of the session UUID. Collisions are astronomically rare; when
+detected, a `-alt` suffix is appended. Never treat clone paths as stable
+outside this layout. `paths::sessions_root()` is the only source of the
+root.
+
+Until DEV-1504 the root was `~/.allele/workspaces/`, which now belongs to
+workspaces. `clone::migrate` empties it on launch: each session folder, its
+`~/.claude/projects/<dashed-path>/` conversation folder and its
+`~/.claude.json` entry move together, every step idempotent, and
+`state.json` is saved last so an interrupted move replays. Nothing may
+create a clone under the old root.
 
 ### 4.8 Dispatch admission: depth before capacity, both from settings
 
@@ -518,6 +533,52 @@ golden JSON fixtures that must round-trip (DEV-1254). `state.json` and
   process or no bracketed paste is `session_not_live`. Delivery is `pty::deliver` with no Enter
   retries, because a retry that lands after the turn starts could grant the
   permission prompt the turn raised.
+
+### 4.11 One `AppState` per window; one `AppServices` per process
+
+Each workspace window is its own `AppState` entity (DEV-1506). What there
+must be exactly one of lives in the `app_services::AppServices` GPUI global,
+started once by `app_services::start` before any window opens: the control
+socket and its router, the hook-event watcher, the remote service, the paired
+Macs' status feed, the updater, usage, the decision book, the pairing and
+remote alerts, keep-awake, and the app-scope action handlers.
+
+- **Shared state is `Rc<RefCell<_>>`, borrowed briefly.** `AppState.update`,
+  `.usage` and `.decisions` point at the process's copy. Never hold a borrow
+  across a call that can reach another window: drop it first.
+- **Per-process work goes to a window through `open_windows`.** Actions run in
+  `open_windows::active` (the window in front, or the last one that was).
+  Control-socket requests that name a session go to `open_windows::owner`;
+  list requests ask every window and join the answers; a hook event goes to
+  the first window whose `claims_hook_event` is true.
+- **A window never reads itself through the registry.** Reading an entity
+  that is being updated panics, so code running inside one window uses
+  `open_windows::others(cx)`, which leaves the caller out.
+- **Each window publishes its own part of the status feed** (`feed_part`), and
+  its part is removed when the window is released.
+- **Quit is for every window.** Each records an orderly quit and writes what
+  it has before `startup::actions::exit` ends the process. One dialog totals
+  every window's sessions, its answers apply to them all, and the workspaces
+  ticked to reopen are written to `~/.allele/reopen-workspaces.json` for the
+  next launch to open again, each in its window (DEV-1507).
+- **An App-scope handler that touches a window defers first.** A key or menu
+  action runs inside the front window's update, and a window cannot be updated
+  inside its own update (the call returns an error and does nothing). Handlers
+  that update a window by its handle start with `cx.defer` (DEV-1507).
+- **Closing a window closes its workspace.** `startup::window::request_close`
+  asks first when a session is working or waiting on you, then records the
+  close as a quit for that workspace alone (W8).
+- **A workspace is open in one window at most.** `startup::window::open_workspace`
+  is the only way to open one; it brings an open one forward instead. Launch,
+  ⌘N and closing the last workspace window show the welcome window.
+- **A workspace window keeps its own files.** Its sessions, archives, sidebar
+  order and frame go to `~/.allele/state/<folder>.json`; its projects and their
+  settings to its `workspace.toml`. It never writes `settings.json`'s project
+  list, which belongs to the all-projects window until DEV-1508 imports it.
+  Project settings resolve over `AppState::scope_settings` (Allele's settings
+  under the workspace's `[settings]`), not `user_settings` directly.
+- **Every state file counts** for the orphan sweep (`state::every_state_file`):
+  a workspace that is not open still owns its session folders.
 
 ## 5. Extension recipes
 
@@ -768,8 +829,12 @@ The same holds for **paired machines** (DEV-1161). `remote::control` hands a
 peer's request to the very drain `control.sock` feeds, so it meets the same
 non-interactive handler — and it must not bring the window forward either: a
 person at the other Mac is not at this one. `tests/architecture.rs` allows a
-window-raising call (`activate`, `activate_window`) only in `src/main.rs` and
-`src/startup/actions.rs`, which act for the person at this machine.
+window-raising call (`activate`, `activate_window`) only in `src/main.rs`,
+`src/startup/actions.rs`, `src/startup/window.rs` (opening a workspace, or
+bringing its window forward) and `src/welcome.rs` (⌘N and the welcome
+window), which act for the person at this machine. Nothing in `dispatch`
+opens a workspace: a `sessions.create` for a project no open window holds is
+refused, not answered by opening one.
 
 ### 7.10 A session address is never derived from its name
 

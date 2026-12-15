@@ -189,16 +189,6 @@ fn mid_turn(s: &crate::session::Session) -> bool {
     }
 }
 
-/// The quit banner's question. "Open", not "running": a finished (★) or
-/// permission-blocked (⚠) session counts too, and neither is working.
-pub(crate) fn quit_banner_label(count: usize) -> String {
-    if count == 1 {
-        "1 session is open — quit anyway?".to_string()
-    } else {
-        format!("{count} sessions are open — quit anyway?")
-    }
-}
-
 impl AppState {
     pub(crate) fn cursor_for_session_id(&self, id: &str) -> Option<SessionCursor> {
         self.projects.iter().enumerate().find_map(|(p_idx, p)| {
@@ -271,6 +261,14 @@ impl AppState {
             .filter(|s| counts_as_running(s.status))
             .filter(|s| mid_turn(s) || s.interrupted_by_quit.is_some())
             .count()
+    }
+
+    /// Record an orderly quit with the answers the quit dialog gave, which
+    /// cover every open window (DEV-1507): its reopen tick is this window's
+    /// too from now on, and so is its carry-on choice for this quit.
+    pub(crate) fn record_quit_answered(&mut self, reopen: bool, carry: bool) {
+        self.reopen.tick = Some(reopen);
+        self.record_quit(reopen, carry);
     }
 
     fn record_quit(&mut self, reopen: bool, carry: bool) {
@@ -919,7 +917,7 @@ impl AppState {
 }
 
 /// A ticked or empty box with its label, as the quit banner draws its ticks.
-fn tick_box(id: &'static str, label: String, ticked: bool) -> Stateful<Div> {
+pub(crate) fn tick_box(id: &'static str, label: String, ticked: bool) -> Stateful<Div> {
     let t = theme();
     let mut boxed = div()
         .w(px(12.0))
@@ -987,7 +985,7 @@ pub(crate) fn row_line(row: RowState) -> (String, Hsla) {
 mod tests {
     // Named imports, not `super::*`: the glob would bring in `gpui::test`,
     // which shadows `#[test]` inside `#[gpui::test]`'s expansion.
-    use super::{quit_banner_label, ReopenState};
+    use super::ReopenState;
     use crate::actions::SessionCursor;
     use crate::app_state::fixture::{Fixture, FixtureSpec};
     use crate::reopen::{plan_launch, Batch, Guard, LaunchPlan, ReopenRecord, RowState};
@@ -1047,8 +1045,6 @@ mod tests {
         let fx = fleet(cx);
         let ids_ = fx.update(cx, |state, _w, _cx| state.quit_banner_ids());
         assert_eq!(ids_, ids(&["run", "idle", "ready", "blocked"]));
-        assert_eq!(quit_banner_label(4), "4 sessions are open — quit anyway?");
-        assert_eq!(quit_banner_label(1), "1 session is open — quit anyway?");
     }
 
     #[gpui::test]

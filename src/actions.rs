@@ -351,6 +351,12 @@ pub enum SettingsAction {
     /// Toggle "git pull on source root before creating a new session".
     /// Emitted by the Settings window; persisted immediately.
     UpdateGitPullBeforeNewSession(bool),
+    /// Set the Allele-wide remote and base branch every project inherits
+    /// (DEV-1510). `None` detects per repo.
+    UpdateRepoDefaults {
+        remote: Option<String>,
+        base_branch: Option<String>,
+    },
     /// Toggle "promote attention-needed sessions to top of list".
     /// Emitted by the Settings window; persisted immediately.
     UpdatePromoteAttentionSessions(bool),
@@ -367,6 +373,18 @@ pub enum SettingsAction {
     /// Set `archive_retention_days` (DEV-1472) and sweep at once, so a
     /// shorter period applies now rather than at the next hourly sweep.
     UpdateArchiveRetentionDays(u64),
+    /// Set `rest_after_hours` (DEV-1511): hours before an idle session's row
+    /// fades. `0` turns fading off. Read at every sidebar render.
+    UpdateRestAfterHours(u64),
+    /// Set `drawer_park_idle_mins` (DEV-1511): minutes before an unfocused
+    /// session's drawer terminals are stopped. `0` turns parking off.
+    UpdateDrawerParkIdleMins(u64),
+    /// Replace the five alert settings (DEV-1511, *Settings → Alerts*).
+    UpdateAlerts(settings::AlertSettings),
+    /// Set "show machines above projects" in the sidebar (DEV-1511).
+    SetSidebarMachinesOnTop(bool),
+    /// Set "show only active sessions" in the sidebar (DEV-1511).
+    SetSidebarActiveOnly(bool),
     /// Replace the global terminal font size and persist. Emitted by the
     /// Settings window, by Cmd+=/Cmd+- (as a clamped new value), and by
     /// Cmd+0 (reset to DEFAULT_FONT_SIZE). The handler clamps again,
@@ -376,12 +394,6 @@ pub enum SettingsAction {
     /// Update the naming configuration (mode, models). Emitted by the
     /// Settings window naming section.
     UpdateNamingConfig(naming::NamingConfig),
-    /// Update a project's orchestration settings (terminals, startup, shutdown).
-    /// Emitted by the Settings window Projects section.
-    UpdateProjectSettings {
-        project_idx: usize,
-        settings: settings::ProjectSettings,
-    },
     /// Toggle the global base infrastructure (Traefik + shared network).
     /// When enabled, brings it up; when disabled, tears it down. Both run
     /// on a background task. Emitted by the Settings window.

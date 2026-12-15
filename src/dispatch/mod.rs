@@ -35,7 +35,7 @@ pub(crate) mod server;
 
 use std::sync::mpsc::{Receiver, Sender};
 
-use gpui::{AsyncApp, Context, WeakEntity, Window};
+use gpui::{App, AsyncApp, Context, WeakEntity, Window};
 
 use crate::app_state::AppState;
 use crate::errors::{AlleleError, Result};
@@ -71,7 +71,10 @@ pub(crate) fn update_in_main_window<R>(
 /// The drain runs even when the socket cannot be bound (another Allele already
 /// serves it, or the path is unusable): local dispatch is then unavailable,
 /// but paired machines are not affected, and nor is the rest of the app.
-pub(crate) fn spawn_control_socket(cx: &mut Context<AppState>) -> Drains {
+///
+/// One per process, at `App` scope (DEV-1506): each request is answered by
+/// the workspace window it is about, found through `crate::open_windows`.
+pub(crate) fn spawn_control_socket(cx: &mut App) -> Drains {
     let (tx, rx) = std::sync::mpsc::channel();
     let (screens, screens_rx) = std::sync::mpsc::channel();
     let (conversations, conversations_rx) = std::sync::mpsc::channel();
@@ -94,6 +97,77 @@ pub(crate) struct Drains {
     pub conversations: Sender<server::ConversationCall>,
 }
 
+/// Which window a request is for (DEV-1506).
+enum Route {
+    /// The window holding this session; the most recent window when none
+    /// does, so the handler gives its usual "no such session" answer.
+    Session(String),
+    /// The window with a project of this name or id.
+    Project(String),
+    /// Every window, answers merged.
+    All,
+}
+
+fn route_of(request: &protocol::Request) -> Route {
+    use protocol::Request as R;
+    match request {
+        R::ProjectsList | R::SessionsList => Route::All,
+        R::SessionsStatus { session_id }
+        | R::SessionsDiscard { session_id }
+        | R::SessionsInterrupt { session_id }
+        | R::SessionsPrompt { session_id, .. } => Route::Session(session_id.clone()),
+        R::SessionsCreate(req) => Route::Project(req.project.clone()),
+        R::DecisionsPost(req) => Route::Session(req.caller_session_id.clone().unwrap_or_default()),
+        R::DecisionsList { caller_session_id }
+        | R::DecisionsWithdraw {
+            caller_session_id, ..
+        } => Route::Session(caller_session_id.clone().unwrap_or_default()),
+    }
+}
+
+/// The window a session- or project-addressed request goes to.
+fn target(route: &Route, cx: &mut AsyncApp) -> Option<WeakEntity<AppState>> {
+    cx.update(|cx| match route {
+        Route::Session(id) => {
+            crate::open_windows::owner(cx, id).or_else(|| crate::open_windows::lead(cx))
+        }
+        Route::Project(name) => crate::open_windows::find(cx, |state| {
+            state
+                .projects
+                .iter()
+                .any(|p| &p.name == name || &p.id == name)
+        })
+        .or_else(|| crate::open_windows::lead(cx)),
+        Route::All => crate::open_windows::lead(cx),
+    })
+}
+
+/// The answer when no workspace window is open to take a request.
+fn no_window() -> protocol::Response {
+    protocol::Response::Error {
+        code: protocol::ErrorCode::Internal,
+        message: "no workspace is open in Allele".to_string(),
+    }
+}
+
+/// Fold one window's answer to a list request into the answer so far.
+fn merge_list(into: protocol::Response, next: protocol::Response) -> protocol::Response {
+    use protocol::Response as R;
+    match (into, next) {
+        (R::Projects { mut projects }, R::Projects { projects: more }) => {
+            projects.extend(more);
+            R::Projects { projects }
+        }
+        (R::Sessions { mut sessions }, R::Sessions { sessions: more }) => {
+            sessions.extend(more);
+            R::Sessions { sessions }
+        }
+        // An error from one window does not hide the others' answers.
+        (R::Error { .. }, other) => other,
+        (so_far, _) => so_far,
+    }
+}
+
 /// Answer control-socket requests on the GPUI foreground thread.
 ///
 /// Accept and per-connection reads happen on `server`'s own threads because
@@ -103,9 +177,9 @@ fn spawn_control_loop(
     rx: Receiver<server::ControlRequest>,
     screens: Receiver<server::ScreenLookup>,
     conversations: Receiver<server::ConversationCall>,
-    cx: &mut Context<AppState>,
+    cx: &mut App,
 ) {
-    cx.spawn(async move |this, cx| {
+    cx.spawn(async move |cx| {
         loop {
             cx.background_executor()
                 .timer(std::time::Duration::from_millis(20))
@@ -114,52 +188,77 @@ fn spawn_control_loop(
             // Drain everything queued rather than one per tick, so a burst of
             // dispatches is not paced at one request per interval.
             while let Ok(server::ControlRequest { request, reply }) = rx.try_recv() {
-                // Creation provisions a workspace and then waits to see the
-                // prompt land — seconds of work that must not hold up the
-                // drain. It answers on `reply` when it is done; the socket
-                // thread is already blocked waiting for exactly that.
+                let route = route_of(&request);
+
                 // Creation, interrupt and follow-up prompts all wait on the
                 // session to react, which takes seconds and must not hold up
                 // the drain. Each answers on `reply` when done; the socket
                 // thread is already blocked waiting for exactly that.
-                match request {
-                    protocol::Request::SessionsCreate(req) => {
-                        create::spawn(req, reply, this.clone(), cx);
+                if matches!(
+                    request,
+                    protocol::Request::SessionsCreate(_)
+                        | protocol::Request::SessionsInterrupt { .. }
+                        | protocol::Request::SessionsPrompt { .. }
+                ) {
+                    let Some(this) = target(&route, cx) else {
+                        let _ = reply.send(no_window());
                         continue;
+                    };
+                    match request {
+                        protocol::Request::SessionsCreate(req) => {
+                            create::spawn(req, reply, this, cx);
+                        }
+                        protocol::Request::SessionsInterrupt { session_id } => {
+                            manage::spawn_interrupt(session_id, reply, this, cx);
+                        }
+                        protocol::Request::SessionsPrompt { session_id, prompt } => {
+                            manage::spawn_prompt(session_id, prompt, reply, this, cx);
+                        }
+                        _ => unreachable!("matched above"),
                     }
-                    protocol::Request::SessionsInterrupt { session_id } => {
-                        manage::spawn_interrupt(session_id, reply, this.clone(), cx);
-                        continue;
-                    }
-                    protocol::Request::SessionsPrompt { session_id, prompt } => {
-                        manage::spawn_prompt(session_id, prompt, reply, this.clone(), cx);
-                        continue;
-                    }
-                    _ => {}
+                    continue;
                 }
-                let response = update_in_main_window(&this, cx, |state, window, cx| {
-                    handler::handle(request, state, window, cx)
-                })
-                .unwrap_or_else(|e| {
-                    // AppState or the window is gone. Answer anyway rather
-                    // than let the socket thread wait out its timeout —
-                    // a legible error beats a hang, which is the whole
-                    // reason this surface is a socket.
-                    protocol::Response::Error {
+
+                let windows: Vec<WeakEntity<AppState>> = match route {
+                    Route::All => cx.update(crate::open_windows::states),
+                    _ => target(&route, cx).into_iter().collect(),
+                };
+                let mut response: Option<protocol::Response> = None;
+                for this in windows {
+                    let answer = update_in_main_window(&this, cx, |state, window, cx| {
+                        handler::handle(request.clone(), state, window, cx)
+                    })
+                    .unwrap_or_else(|e| protocol::Response::Error {
                         code: protocol::ErrorCode::Internal,
                         message: e.to_string(),
-                    }
-                });
+                    });
+                    response = Some(match response {
+                        None => answer,
+                        Some(so_far) => merge_list(so_far, answer),
+                    });
+                }
                 // A client that hung up mid-request is normal, not an error.
-                let _ = reply.send(response);
+                let _ = reply.send(response.unwrap_or_else(|| match request {
+                    // Nothing open lists nothing.
+                    protocol::Request::ProjectsList => protocol::Response::Projects {
+                        projects: Vec::new(),
+                    },
+                    protocol::Request::SessionsList => protocol::Response::Sessions {
+                        sessions: Vec::new(),
+                    },
+                    _ => no_window(),
+                }));
             }
 
             // A lookup only reads `AppState`, so it is answered inline.
             while let Ok(server::ScreenLookup { session_id, reply }) = screens.try_recv() {
-                let found = this
-                    .update(cx, |state, cx| pty::mirror_of(state, &session_id, cx))
-                    .ok()
-                    .flatten();
+                let found = cx
+                    .update(|cx| crate::open_windows::owner(cx, &session_id))
+                    .and_then(|this| {
+                        this.update(cx, |state, cx| pty::mirror_of(state, &session_id, cx))
+                            .ok()
+                            .flatten()
+                    });
                 let _ = reply.send(found);
             }
 
@@ -169,12 +268,15 @@ fn spawn_control_loop(
                 use server::{AnswerOutcome, ConversationCall};
                 match call {
                     ConversationCall::Look { session_id, reply } => {
-                        let look = this
-                            .update(cx, |state, cx| {
-                                state.remote_conversation_look(&session_id, cx)
-                            })
-                            .ok()
-                            .flatten();
+                        let look = cx
+                            .update(|cx| crate::open_windows::owner(cx, &session_id))
+                            .and_then(|this| {
+                                this.update(cx, |state, cx| {
+                                    state.remote_conversation_look(&session_id, cx)
+                                })
+                                .ok()
+                                .flatten()
+                            });
                         let _ = reply.send(look);
                     }
                     ConversationCall::Answer {
@@ -183,9 +285,18 @@ fn spawn_control_loop(
                         allow,
                         reply,
                     } => {
-                        let outcome = this
-                            .update(cx, |state, cx| {
-                                state.answer_remote_permission(&session_id, prompt_id, allow, cx)
+                        let outcome = cx
+                            .update(|cx| crate::open_windows::owner(cx, &session_id))
+                            .and_then(|this| {
+                                this.update(cx, |state, cx| {
+                                    state.answer_remote_permission(
+                                        &session_id,
+                                        prompt_id,
+                                        allow,
+                                        cx,
+                                    )
+                                })
+                                .ok()
                             })
                             .unwrap_or(AnswerOutcome::Gone);
                         let _ = reply.send(outcome);
@@ -195,27 +306,41 @@ fn spawn_control_loop(
                         session_id,
                         text,
                         reply,
-                    } => {
-                        manage::spawn_person_prompt(session_id, text, reply, this.clone(), cx);
-                    }
+                    } => match cx
+                        .update(|cx| crate::open_windows::owner(cx, &session_id))
+                        .or_else(|| cx.update(crate::open_windows::lead))
+                    {
+                        Some(this) => {
+                            manage::spawn_person_prompt(session_id, text, reply, this, cx)
+                        }
+                        None => drop(reply),
+                    },
                 }
             }
 
             // The `allele.ext/1` stream (DEV-1254). Builds a view only while
             // someone is subscribed or waiting on one, and only ever queues
             // onto bounded channels, so a slow client cannot stall the UI.
+            // One view across every open window (DEV-1506).
             let hub = hub::Hub::global();
             if let Some(with_archives) = hub.wants_view(std::time::Instant::now()) {
-                let _ = this.update(cx, |state, cx| {
-                    hub.publish(
-                        ext::view(state, cx, with_archives),
-                        std::time::Instant::now(),
-                    )
-                });
-            }
-
-            if this.upgrade().is_none() {
-                break; // app is exiting
+                let windows = cx.update(crate::open_windows::states);
+                let mut merged: Option<hub::View> = None;
+                for this in windows {
+                    let Ok(view) = this.update(cx, |state, cx| ext::view(state, cx, with_archives))
+                    else {
+                        continue;
+                    };
+                    merged = Some(match merged {
+                        None => view,
+                        Some(so_far) => ext::merge_views(so_far, view),
+                    });
+                }
+                let view = match merged {
+                    Some(view) => view,
+                    None => cx.update(|cx| ext::empty_view(cx)),
+                };
+                hub.publish(view, std::time::Instant::now());
             }
         }
     })
@@ -239,6 +364,54 @@ mod tests {
             }
             div()
         }
+    }
+
+    #[test]
+    fn requests_route_by_the_session_or_project_they_name() {
+        use protocol::Request as R;
+        assert!(matches!(route_of(&R::SessionsList), Route::All));
+        assert!(matches!(route_of(&R::ProjectsList), Route::All));
+        assert!(matches!(
+            route_of(&R::SessionsStatus { session_id: "s".into() }),
+            Route::Session(id) if id == "s"
+        ));
+        assert!(matches!(
+            route_of(&R::DecisionsList { caller_session_id: Some("c".into()) }),
+            Route::Session(id) if id == "c"
+        ));
+        let create = R::SessionsCreate(
+            serde_json::from_str(r#"{"project":"allele","name":"n","prompt":"p"}"#)
+                .expect("a minimal create request parses"),
+        );
+        assert!(matches!(route_of(&create), Route::Project(p) if p == "allele"));
+    }
+
+    #[test]
+    fn list_answers_from_two_windows_are_joined() {
+        use protocol::{ProjectSummary, Response as R};
+        let summary = |name: &str| ProjectSummary {
+            id: name.into(),
+            name: name.into(),
+            source_path: format!("/tmp/{name}"),
+            session_count: 0,
+        };
+        let joined = merge_list(
+            R::Projects {
+                projects: vec![summary("a")],
+            },
+            R::Projects {
+                projects: vec![summary("b")],
+            },
+        );
+        let R::Projects { projects } = joined else {
+            panic!("expected projects");
+        };
+        let names: Vec<_> = projects.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["a", "b"]);
+
+        // One window's error does not hide the other's answer.
+        let joined = merge_list(no_window(), R::Sessions { sessions: vec![] });
+        assert!(matches!(joined, R::Sessions { .. }));
     }
 
     /// The assumption `AppState::render` relies on to stash `main_window`:

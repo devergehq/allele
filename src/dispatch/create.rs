@@ -248,16 +248,30 @@ fn begin(
 
     // Depth comes from allele's own record of the calling session, not from
     // the request. An unknown caller is depth 0 — see `caller_session_id`.
+    //
+    // The caller may sit in another workspace window, and the cap counts every
+    // window's dispatched sessions: one process, one cap (DEV-1506).
+    let others = crate::open_windows::others(cx);
     let caller_origin = request
         .caller_session_id
         .as_deref()
-        .and_then(|id| find_session_origin(state, id))
+        .and_then(|id| {
+            find_session_origin(state, id).or_else(|| {
+                others
+                    .iter()
+                    .find_map(|o| find_session_origin(o.read(cx), id))
+            })
+        })
         .unwrap_or(SessionOrigin::Human);
 
     // Limits come from the user's settings, never the request — see
     // `admission::DispatchLimits`.
     let limits = state.user_settings.dispatch;
-    let live = admission::live_dispatched_count(state);
+    let live = admission::live_dispatched_count(state)
+        + others
+            .iter()
+            .map(|o| admission::live_dispatched_count(o.read(cx)))
+            .sum::<usize>();
     let depth = admission::admit(&caller_origin, live, &limits).map_err(|code| {
         // Announced on the `allele.ext/1` stream, because a refusal leaves no
         // trace in any session's state for a subscriber to notice (DEV-1254).
@@ -346,7 +360,7 @@ fn begin(
         .ok_or_else(|| {
             (
                 ErrorCode::CloneFailed,
-                "allele did not begin provisioning a workspace".to_string(),
+                "allele did not begin provisioning a session folder".to_string(),
             )
         })?;
 

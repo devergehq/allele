@@ -2,7 +2,7 @@
 //!
 //! Allele is developed in Allele sessions, so verifying a change means running
 //! a second instance — and every path below used to resolve `~` independently,
-//! which meant the test instance shared `state.json`, the workspaces root and
+//! which meant the test instance shared `state.json`, the session-clone root and
 //! the MCP control socket with the live one. `crate::cli` documents what that
 //! costs: a second process atomically rewriting `state.json` can clobber the
 //! live app's session list on a last-writer-wins race. That guard refuses a
@@ -255,7 +255,56 @@ pub fn state_file() -> Option<PathBuf> {
     allele_dir().map(|d| d.join("state.json"))
 }
 
-/// The parent directory of every session clone.
+/// `<root>/.allele/state` — one `<workspace folder>.json` per workspace: its
+/// sessions, archives, sidebar order and window frame (DEV-1506, W0).
+pub fn workspace_states_dir() -> Option<PathBuf> {
+    allele_dir().map(|d| d.join("state"))
+}
+
+/// The state file of the workspace kept in `folder` (its folder under
+/// [`workspaces_root`]).
+pub fn workspace_state_file(folder: &str) -> Option<PathBuf> {
+    workspace_states_dir().map(|d| d.join(format!("{folder}.json")))
+}
+
+/// `<root>/.allele/projects-brought-in.json` — written when the projects in
+/// `settings.json` have been brought into workspaces (DEV-1508). Its presence
+/// is what stops the welcome window offering it again.
+pub fn brought_in_file() -> Option<PathBuf> {
+    allele_dir().map(|d| d.join("projects-brought-in.json"))
+}
+
+/// `<root>/.allele/recent-workspaces.json` — the welcome window's Recent list
+/// (DEV-1506).
+pub fn recent_workspaces_file() -> Option<PathBuf> {
+    allele_dir().map(|d| d.join("recent-workspaces.json"))
+}
+
+/// `<root>/.allele/reopen-workspaces.json` — the workspaces open at the last
+/// orderly quit, which the next launch opens again, each in its own window
+/// (DEV-1507). Read and removed at launch.
+pub fn reopen_workspaces_file() -> Option<PathBuf> {
+    allele_dir().map(|d| d.join("reopen-workspaces.json"))
+}
+
+/// `<root>/.allele/sessions` — the parent directory of every session folder
+/// (a session's copy-on-write clone), laid out `<project>/<short-id>/`.
+pub fn sessions_root() -> Option<PathBuf> {
+    allele_dir().map(|d| d.join("sessions"))
+}
+
+/// `<root>/.allele/workspaces` as it was before DEV-1504: where session
+/// clones lived until they moved to [`sessions_root`]. Read only by the
+/// one-way migration in `crate::clone::migrate`, which empties it so the
+/// name is free for workspaces (DEV-1505). Nothing may create a clone here.
+pub fn legacy_clones_root() -> Option<PathBuf> {
+    allele_dir().map(|d| d.join("workspaces"))
+}
+
+/// `<root>/.allele/workspaces` — one folder per workspace, each holding only
+/// its `workspace.toml` (DEV-1505). The same folder [`legacy_clones_root`]
+/// names: the DEV-1504 move empties it of session folders, and moves any
+/// sub-directory it finds, which is why a workspace folder holds no others.
 pub fn workspaces_root() -> Option<PathBuf> {
     allele_dir().map(|d| d.join("workspaces"))
 }
@@ -320,7 +369,7 @@ mod tests {
     fn derive(root: &std::path::Path) -> Vec<PathBuf> {
         vec![
             root.join(".allele").join("state.json"),
-            root.join(".allele").join("workspaces"),
+            root.join(".allele").join("sessions"),
             root.join(".config").join("allele").join("settings.json"),
         ]
     }
@@ -351,6 +400,11 @@ mod tests {
             ("settings_file", settings_file()),
             ("crash_log_file", crash_log_file()),
             ("state_file", state_file()),
+            ("workspace_states_dir", workspace_states_dir()),
+            ("recent_workspaces_file", recent_workspaces_file()),
+            ("brought_in_file", brought_in_file()),
+            ("sessions_root", sessions_root()),
+            ("legacy_clones_root", legacy_clones_root()),
             ("workspaces_root", workspaces_root()),
             ("trash_root", trash_root()),
             ("keymap_file", keymap_file()),
@@ -381,6 +435,22 @@ mod tests {
         }
 
         assert!(is_redirected(), "a non-home root must read as redirected");
+
+        // DEV-1504: session folders live in `sessions/`, and `workspaces/` is
+        // only ever the migration's source — the name belongs to workspaces.
+        assert_eq!(
+            sessions_root().unwrap(),
+            sandbox.join(".allele").join("sessions")
+        );
+        assert_eq!(
+            legacy_clones_root().unwrap(),
+            sandbox.join(".allele").join("workspaces")
+        );
+        // DEV-1505: workspace files live there, under the same root.
+        assert_eq!(
+            workspaces_root().unwrap(),
+            sandbox.join(".allele").join("workspaces")
+        );
 
         // Derivation is only half of it. Drive a real write through production
         // code — `Settings::save` resolves its own path — and confirm the file

@@ -1064,13 +1064,16 @@ impl AppState {
                     self.refresh_changes(cx);
                 }
             }
+            // Settings → Appearance shows these two; keep an open window in step.
             SidebarAction::ToggleActiveOnly => {
                 self.user_settings.sidebar_active_only = !self.user_settings.sidebar_active_only;
                 self.mark_settings_dirty();
+                self.refresh_settings_window(cx);
             }
             SidebarAction::ShowAllSessions => {
                 self.user_settings.sidebar_active_only = false;
                 self.mark_settings_dirty();
+                self.refresh_settings_window(cx);
             }
             SidebarAction::ToggleAttentionBar => {
                 self.user_settings.attention_bar_collapsed =
@@ -1108,6 +1111,7 @@ impl AppState {
                 self.user_settings.sidebar_machines_on_top =
                     !self.user_settings.sidebar_machines_on_top;
                 self.mark_settings_dirty();
+                self.refresh_settings_window(cx);
                 cx.notify();
             }
             SidebarAction::RefreshChanges => {
@@ -1382,6 +1386,15 @@ impl AppState {
                 self.user_settings.git_pull_before_new_session = enabled;
                 self.mark_settings_dirty();
             }
+            SettingsAction::UpdateRepoDefaults {
+                remote,
+                base_branch,
+            } => {
+                *skip_refocus = true;
+                self.user_settings.git_remote = remote;
+                self.user_settings.git_base_branch = base_branch;
+                self.mark_settings_dirty();
+            }
             SettingsAction::UpdatePromoteAttentionSessions(enabled) => {
                 *skip_refocus = true;
                 self.user_settings.promote_attention_sessions = enabled;
@@ -1391,7 +1404,7 @@ impl AppState {
                 *skip_refocus = true;
                 self.user_settings.keep_awake_while_working = enabled;
                 self.mark_settings_dirty();
-                self.reconcile_keep_awake();
+                self.reconcile_keep_awake(cx);
             }
             SettingsAction::UpdateContinueInterrupted(enabled) => {
                 *skip_refocus = true;
@@ -1412,6 +1425,31 @@ impl AppState {
                     self.mark_settings_dirty();
                     self.sweep_archives_now(cx);
                 }
+            }
+            SettingsAction::UpdateRestAfterHours(hours) => {
+                *skip_refocus = true;
+                self.user_settings.rest_after_hours = hours;
+                self.mark_settings_dirty();
+            }
+            SettingsAction::UpdateDrawerParkIdleMins(mins) => {
+                *skip_refocus = true;
+                self.user_settings.drawer_park_idle_mins = mins;
+                self.mark_settings_dirty();
+            }
+            SettingsAction::UpdateAlerts(alerts) => {
+                *skip_refocus = true;
+                alerts.apply_to(&mut self.user_settings);
+                self.mark_settings_dirty();
+            }
+            SettingsAction::SetSidebarMachinesOnTop(on) => {
+                *skip_refocus = true;
+                self.user_settings.sidebar_machines_on_top = on;
+                self.mark_settings_dirty();
+            }
+            SettingsAction::SetSidebarActiveOnly(on) => {
+                *skip_refocus = true;
+                self.user_settings.sidebar_active_only = on;
+                self.mark_settings_dirty();
             }
             SettingsAction::UpdateFontSize(size) => {
                 *skip_refocus = true;
@@ -1453,16 +1491,6 @@ impl AppState {
             SettingsAction::UpdateNamingConfig(config) => {
                 *skip_refocus = true;
                 self.user_settings.naming = config;
-                self.mark_settings_dirty();
-            }
-            SettingsAction::UpdateProjectSettings {
-                project_idx,
-                settings,
-            } => {
-                *skip_refocus = true;
-                if let Some(project) = self.projects.get_mut(project_idx) {
-                    project.settings = settings;
-                }
                 self.mark_settings_dirty();
             }
             SettingsAction::UpdateMachineName(name) => {
@@ -1715,7 +1743,7 @@ mod tests {
     use crate::app_state::fixture::{Fixture, FixtureSpec};
     use crate::project::Project;
     use crate::session::Session;
-    use crate::settings::{ProjectSettings, Settings};
+    use crate::settings::Settings;
     use crate::state::ArchivedSession;
     use gpui::TestAppContext;
     use std::path::PathBuf;
@@ -1861,35 +1889,6 @@ mod tests {
         assert_eq!(fx.state.save_count(), 1);
     }
 
-    /// Settings family. Per-project orchestration settings live in
-    /// settings.json; state.json must not be touched.
-    #[gpui::test]
-    fn update_project_settings_persists_to_settings_json_only(cx: &mut TestAppContext) {
-        let fx = Fixture::with_projects(vec![project_named("alpha")], cx);
-
-        let dirty = fx.dispatch(
-            SettingsAction::UpdateProjectSettings {
-                project_idx: 0,
-                settings: ProjectSettings {
-                    default_branch: Some("develop".into()),
-                    ..ProjectSettings::default()
-                },
-            },
-            cx,
-        );
-
-        assert_eq!(dirty, (false, true));
-
-        fx.checkpoint(cx);
-
-        let saved = fx.settings.snapshot();
-        assert_eq!(
-            saved.projects[0].settings.default_branch.as_deref(),
-            Some("develop")
-        );
-        assert_eq!(fx.state.save_count(), 0);
-    }
-
     /// Settings family (DEV-1159). The machine name persists to
     /// settings.json, trimmed; clearing it stores `None`, which resolves back
     /// to the computer name.
@@ -2011,6 +2010,17 @@ mod tests {
                 |s: &Settings| s.git_pull_before_new_session,
             ),
             (
+                "UpdateRepoDefaults",
+                SettingsAction::UpdateRepoDefaults {
+                    remote: Some("upstream".into()),
+                    base_branch: Some("develop".into()),
+                },
+                |s: &Settings| {
+                    s.git_remote.as_deref() == Some("upstream")
+                        && s.git_base_branch.as_deref() == Some("develop")
+                },
+            ),
+            (
                 "UpdatePromoteAttentionSessions",
                 SettingsAction::UpdatePromoteAttentionSessions(true),
                 |s: &Settings| s.promote_attention_sessions,
@@ -2024,6 +2034,45 @@ mod tests {
                 "UpdateArchiveRetentionDays",
                 SettingsAction::UpdateArchiveRetentionDays(30),
                 |s: &Settings| s.archive_retention_days == 30,
+            ),
+            (
+                "UpdateRestAfterHours",
+                SettingsAction::UpdateRestAfterHours(8),
+                |s: &Settings| s.rest_after_hours == 8,
+            ),
+            (
+                "UpdateDrawerParkIdleMins",
+                SettingsAction::UpdateDrawerParkIdleMins(30),
+                |s: &Settings| s.drawer_park_idle_mins == 30,
+            ),
+            (
+                "UpdateAlerts",
+                SettingsAction::UpdateAlerts(crate::settings::AlertSettings {
+                    sound_on_awaiting_input: false,
+                    sound_on_response_ready: true,
+                    notifications_enabled: true,
+                    awaiting_input_sound_path: Some("/System/Library/Sounds/Ping.aiff".into()),
+                    response_ready_sound_path: Some("/System/Library/Sounds/Pop.aiff".into()),
+                }),
+                |s: &Settings| {
+                    !s.sound_on_awaiting_input
+                        && s.sound_on_response_ready
+                        && s.notifications_enabled
+                        && s.awaiting_input_sound_path.as_deref()
+                            == Some("/System/Library/Sounds/Ping.aiff")
+                        && s.response_ready_sound_path.as_deref()
+                            == Some("/System/Library/Sounds/Pop.aiff")
+                },
+            ),
+            (
+                "SetSidebarMachinesOnTop",
+                SettingsAction::SetSidebarMachinesOnTop(true),
+                |s: &Settings| s.sidebar_machines_on_top,
+            ),
+            (
+                "SetSidebarActiveOnly",
+                SettingsAction::SetSidebarActiveOnly(true),
+                |s: &Settings| s.sidebar_active_only,
             ),
             (
                 "UpdateFontSize",

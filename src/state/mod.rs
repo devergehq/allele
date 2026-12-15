@@ -393,12 +393,26 @@ pub struct PersistedState {
     /// file written before DEV-1449, which reopens nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reopen: Option<crate::reopen::ReopenRecord>,
+    /// Where this workspace's window was and how big (DEV-1506), restored when
+    /// the workspace next opens. Only a workspace's own state file has one;
+    /// the all-projects window keeps its size in `settings.json` as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<SavedBounds>,
+}
+
+/// A window's frame in screen points.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct SavedBounds {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
 }
 
 impl PersistedState {
-    /// Path to `~/.allele/state.json`. Co-located with the workspaces
+    /// Path to `~/.allele/state.json`. Co-located with the sessions
     /// directory so a single `.allele/` folder owns everything session-
-    /// related (workspaces, trash, state).
+    /// related (session folders, trash, state).
     pub fn path() -> Option<PathBuf> {
         crate::paths::state_file()
     }
@@ -415,17 +429,22 @@ impl PersistedState {
             warn!("state.json: no home directory — starting with empty state");
             return Self::default();
         };
+        Self::load_from(&path)
+    }
 
+    /// [`Self::load`] from an explicit file: a workspace's state file
+    /// (DEV-1506), or `state.json`.
+    pub fn load_from(path: &std::path::Path) -> Self {
         if !path.exists() {
             return Self::default();
         }
 
-        match std::fs::read_to_string(&path) {
+        match std::fs::read_to_string(path) {
             Ok(contents) => match serde_json::from_str::<Self>(&contents) {
                 Ok(state) => state,
                 Err(e) => {
                     warn!(
-                        "state.json at {} failed to parse ({e}) — starting with empty state",
+                        "state file {} failed to parse ({e}) — starting with empty state",
                         path.display()
                     );
                     Self::default()
@@ -433,7 +452,7 @@ impl PersistedState {
             },
             Err(e) => {
                 warn!(
-                    "state.json at {} could not be read ({e}) — starting with empty state",
+                    "state file {} could not be read ({e}) — starting with empty state",
                     path.display()
                 );
                 Self::default()
@@ -446,7 +465,11 @@ impl PersistedState {
     /// the old state is untouched. Never leaves a half-written file.
     pub fn save(&self) -> anyhow::Result<()> {
         let path = Self::path().ok_or_else(|| anyhow::anyhow!("no home directory"))?;
+        self.save_to(&path)
+    }
 
+    /// [`Self::save`] to an explicit file.
+    pub fn save_to(&self, path: &std::path::Path) -> anyhow::Result<()> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -455,9 +478,33 @@ impl PersistedState {
         let tmp = path.with_extension("json.tmp");
 
         std::fs::write(&tmp, json)?;
-        std::fs::rename(&tmp, &path)?;
+        std::fs::rename(&tmp, path)?;
         Ok(())
     }
+}
+
+/// Every state file on disk: `state.json` and each workspace's
+/// `state/<folder>.json` (DEV-1506). The orphan sweep reads all of them, so a
+/// workspace that is not open keeps its session folders.
+pub fn every_state_file() -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = crate::paths::state_file().into_iter().collect();
+    if let Some(dir) = crate::paths::workspace_states_dir() {
+        files.extend(state_files_in(&dir));
+    }
+    files
+}
+
+/// The `*.json` files directly in `dir`, sorted.
+fn state_files_in(dir: &std::path::Path) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "json"))
+        .collect();
+    files.sort();
+    files
 }
 
 /// Collect every clone path referenced by any persisted session. Used by the
@@ -939,5 +986,46 @@ mod tests {
             );
             assert_eq!(relaunched.orchestration, mode);
         }
+    }
+}
+
+#[cfg(test)]
+mod workspace_state_files {
+    use super::*;
+
+    /// A workspace's state file round-trips its window frame (ISC-22, 25).
+    #[test]
+    fn a_workspace_state_file_keeps_its_window_frame() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("state").join("pn.json");
+        let state = PersistedState {
+            window: Some(SavedBounds {
+                x: 10.0,
+                y: 20.0,
+                width: 900.0,
+                height: 700.0,
+            }),
+            ..Default::default()
+        };
+        state.save_to(&file).unwrap();
+        assert_eq!(PersistedState::load_from(&file).window, state.window);
+        assert_eq!(
+            PersistedState::load_from(&dir.path().join("none.json")).window,
+            None
+        );
+    }
+
+    /// The orphan sweep reads every workspace's state file (ISC-14).
+    #[test]
+    fn every_json_in_the_state_folder_is_a_state_file() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["b.json", "a.json", "a.json.tmp", "notes.txt"] {
+            std::fs::write(dir.path().join(name), "{}").unwrap();
+        }
+        let names: Vec<_> = state_files_in(dir.path())
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["a.json", "b.json"]);
     }
 }

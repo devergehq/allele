@@ -19,6 +19,7 @@ use std::time::{Duration, SystemTime};
 
 use crate::git;
 use crate::project::Project;
+use crate::repo_prefs::{RepoPrefs, ScopePrefs};
 use crate::session::{Session, SessionStatus};
 
 /// What closing a session would lose.
@@ -95,9 +96,10 @@ pub struct VerdictJob {
     /// The `last_active` the verdict is computed for, and cached against.
     pub last_active: SystemTime,
     pub clone_path: PathBuf,
-    /// The project's configured base branch (`ProjectSettings::default_branch`).
-    pub base: Option<String>,
-    pub remote: String,
+    /// The project's configured remote and base branch, layered across
+    /// scopes. Resolved against the clone in [`compute`], off the foreground,
+    /// because detecting either runs git (DEV-1510).
+    pub prefs: RepoPrefs,
 }
 
 /// Run the git pass for one session. Blocking: call it from the background
@@ -110,7 +112,9 @@ pub fn compute(job: &VerdictJob) -> LossVerdict {
     let Some(changed_files) = git::working_tree_change_count(clone) else {
         return LossVerdict::Unknown;
     };
-    let Some((base, base_ref)) = git::resolve_base_ref(clone, job.base.as_deref(), &job.remote)
+    let remote = job.prefs.resolve_remote(clone);
+    let Some((base, base_ref)) =
+        git::resolve_base_ref(clone, job.prefs.configured_base(), remote.name())
     else {
         return LossVerdict::Unknown;
     };
@@ -241,25 +245,27 @@ pub fn shown_verdict<'a>(
 
 /// The background passes still owed: judged sessions without a verdict for
 /// their current `last_active`. A session whose verdict is cached is never in
-/// this list, so a quiet sidebar costs no git at all.
+/// this list, so a quiet sidebar costs no git at all. `allele` is the
+/// Allele-wide remote and base branch each project's own choices layer over.
+/// `threshold` is each project's resolved `rest_after_hours` (DEV-1506).
 pub fn verdict_jobs(
     projects: &[Project],
+    allele: &ScopePrefs,
     cache: &VerdictCache,
     now: SystemTime,
-    threshold: Duration,
+    threshold: impl Fn(&Project) -> Duration,
 ) -> Vec<VerdictJob> {
     projects
         .iter()
         .flat_map(|p| p.sessions.iter().map(move |s| (p, s)))
-        .filter(|(p, s)| is_judged(s, p, now, threshold))
+        .filter(|(p, s)| is_judged(s, p, now, threshold(p)))
         .filter(|(_, s)| !cache.is_fresh(&s.id, s.last_active))
         .filter_map(|(p, s)| {
             Some(VerdictJob {
                 session_id: s.id.clone(),
                 last_active: s.last_active,
                 clone_path: s.clone_path.clone()?,
-                base: p.settings.default_branch.clone(),
-                remote: p.settings.resolved_remote().to_string(),
+                prefs: RepoPrefs::under(allele, &p.settings),
             })
         })
         .collect()
@@ -272,14 +278,15 @@ pub fn rest_candidates(
     projects: &[Project],
     cache: &VerdictCache,
     now: SystemTime,
-    threshold: Duration,
+    threshold: impl Fn(&Project) -> Duration,
 ) -> Vec<String> {
     projects
         .iter()
         .flat_map(|p| p.sessions.iter().map(move |s| (p, s)))
         .filter(|(_, s)| !s.pinned)
         .filter(|(p, s)| {
-            shown_verdict(s, p, cache, now, threshold).is_some_and(LossVerdict::is_nothing_unique)
+            shown_verdict(s, p, cache, now, threshold(p))
+                .is_some_and(LossVerdict::is_nothing_unique)
         })
         .map(|(_, s)| s.id.clone())
         .collect()
@@ -352,8 +359,14 @@ mod tests {
                 session_id: "s".into(),
                 last_active: SystemTime::UNIX_EPOCH,
                 clone_path: self.clone.clone(),
-                base: base.map(str::to_string),
-                remote: "origin".into(),
+                prefs: RepoPrefs::layered(
+                    &ScopePrefs::default(),
+                    None,
+                    &ScopePrefs {
+                        remote: None,
+                        base_branch: base.map(str::to_string),
+                    },
+                ),
             }
         }
 
@@ -487,8 +500,7 @@ mod tests {
             session_id: "s".into(),
             last_active: SystemTime::UNIX_EPOCH,
             clone_path: dir.path().to_path_buf(),
-            base: None,
-            remote: "origin".into(),
+            prefs: RepoPrefs::default(),
         };
         assert_eq!(compute(&job), LossVerdict::Unknown);
     }
@@ -570,10 +582,16 @@ mod tests {
         let mut projects = vec![project_with(vec![session("a", idle_since, Some("/ws/a"))])];
         let mut cache = VerdictCache::default();
 
-        let jobs = verdict_jobs(&projects, &cache, now, DAY);
+        let jobs = verdict_jobs(
+            &projects,
+            &ScopePrefs::default(),
+            &cache,
+            now,
+            |_: &Project| DAY,
+        );
         assert_eq!(jobs.len(), 1, "an idle, unjudged session is owed a pass");
         assert_eq!(
-            jobs[0].base.as_deref(),
+            jobs[0].prefs.configured_base(),
             Some("develop"),
             "the project's base"
         );
@@ -582,7 +600,14 @@ mod tests {
 
         // Later ticks, same last_active: nothing to do, however often we ask.
         for later in [now + Duration::from_secs(15), now + 5 * DAY] {
-            assert!(verdict_jobs(&projects, &cache, later, DAY).is_empty());
+            assert!(verdict_jobs(
+                &projects,
+                &ScopePrefs::default(),
+                &cache,
+                later,
+                |_: &Project| DAY
+            )
+            .is_empty());
         }
 
         // The session did something: the cached verdict no longer applies,
@@ -594,10 +619,23 @@ mod tests {
             None
         );
         assert!(
-            verdict_jobs(&projects, &cache, touched, DAY).is_empty(),
+            verdict_jobs(
+                &projects,
+                &ScopePrefs::default(),
+                &cache,
+                touched,
+                |_: &Project| DAY
+            )
+            .is_empty(),
             "not idle yet"
         );
-        let jobs = verdict_jobs(&projects, &cache, touched + 2 * DAY, DAY);
+        let jobs = verdict_jobs(
+            &projects,
+            &ScopePrefs::default(),
+            &cache,
+            touched + 2 * DAY,
+            |_: &Project| DAY,
+        );
         assert_eq!(jobs.len(), 1);
         assert_eq!(jobs[0].last_active, touched);
     }
@@ -619,7 +657,14 @@ mod tests {
             session("in-source", old, Some("/src/p")),
         ])];
         let cache = VerdictCache::default();
-        assert!(verdict_jobs(&projects, &cache, now, DAY).is_empty());
+        assert!(verdict_jobs(
+            &projects,
+            &ScopePrefs::default(),
+            &cache,
+            now,
+            |_: &Project| DAY
+        )
+        .is_empty());
     }
 
     #[test]
@@ -656,14 +701,14 @@ mod tests {
         cache.store("unknown", old, LossVerdict::Unknown);
 
         assert_eq!(
-            rest_candidates(&projects, &cache, now, DAY),
+            rest_candidates(&projects, &cache, now, |_: &Project| DAY),
             vec!["clean-1".to_string(), "clean-2".to_string()]
         );
 
         // A verdict from before the session's latest activity is not trusted.
         projects[0].sessions[0].last_active = now - 2 * DAY;
         assert_eq!(
-            rest_candidates(&projects, &cache, now, DAY),
+            rest_candidates(&projects, &cache, now, |_: &Project| DAY),
             vec!["clean-2".to_string()]
         );
     }
@@ -691,8 +736,7 @@ mod tests {
                 session_id: id.into(),
                 last_active: SystemTime::UNIX_EPOCH,
                 clone_path: clone.clone(),
-                base: None,
-                remote: "origin".into(),
+                prefs: RepoPrefs::default(),
             };
             assert_eq!(compute(&job), LossVerdict::NothingUnique);
             heads.push(git(&clone, &["rev-parse", "HEAD"]));
@@ -706,5 +750,52 @@ mod tests {
             assert_eq!(git(canonical, &["rev-parse", "HEAD"]), head);
             git(canonical, &["checkout", "-q", "master"]);
         }
+    }
+}
+
+#[cfg(test)]
+mod per_project_threshold {
+    use super::*;
+    use crate::session::Orchestration;
+
+    /// Each project is judged against its own resolved `rest_after_hours`
+    /// (DEV-1506): a session idle three hours is due in a project that rests
+    /// after two, and not in one that rests after a day.
+    #[test]
+    fn each_project_uses_its_own_threshold() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let idle = now - Duration::from_secs(3 * 60 * 60);
+        let project = |name: &str| {
+            let mut p = Project::new(name.into(), PathBuf::from(format!("/src/{name}")));
+            let mut s = Session::suspended_from_persisted(
+                format!("{name}-s"),
+                "s".into(),
+                idle,
+                idle,
+                Duration::ZERO,
+                Some(PathBuf::from(format!("/clones/{name}"))),
+                Orchestration::Full,
+            );
+            s.last_active = idle;
+            p.sessions.push(s);
+            p
+        };
+        let projects = vec![project("quick"), project("slow")];
+        let hours = |h: u64| Duration::from_secs(h * 60 * 60);
+        let jobs = verdict_jobs(
+            &projects,
+            &ScopePrefs::default(),
+            &VerdictCache::default(),
+            now,
+            |p: &Project| {
+                if p.name == "quick" {
+                    hours(2)
+                } else {
+                    hours(24)
+                }
+            },
+        );
+        let ids: Vec<_> = jobs.iter().map(|j| j.session_id.as_str()).collect();
+        assert_eq!(ids, ["quick-s"]);
     }
 }

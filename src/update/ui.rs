@@ -122,7 +122,7 @@ pub(crate) fn failure_text(why: &str) -> String {
 }
 
 pub(crate) fn render_banner(state: &AppState, cx: &mut Context<AppState>) -> Option<Div> {
-    let u = &state.update;
+    let u = state.update.borrow();
     let Some(version) = u.staged_version().map(|v| v.to_string()) else {
         // The staged update vanished before it could install: say it is
         // being downloaded again (DEV-1498).
@@ -219,7 +219,7 @@ pub(crate) fn render_banner(state: &AppState, cx: &mut Context<AppState>) -> Opt
 /// The sidebar-header pill: "Update ready · vX.Y.Z" while an update is
 /// staged, or a quiet note when Allele is installed where it cannot update.
 pub(crate) fn render_pill(state: &AppState, cx: &mut Context<AppState>) -> Option<AnyElement> {
-    let u = &state.update;
+    let u = state.update.borrow();
     if let Some(version) = u.staged_version() {
         return Some(
             div()
@@ -285,7 +285,8 @@ pub(crate) fn render_settings(
     let (status, last, can_check, failure) = app
         .upgrade()
         .map(|app| {
-            let u = &app.read(cx).update;
+            let shared = app.read(cx).update.clone();
+            let u = shared.borrow();
             (
                 u.status_line(),
                 u.last_check(),
@@ -315,7 +316,7 @@ pub(crate) fn render_settings(
             .hover(|s| s.bg(theme().info))
             .on_mouse_down(MouseButton::Left, move |_, _window, cx| {
                 app.update(cx, |state: &mut AppState, cx| {
-                    state.update.request_check();
+                    state.update.borrow_mut().request_check();
                     cx.notify();
                 })
                 .ok();
@@ -414,22 +415,22 @@ mod tests {
             .window
             .update(cx, |state, _window, cx| {
                 assert!(super::render_banner(state, cx).is_none(), "nothing staged");
-                state.update.notice = Some(crate::update::REDOWNLOADING.to_string());
+                state.update.borrow_mut().notice = Some(crate::update::REDOWNLOADING.to_string());
                 assert!(
                     super::render_banner(state, cx).is_some(),
                     "downloading again"
                 );
-                state.update.notice = None;
-                state.update.last_failure = Some("the installer did not start".into());
-                state.update.staged = Some(Staged {
+                state.update.borrow_mut().notice = None;
+                state.update.borrow_mut().last_failure = Some("the installer did not start".into());
+                state.update.borrow_mut().staged = Some(Staged {
                     version: Version::parse("0.12.2").unwrap_or_else(|| panic!("version")),
                     app: std::path::PathBuf::from("/cache/Allele.app"),
                     release_url: "https://example/r".into(),
                 });
                 assert!(super::render_banner(state, cx).is_some(), "the prompt");
-                state.update.confirming = true;
+                state.update.borrow_mut().confirming = true;
                 assert!(super::render_banner(state, cx).is_some(), "idle confirm");
-                state.update.busy = 2;
+                state.update.borrow_mut().busy = 2;
                 assert!(super::render_banner(state, cx).is_some(), "busy confirm");
             })
             .unwrap_or_else(|e| panic!("window: {e}"));

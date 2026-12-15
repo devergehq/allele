@@ -395,7 +395,7 @@ impl AppState {
     /// Rebuild an open Settings window from the reloaded values, keeping the
     /// section it shows. Its fields mirror `user_settings` and would otherwise
     /// show, and on the next edit push back, the values from before the edit.
-    fn refresh_settings_window(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn refresh_settings_window(&mut self, cx: &mut Context<Self>) {
         let Some(handle) = self.settings_window else {
             return;
         };

@@ -377,6 +377,11 @@ pub(crate) struct AppState {
     pub(crate) user_settings: Settings,
     /// Project index whose settings panel is currently open in the sidebar.
     pub(crate) editing_project_settings: Option<usize>,
+    /// What the open inline project-settings panel's remote and base branch
+    /// resolve to, as `(project index, resolved)`. Detection runs git, so it is
+    /// computed off the foreground when the panel opens or a field changes
+    /// (DEV-1510). Stale entries for another project are ignored.
+    pub(crate) project_repo_resolved: Option<(usize, crate::repo_prefs::Resolved)>,
     /// Live handle to an open Settings window. Keeps ⌘, from spawning
     /// duplicates — when set, the action re-activates the existing window
     /// instead of opening a new one. Cleared when the window closes.
@@ -411,6 +416,16 @@ pub(crate) struct AppState {
     /// provisioning never completes, which costs a short string per failed
     /// clone — the same trade `pending_dispatch_origins` makes.
     pub(crate) pending_session_groups: std::collections::HashMap<String, String>,
+    /// The workspace this window shows (DEV-1506), or `None` for the
+    /// all-projects window and test fixtures. See `crate::open_workspace`.
+    pub(crate) workspace: Option<crate::open_workspace::OpenWorkspace>,
+    /// This workspace window's frame, saved in its state file and restored
+    /// when the workspace next opens. Always `None` in the all-projects
+    /// window, which keeps its size in `settings.json`.
+    pub(crate) saved_bounds: Option<crate::state::SavedBounds>,
+    /// The header menu, the workspace dialogs and the close confirmation
+    /// (DEV-1507).
+    pub(crate) workspace_ui: crate::workspace_ui::WorkspaceUi,
     /// Transient warning shown when `git pull` on the source root fails
     /// before session creation. Auto-dismissed after a few seconds.
     pub(crate) pull_warning: Option<String>,
@@ -421,8 +436,9 @@ pub(crate) struct AppState {
     pub(crate) sync_notice: Option<String>,
     /// Which view the center column is currently showing.
     pub(crate) main_tab: MainTab,
-    /// Local per-tab focused-time counters (DEV-1265). Observes only.
-    pub(crate) usage: crate::usage::UsageTracker,
+    /// Local per-tab focused-time counters (DEV-1265). Observes only. One per
+    /// process, shared by every window (DEV-1506).
+    pub(crate) usage: crate::app_services::Shared<crate::usage::UsageTracker>,
     /// Whether the main window is the key window, kept current by the
     /// activation observer in `main.rs`. Gates the usage counters.
     pub(crate) window_focused: bool,
@@ -457,7 +473,7 @@ pub(crate) struct AppState {
     pub(crate) command_palette: Option<crate::reader::command::CommandPalette>,
     /// Query input for the command palette.
     pub(crate) command_palette_input: Entity<text_input::TextInput>,
-    /// Inline project-settings panel: default-branch override input.
+    /// Inline project-settings panel: base-branch override input.
     pub(crate) project_branch_input: Entity<text_input::TextInput>,
     /// Inline project-settings panel: remote-name override input.
     pub(crate) project_remote_input: Entity<text_input::TextInput>,
@@ -535,17 +551,22 @@ pub(crate) struct AppState {
     /// Host side of the status feed paired clients subscribe to (DEV-1162).
     /// A cheap clone handle: the transport holds its own copy.
     pub(crate) status_feed: crate::status_feed::StatusFeed,
+    /// This window's share of `status_feed` (DEV-1506): one feed per process,
+    /// each window publishing its own sessions into it.
+    pub(crate) feed_part: u64,
     /// The pairing request waiting for approval, if any, for the main
     /// window's banner (DEV-1188).
     pub(crate) pairing_alert: crate::pairing_alert::PairingAlert,
     /// Self-update from GitHub Releases: what is staged, and the prompt
-    /// (DEV-1494).
-    pub(crate) update: crate::update::Updater,
+    /// (DEV-1494). One per process, shared by every window (DEV-1506).
+    pub(crate) update: crate::app_services::Shared<crate::update::Updater>,
     /// Set by the Debug menu or agent request-file watcher.
     pub(crate) capture_ui_requested: bool,
     /// The decision list: questions sessions posted for the developer, their
-    /// answers, and the strip's view state (DEV-1267).
-    pub(crate) decisions: crate::decisions::Decisions,
+    /// answers, and the strip's view state (DEV-1267). One list per process,
+    /// shared by every window; each window shows its own sessions' questions
+    /// (DEV-1506).
+    pub(crate) decisions: crate::app_services::Shared<crate::decisions::Decisions>,
 }
 
 /// How long to wait between `state.json` writes.
@@ -592,10 +613,10 @@ impl AppState {
     /// Republish the status feed from the current sessions. Cheap and
     /// idempotent; see [`crate::status_feed::StatusFeed::publish`].
     pub(crate) fn publish_status_feed(&self) {
-        self.status_feed
-            .publish(crate::status_feed::host::entries_from_projects(
-                &self.projects,
-            ));
+        self.status_feed.publish_part(
+            self.feed_part,
+            crate::status_feed::host::entries_from_projects(&self.projects),
+        );
     }
 
     /// Flag that user settings (`settings.json`) have been mutated
@@ -619,7 +640,8 @@ impl AppState {
         if self.settings_dirty {
             self.flush_settings(cx);
         }
-        if self.decisions.dirty {
+        let decisions_dirty = self.decisions.borrow().dirty;
+        if decisions_dirty {
             self.flush_decisions(cx);
         }
     }
@@ -644,12 +666,17 @@ impl AppState {
         self.settings_gate.in_flight = true;
 
         let snapshot = self.settings_snapshot();
+        self.share_settings(&snapshot, cx);
+        let workspace = self.take_workspace_snapshot();
         let repo = self.repos.settings.clone();
         cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .spawn(async move {
                     if let Err(e) = repo.save(&snapshot) {
                         tracing::warn!("Failed to save settings.json: {e}");
+                    }
+                    if let Some(open) = workspace {
+                        crate::open_workspace::save_workspace(&open);
                     }
                 })
                 .await;
@@ -661,6 +688,21 @@ impl AppState {
             });
         })
         .detach();
+    }
+
+    /// Hand what this window is about to write to `settings.json` to every
+    /// other open window (DEV-1506). Each window keeps its own copy of
+    /// Allele's settings; without this, the next window to save would write
+    /// its stale copy over the change. Window-level values (sidebar width,
+    /// drawer height) live in each window's own state, so they are not
+    /// disturbed.
+    fn share_settings(&self, snapshot: &Settings, cx: &mut gpui::Context<Self>) {
+        for other in crate::open_windows::others(cx) {
+            other.update(cx, |other, cx| {
+                other.user_settings = snapshot.clone();
+                cx.notify();
+            });
+        }
     }
 
     /// Write `state.json` if one is due; otherwise make sure one is coming.
@@ -722,13 +764,39 @@ impl AppState {
         .detach();
     }
 
+    /// Quit Allele from this window, the one the quit dialog is over: it and
+    /// every other open window record what to reopen next launch (DEV-1449)
+    /// and write what they have, then the process exits (DEV-1506).
+    /// Debounced writes must land before exit.
+    ///
+    /// The dialog's ticks cover every window (DEV-1507), so the others take
+    /// this window's answers, and the workspaces ticked to reopen are written
+    /// for the next launch to open again.
+    pub(crate) fn quit_every_window(&mut self, cx: &mut gpui::Context<Self>) {
+        let reopen = self.reopen.tick();
+        let carry = self.carry_on_tick();
+        self.record_orderly_quit();
+        self.flush_persistence_blocking();
+        let others = crate::open_windows::others(cx);
+        let mut windows = vec![self.reopen_entry()];
+        for other in &others {
+            other.update(cx, |other, _cx| {
+                other.record_quit_answered(reopen, carry);
+                other.flush_persistence_blocking();
+                windows.push(other.reopen_entry());
+            });
+        }
+        crate::workspace_ui::closing::remember(crate::workspace_ui::closing::to_reopen(windows));
+        crate::startup::actions::exit(cx);
+    }
+
     /// Write anything outstanding right now, blocking the caller.
     ///
     /// Only for quit. The debounce means up to [`PERSIST_DEBOUNCE`] of changes
     /// may not have reached disk, and the process is about to stop existing —
     /// so an orderly exit pays the write rather than losing the state.
     pub(crate) fn flush_persistence_blocking(&mut self) {
-        self.usage.flush();
+        self.usage.borrow_mut().flush();
         if self.state_dirty {
             self.save_state();
             self.state_dirty = false;
@@ -737,11 +805,12 @@ impl AppState {
             self.save_settings();
             self.settings_dirty = false;
         }
-        if self.decisions.dirty && !self.decisions.save_blocked {
-            if let Err(e) = self.repos.decisions.save(&self.decisions.book) {
+        let mut decisions = self.decisions.borrow_mut();
+        if decisions.dirty && !decisions.save_blocked {
+            if let Err(e) = self.repos.decisions.save(&decisions.book) {
                 tracing::warn!("Failed to save decisions.json: {e}");
             }
-            self.decisions.dirty = false;
+            decisions.dirty = false;
         }
     }
 }
@@ -1129,17 +1198,21 @@ pub(crate) mod fixture {
                     },
                     hooks_settings_path: None,
                     editing_project_settings: None,
+                    project_repo_resolved: None,
                     user_settings,
                     settings_window: None,
                     main_window: None,
                     pending_dispatch_origins: Default::default(),
                     pending_session_groups: Default::default(),
+                    workspace: None,
+                    saved_bounds: None,
+                    workspace_ui: Default::default(),
                     pull_warning: None,
                     sync_notice: None,
                     pairing_alert: Default::default(),
                     update: Default::default(),
                     main_tab: MainTab::Claude,
-                    usage: crate::usage::UsageTracker::load(None),
+                    usage: crate::app_services::shared(crate::usage::UsageTracker::load(None)),
                     window_focused: true,
                     browser_status: String::new(),
                     scratch_pad: None,
@@ -1184,7 +1257,18 @@ pub(crate) mod fixture {
                     capture_ui_requested: false,
                     decisions: Default::default(),
                     status_feed: Default::default(),
+                    feed_part: 0,
                 }
+            });
+
+            // Registered like a real window, so per-process code that looks
+            // windows up (dispatch routing, the decision sweep) finds it, and
+            // a test can stand two windows side by side (DEV-1506).
+            cx.update(|cx| {
+                let state = window
+                    .update(cx, |_, _, cx| cx.entity())
+                    .expect("fixture window is live");
+                crate::open_windows::register(cx, window, &state, None);
             });
 
             Self {

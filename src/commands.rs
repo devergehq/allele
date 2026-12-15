@@ -101,7 +101,7 @@ fn needs_project(state: &AppState) -> Option<&'static str> {
 }
 
 fn needs_staged_update(state: &AppState) -> Option<&'static str> {
-    (!state.update.is_staged()).then_some("No update is ready")
+    (!state.update.borrow().is_staged()).then_some("No update is ready")
 }
 
 fn needs_browser_tab(state: &AppState) -> Option<&'static str> {
@@ -188,16 +188,32 @@ pub(crate) const COMMANDS: &[Command] = &[
         "Show or hide the bottom drawer terminals.",
         palette(None, "toggle drawer terminal shell bottom", always)),
     app!("allele.open_file_palette", OpenFilePaletteAction, "Go to File…", ["cmd-p"],
-        "Open the file palette for the active session's workspace.",
+        "Open the file palette for the active session's folder.",
         palette(Some("Fuzzy file search"), "open find path", always)),
     app!("allele.open_search", OpenSearchAction, "Search Project…", ["cmd-shift-f"],
-        "Open search across the active session's workspace.",
+        "Open search across the active session's folder.",
         palette(Some("Content & symbols"), "grep find text symbol", always)),
     app!("allele.open_scratch_pad", OpenScratchPadAction, "Open Scratch Pad", ["cmd-k"],
         "Open the scratch pad for drafting a prompt.",
         palette(None, "notes compose", always)),
     app!("allele.open_command_palette", OpenCommandPaletteAction, "Command Palette", ["cmd-shift-p"],
         "Open the command palette."),
+    app!("allele.new_window", crate::welcome::NewWindow, "New Window", ["cmd-n"],
+        "Open the welcome window, to open another workspace in a window of its own.",
+        palette(None, "workspace welcome open another", always)),
+    // ── Workspaces (DEV-1507): the header menu's items, also in File ──
+    app!("allele.open_workspace", crate::welcome::OpenWorkspace, "Open Workspace…", ["cmd-o"],
+        "Pick any workspace to open in a window of its own, or bring forward the window it is open in.",
+        palette(None, "workspace switch pick recent", always)),
+    app!("allele.new_workspace", crate::welcome::NewWorkspace, "New Workspace…", ["cmd-shift-n"],
+        "Create a workspace: name and colour it, add projects, and open it in a new window.",
+        palette(None, "workspace create add", always)),
+    app!("allele.add_project", crate::workspace_ui::AddProject, "Add Project…", [],
+        "Add a folder, or a project from another workspace, to the workspace in front.",
+        palette(None, "workspace folder repo import", always)),
+    app!("allele.close_workspace", crate::workspace_ui::CloseWorkspace, "Close Workspace", ["cmd-shift-w"],
+        "Close the workspace in front and its window. Its sessions stop and reopen next time; asks first when any is running.",
+        palette(None, "workspace window close suspend", always)),
     app!("allele.open_settings", OpenSettings, "Settings…", ["cmd-,"],
         "Open the Settings window.",
         palette(None, "preferences config options", always)),

@@ -50,12 +50,18 @@ pub struct AgentConfig {
 /// so existing `settings.json` files deserialise without error.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ProjectSettings {
-    /// Override the auto-detected default branch (e.g. `"main"`, `"develop"`).
-    /// `None` = auto-detect from `refs/remotes/<remote>/HEAD`, fallback `"master"`.
+    /// This project's base branch (e.g. `"develop"`): where new sessions start
+    /// and what their work is judged against. `None` inherits the workspace's,
+    /// then Allele's ([`Settings::git_base_branch`]); set nowhere, it is
+    /// detected from `refs/remotes/<remote>/HEAD`, or left unset. Never
+    /// guessed (DEV-1510). See [`crate::repo_prefs`].
     #[serde(default)]
     pub default_branch: Option<String>,
 
-    /// Remote name for fetch/rebase operations. `None` = `"origin"`.
+    /// This project's remote for fetch, rebase and sync identity. `None`
+    /// inherits the workspace's, then Allele's ([`Settings::git_remote`]); set
+    /// nowhere, the repo's only remote is used, and a repo with several shows
+    /// "Choose a remote" (DEV-1510). See [`crate::repo_prefs`].
     #[serde(default)]
     pub remote: Option<String>,
 
@@ -112,12 +118,54 @@ pub struct ProjectSettings {
     /// costs nothing (DEV-1473). See [`ProjectSettings::cleanup_paths`].
     #[serde(default)]
     pub session_cleanup_paths: Vec<String>,
+
+    // --- overrides of Allele-wide settings (DEV-1505) --------------------------
+    // `None` inherits the workspace's value, then Allele's. Resolve them with
+    // `crate::workspace::resolve::Resolution`, which says where each value
+    // came from; never read them as the effective value directly.
+    /// This project's *Run git pull before creating a session*. See
+    /// [`Settings::git_pull_before_new_session`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_pull_before_new_session: Option<bool>,
+
+    /// Hours before this project's idle sessions fade (DEV-1260). See
+    /// [`Settings::rest_after_hours`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rest_after_hours: Option<u64>,
+
+    /// Days this project's archives are kept. Safe per project because each
+    /// archive keeps its own clock (DEV-1472). See
+    /// [`Settings::archive_retention_days`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive_retention_days: Option<u64>,
 }
 
 impl ProjectSettings {
-    /// Resolved remote name — returns the override or `"origin"`.
-    pub fn resolved_remote(&self) -> &str {
-        self.remote.as_deref().unwrap_or("origin")
+    /// Whether to `git pull` before cloning a session of this project:
+    /// its own choice, else Allele's (DEV-1505). No workspace layer yet —
+    /// windows open none until DEV-1506, which passes it in.
+    pub fn pull_before_new_session(&self, allele: &Settings) -> bool {
+        crate::workspace::resolve::Resolution::for_project(allele, self)
+            .get_as("git_pull_before_new_session")
+            .map_or(allele.git_pull_before_new_session, |r| r.value)
+    }
+
+    /// Days this project's archives are kept: its own choice, else Allele's
+    /// (DEV-1505). See [`Self::pull_before_new_session`] on the workspace.
+    pub fn archive_retention_days(&self, allele: &Settings) -> u64 {
+        crate::workspace::resolve::Resolution::for_project(allele, self)
+            .get_as("archive_retention_days")
+            .map_or(allele.archive_retention_days, |r| r.value)
+    }
+
+    /// How long this project's sessions idle before they fade and are judged
+    /// for rest: its own `rest_after_hours`, else `allele`'s (DEV-1506).
+    /// `allele` is the window's settings, its workspace's layer included.
+    pub fn rest_after(&self, allele: &Settings) -> std::time::Duration {
+        let hours = crate::workspace::resolve::Resolution::for_project(allele, self)
+            .get_as("rest_after_hours")
+            .map_or(allele.rest_after_hours, |r| r.value);
+        std::time::Duration::from_secs(hours.saturating_mul(60 * 60))
     }
 
     /// The cleanup list for this project's sessions: the `global`
@@ -284,6 +332,19 @@ pub struct Settings {
     /// the session — the clone proceeds against whatever is on disk.
     #[serde(default)]
     pub git_pull_before_new_session: bool,
+
+    /// The remote every project uses unless its workspace or its own entry
+    /// sets one. `None` — the default — detects it per repo: the repo's only
+    /// remote, or "Choose a remote" when it has several (DEV-1510).
+    #[serde(default)]
+    pub git_remote: Option<String>,
+
+    /// The base branch every project uses unless its workspace or its own
+    /// entry sets one. `None` — the default — detects it per repo from
+    /// `refs/remotes/<remote>/HEAD`, and leaves it unset when that is missing
+    /// (DEV-1510).
+    #[serde(default)]
+    pub git_base_branch: Option<String>,
 
     /// When true, sessions in AwaitingInput or ResponseReady status are
     /// promoted to the top of their project's session list in the sidebar.
@@ -507,6 +568,69 @@ pub const DEFAULT_AWAITING_INPUT_SOUND: &str = "/System/Library/Sounds/Hero.aiff
 /// a custom path in settings.json.
 pub const DEFAULT_RESPONSE_READY_SOUND: &str = "/System/Library/Sounds/Glass.aiff";
 
+/// The five attention settings *Settings → Alerts* edits (DEV-1511), moved
+/// as one value so the pane replaces them together.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AlertSettings {
+    pub sound_on_awaiting_input: bool,
+    pub sound_on_response_ready: bool,
+    pub notifications_enabled: bool,
+    /// `None` plays [`DEFAULT_AWAITING_INPUT_SOUND`].
+    pub awaiting_input_sound_path: Option<String>,
+    /// `None` plays [`DEFAULT_RESPONSE_READY_SOUND`].
+    pub response_ready_sound_path: Option<String>,
+}
+
+impl AlertSettings {
+    /// The alert settings as `settings` holds them.
+    pub fn from_settings(settings: &Settings) -> Self {
+        Self {
+            sound_on_awaiting_input: settings.sound_on_awaiting_input,
+            sound_on_response_ready: settings.sound_on_response_ready,
+            notifications_enabled: settings.notifications_enabled,
+            awaiting_input_sound_path: settings.awaiting_input_sound_path.clone(),
+            response_ready_sound_path: settings.response_ready_sound_path.clone(),
+        }
+    }
+
+    /// Write these into `settings`. A sound path equal to the built-in
+    /// default is stored as `None`, so the file keeps saying "default".
+    pub fn apply_to(self, settings: &mut Settings) {
+        settings.sound_on_awaiting_input = self.sound_on_awaiting_input;
+        settings.sound_on_response_ready = self.sound_on_response_ready;
+        settings.notifications_enabled = self.notifications_enabled;
+        settings.awaiting_input_sound_path =
+            non_default_sound(self.awaiting_input_sound_path, DEFAULT_AWAITING_INPUT_SOUND);
+        settings.response_ready_sound_path =
+            non_default_sound(self.response_ready_sound_path, DEFAULT_RESPONSE_READY_SOUND);
+    }
+
+    /// The sound played when a session starts waiting for input.
+    pub fn awaiting_input_sound(&self) -> &str {
+        self.awaiting_input_sound_path
+            .as_deref()
+            .unwrap_or(DEFAULT_AWAITING_INPUT_SOUND)
+    }
+
+    /// The sound played when a reply is ready.
+    pub fn response_ready_sound(&self) -> &str {
+        self.response_ready_sound_path
+            .as_deref()
+            .unwrap_or(DEFAULT_RESPONSE_READY_SOUND)
+    }
+}
+
+impl Default for AlertSettings {
+    fn default() -> Self {
+        Self::from_settings(&Settings::default())
+    }
+}
+
+fn non_default_sound(path: Option<String>, default: &str) -> Option<String> {
+    path.map(|p| p.trim().to_string())
+        .filter(|p| !p.is_empty() && p != default)
+}
+
 /// Default CLI used by "Open in External Editor". Sublime Text ships `subl`
 /// on PATH when the user has installed the CLI helper.
 pub const DEFAULT_EXTERNAL_EDITOR: &str = "subl";
@@ -556,13 +680,6 @@ impl Settings {
     }
 }
 
-impl Settings {
-    /// Idle time after which a session is judged for rest, or zero when off.
-    pub fn rest_after(&self) -> std::time::Duration {
-        std::time::Duration::from_secs(self.rest_after_hours.saturating_mul(60 * 60))
-    }
-}
-
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -593,6 +710,8 @@ impl Default for Settings {
             default_agent: None,
             tool_visibility: std::collections::HashMap::new(),
             git_pull_before_new_session: false,
+            git_remote: None,
+            git_base_branch: None,
             promote_attention_sessions: true,
             keep_awake_while_working: true,
             continue_interrupted_sessions: true,
@@ -1152,6 +1271,76 @@ pub(crate) fn toggle_membership(set: &mut BTreeSet<String>, key: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn alert_settings_round_trip_through_settings() {
+        let mut settings = Settings::default();
+        let alerts = AlertSettings {
+            sound_on_awaiting_input: false,
+            sound_on_response_ready: true,
+            notifications_enabled: true,
+            awaiting_input_sound_path: Some("/System/Library/Sounds/Ping.aiff".into()),
+            response_ready_sound_path: None,
+        };
+        alerts.clone().apply_to(&mut settings);
+        assert_eq!(AlertSettings::from_settings(&settings), alerts);
+    }
+
+    #[test]
+    fn choosing_the_default_sound_stores_no_path() {
+        let mut settings = Settings::default();
+        AlertSettings {
+            awaiting_input_sound_path: Some(DEFAULT_AWAITING_INPUT_SOUND.into()),
+            response_ready_sound_path: Some("  ".into()),
+            ..AlertSettings::default()
+        }
+        .apply_to(&mut settings);
+        assert_eq!(settings.awaiting_input_sound_path, None);
+        assert_eq!(settings.response_ready_sound_path, None);
+    }
+
+    #[test]
+    fn default_alert_settings_match_the_settings_defaults() {
+        let alerts = AlertSettings::default();
+        assert!(alerts.sound_on_awaiting_input);
+        assert!(!alerts.sound_on_response_ready);
+        assert!(!alerts.notifications_enabled);
+        assert_eq!(alerts.awaiting_input_sound(), DEFAULT_AWAITING_INPUT_SOUND);
+        assert_eq!(alerts.response_ready_sound(), DEFAULT_RESPONSE_READY_SOUND);
+    }
+
+    #[test]
+    fn project_settings_without_the_dev_1505_fields_still_load_and_stay_lean() {
+        // A settings.json project entry written before DEV-1505.
+        let old = r#"{"remote": "origin", "terminals": [], "env": {}}"#;
+        let p: ProjectSettings = serde_json::from_str(old).unwrap();
+        assert_eq!(p.git_pull_before_new_session, None);
+        assert_eq!(p.rest_after_hours, None);
+        assert_eq!(p.archive_retention_days, None);
+        // Unset, they are not written, so settings.json does not grow nulls.
+        let out = serde_json::to_string(&p).unwrap();
+        assert!(!out.contains("rest_after_hours"), "{out}");
+        assert!(!out.contains("git_pull_before_new_session"), "{out}");
+    }
+
+    #[test]
+    fn a_project_overrides_pull_and_retention_and_otherwise_follows_allele() {
+        let allele = Settings {
+            git_pull_before_new_session: true,
+            archive_retention_days: 14,
+            ..Default::default()
+        };
+        let follows = ProjectSettings::default();
+        assert!(follows.pull_before_new_session(&allele));
+        assert_eq!(follows.archive_retention_days(&allele), 14);
+        let own = ProjectSettings {
+            git_pull_before_new_session: Some(false),
+            archive_retention_days: Some(60),
+            ..Default::default()
+        };
+        assert!(!own.pull_before_new_session(&allele));
+        assert_eq!(own.archive_retention_days(&allele), 60);
+    }
 
     /// The guarantee DEV-623 adds: a write never leaves a half-written file,
     /// and never leaves its temp file behind either.
