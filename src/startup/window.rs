@@ -238,7 +238,9 @@ fn open(cx: &mut App, seed: Seed) -> WindowHandle<AppState> {
                     appears_transparent: true,
                     traffic_light_position: Some(point(px(12.0), px(13.0))),
                 }),
-                // Vibrancy: the sidebar paints a translucent surface over this.
+                // Every column paints an opaque fill over this, so none of it
+                // shows (DEV-1522). Kept rather than switched to Opaque to
+                // leave the transparent titlebar's behaviour unchanged.
                 window_background: WindowBackgroundAppearance::Blurred,
                 window_min_size: Some(size(px(800.0), px(600.0))),
                 window_bounds,
