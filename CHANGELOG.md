@@ -12,9 +12,11 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 ## [Unreleased]
 
 Changes on `master` awaiting the next tagged release.
+
+## [0.13.2] - 2026-12-15
+
 ### Fixed
 - **Nothing behind Allele's window shows through the sidebar any more (DEV-1522, DEV-1490).** The sidebar was 85% opaque over the blurred window, so every strip without a fill of its own let the window behind it show through. That covered the header beside the traffic lights, the search row, the "Put N to rest" strip and the space under the list. Over a white window the header and the rest strip's grey text washed out. The sidebar is now an opaque fill, the same colour as its rows, in light and dark.
-
 
 ## [0.13.1] - 2026-12-15
 
@@ -757,7 +759,8 @@ merge batch. Core proof-of-concept complete and runnable.
   browser with merge/delete actions.
 - Per-session drawer terminal panel and auto-naming of sessions from the first prompt.
 
-[Unreleased]: https://github.com/devergehq/allele/compare/v0.13.1...HEAD
+[Unreleased]: https://github.com/devergehq/allele/compare/v0.13.2...HEAD
+[0.13.2]: https://github.com/devergehq/allele/compare/v0.13.1...v0.13.2
 [0.13.1]: https://github.com/devergehq/allele/compare/v0.13.0...v0.13.1
 [0.13.0]: https://github.com/devergehq/allele/compare/v0.12.2...v0.13.0
 [0.12.2]: https://github.com/devergehq/allele/compare/v0.12.1...v0.12.2
