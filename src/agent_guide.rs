@@ -414,7 +414,12 @@ pub(crate) fn render(paths: &GuidePaths) -> String {
     out.push_str("| Path | What | When it takes effect |\n|---|---|---|\n");
     let _ = writeln!(
         out,
-        "| `{settings}` | User settings (see [Settings](#settings)). | As soon as the file is saved: the running app reloads it. Save the whole file in one write. Changing a project's `source_path`, or removing a project, applies only while that project has no sessions; otherwise Allele keeps it and logs why. |"
+        "| `{settings}` | User settings (see [Settings](#settings)). Its `projects` list is the all-projects window's, not a workspace's: adding or removing a project here never adds it to or removes it from a workspace. To change which projects a workspace has, or a project's settings in a workspace, see `workspace.toml` below. | As soon as the file is saved: the running app reloads it. Save the whole file in one write. Changing a project's `source_path`, or removing a project, applies only while that project has no sessions; otherwise Allele keeps it and logs why. An edit to an existing project's `name` or `settings` also reaches each open workspace whose entry for it has the same `id`. |"
+    );
+    let _ = writeln!(
+        out,
+        "| `{}` | A workspace: its `name`, `colour`, `[settings]` layer and its projects, one `[[project]]` entry each with that project's own `[project.settings]`. The place to change which projects a workspace has, or a project's settings in that workspace; the Settings window (⌘,) does the same while it is open. Keep every entry's `id`: its sessions point at it. | Edit it only while that workspace is not open: an open workspace window writes its file from memory on its next save, undoing the edit. Takes effect when the workspace next opens. |",
+        paths.in_dir("workspaces/<folder>/workspace.toml")
     );
     let _ = writeln!(
         out,
@@ -843,6 +848,14 @@ mod tests {
             !editable.contains("state.json"),
             "state.json must not be listed as editable"
         );
+    }
+
+    #[test]
+    fn guide_says_settings_json_does_not_set_workspace_membership() {
+        let guide = render(&sample_paths());
+        assert!(guide.contains("never adds it to or removes it from a workspace"));
+        assert!(guide.contains("workspaces/<folder>/workspace.toml"));
+        assert!(guide.contains("Edit it only while that workspace is not open"));
     }
 
     #[test]

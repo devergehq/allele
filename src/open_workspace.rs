@@ -333,6 +333,63 @@ name = "Website"
         assert_eq!(names, ["legacy"], "settings.json keeps its own list");
     }
 
+    /// An outside edit to `settings.json` reloads into every open window, and
+    /// the file's project list is every project Allele knows. A workspace
+    /// window keeps its own members, in memory and in its `workspace.toml`;
+    /// only Allele's settings are taken from the file.
+    #[gpui::test]
+    fn a_settings_reload_does_not_change_the_workspace_members(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (fx, file) = window_over(workspace(), &dir, cx);
+        let save = |id: &str, path: &str| ProjectSave {
+            id: id.into(),
+            name: id.into(),
+            source_path: PathBuf::from(path),
+            settings: Default::default(),
+        };
+        let mut edited = Settings::default();
+        edited.dispatch.max_sessions = 3;
+        // Every project: one of this workspace's (by id), none of p-web, and
+        // two that belong to other workspaces.
+        // A member's own setting edited in the file, as an agent does.
+        let mut api = save("p-api", "/src/api");
+        api.name = "api".into();
+        api.settings.remote = Some("edited".into());
+        edited.projects = vec![
+            api,
+            save("legacy", "/src/legacy"),
+            save("other-ws", "/src/other"),
+        ];
+        fx.update(cx, |state, window, cx| {
+            state.apply_reloaded_settings(edited, window, cx);
+            let ids: Vec<_> = state.projects.iter().map(|p| p.id.as_str()).collect();
+            assert_eq!(ids, ["p-api", "p-web"], "members unchanged in memory");
+            assert_eq!(
+                state.user_settings.dispatch.max_sessions, 3,
+                "Allele's settings still apply"
+            );
+            assert_eq!(
+                state.projects[0].settings.remote.as_deref(),
+                Some("edited"),
+                "a member's own settings still follow the file"
+            );
+            state.mark_settings_dirty();
+            state.flush_persistence_blocking();
+        });
+
+        let written = Workspace::load(&file).unwrap();
+        let ids: Vec<_> = written.projects.iter().map(|e| e.id.clone()).collect();
+        assert_eq!(
+            ids,
+            [Some("p-api".into()), Some("p-web".into())],
+            "workspace.toml keeps its own members"
+        );
+        assert_eq!(
+            written.projects[0].project_settings().remote.as_deref(),
+            Some("edited")
+        );
+    }
+
     /// ISC-29: the sidebar fade resolves Allele → workspace → project.
     #[gpui::test]
     fn rest_after_resolves_through_the_workspace(cx: &mut gpui::TestAppContext) {

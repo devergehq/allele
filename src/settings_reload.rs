@@ -154,21 +154,7 @@ pub(crate) fn project_changes(
             }
             continue;
         };
-        if saved.source_path != project.source_path && !project.sessions.is_empty() {
-            changes.not_applied.push(format!(
-                "project \u{201c}{}\u{201d}: source_path cannot change while it has sessions; \
-                 kept {}",
-                project.name,
-                project.source_path.display()
-            ));
-        }
-        if saved.name != project.name
-            || serde_json::to_value(&saved.settings).ok()
-                != serde_json::to_value(&project.settings).ok()
-            || (saved.source_path != project.source_path && project.sessions.is_empty())
-        {
-            changes.updates.push((idx, saved.clone()));
-        }
+        member_update(&mut changes, idx, project, saved);
     }
     for saved in file {
         if !running.iter().any(|p| p.id == saved.id) {
@@ -176,6 +162,49 @@ pub(crate) fn project_changes(
         }
     }
     changes
+}
+
+/// A workspace window's side of a reload: only its own members, by id.
+///
+/// `settings.json`'s project list is every project Allele knows, so a
+/// project in the file but not in this workspace is not added, and a member
+/// the file does not list stays. A member's own name and settings still
+/// follow the file, on the same terms as [`project_changes`].
+pub(crate) fn member_changes(
+    running: &[Project],
+    file: &[settings::ProjectSave],
+) -> ProjectChanges {
+    let mut changes = ProjectChanges::default();
+    for (idx, project) in running.iter().enumerate() {
+        if let Some(saved) = file.iter().find(|s| s.id == project.id) {
+            member_update(&mut changes, idx, project, saved);
+        }
+    }
+    changes
+}
+
+/// Record what applying `saved` to the running `project` at `idx` comes to.
+fn member_update(
+    changes: &mut ProjectChanges,
+    idx: usize,
+    project: &Project,
+    saved: &settings::ProjectSave,
+) {
+    if saved.source_path != project.source_path && !project.sessions.is_empty() {
+        changes.not_applied.push(format!(
+            "project \u{201c}{}\u{201d}: source_path cannot change while it has sessions; \
+             kept {}",
+            project.name,
+            project.source_path.display()
+        ));
+    }
+    if saved.name != project.name
+        || serde_json::to_value(&saved.settings).ok()
+            != serde_json::to_value(&project.settings).ok()
+        || (saved.source_path != project.source_path && project.sessions.is_empty())
+    {
+        changes.updates.push((idx, saved.clone()));
+    }
 }
 
 /// The Settings-window actions that carry a changed value with a side effect,
@@ -333,7 +362,16 @@ impl AppState {
         self.right_panel.width = new.right_sidebar_width.max(RIGHT_SIDEBAR_MIN_WIDTH);
         self.drawer.height = new.drawer_height.max(DRAWER_MIN_HEIGHT);
 
-        let changes = project_changes(&self.projects, &new.projects);
+        // settings.json's project list is the all-projects window's: every
+        // project Allele knows. A workspace window's members are its
+        // workspace.toml's entries, so only their own edits apply; taking the
+        // whole list put every project in every open workspace, and the
+        // window's next save wrote them to its workspace.toml.
+        let changes = if self.workspace.is_some() {
+            member_changes(&self.projects, &new.projects)
+        } else {
+            project_changes(&self.projects, &new.projects)
+        };
         for (idx, saved) in &changes.updates {
             if let Some(project) = self.projects.get_mut(*idx) {
                 project.name = saved.name.clone();
@@ -479,6 +517,27 @@ mod tests {
         let changes = project_changes(&running, &[saved("p1", "renamed", "/tmp/alpha")]);
         assert_eq!(changes.updates.len(), 1);
         assert_eq!(changes.updates[0].1.name, "renamed");
+    }
+
+    #[test]
+    fn a_workspace_window_takes_only_its_own_members_edits() {
+        let running = [
+            project("p1", "alpha", "/tmp/alpha"),
+            project("p2", "beta", "/tmp/beta"),
+        ];
+        let file = [
+            saved("p1", "renamed", "/tmp/alpha"),
+            saved("elsewhere", "other", "/tmp/other"),
+        ];
+        let changes = member_changes(&running, &file);
+        assert_eq!(changes.updates.len(), 1);
+        assert_eq!(changes.updates[0].0, 0);
+        assert!(
+            changes.added.is_empty(),
+            "other workspaces' projects stay out"
+        );
+        assert!(changes.removed.is_empty(), "a member the file lacks stays");
+        assert!(changes.not_applied.is_empty());
     }
 
     #[test]
