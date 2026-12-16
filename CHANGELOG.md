@@ -13,6 +13,8 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+## [0.13.3] - 2026-12-16
+
 ### Fixed
 - **Editing `settings.json` no longer puts every project in every open workspace (DEV-1545).** Each workspace window reloads `settings.json` when something else edits it, and it took the file's whole project list, which is every project Allele knows, as its own. The next save then wrote that list to the workspace's `workspace.toml`. A workspace window now takes only its own projects' edits (name and settings) from the file, and never adds or drops a project because of it.
 - **A session an agent creates over MCP lands in that agent's own workspace (DEV-1545).** `allele_sessions_create` went to whichever open workspace was most recently in front and had the project. It now prefers the calling session's workspace when that workspace has the project.
@@ -764,7 +766,8 @@ merge batch. Core proof-of-concept complete and runnable.
   browser with merge/delete actions.
 - Per-session drawer terminal panel and auto-naming of sessions from the first prompt.
 
-[Unreleased]: https://github.com/devergehq/allele/compare/v0.13.2...HEAD
+[Unreleased]: https://github.com/devergehq/allele/compare/v0.13.3...HEAD
+[0.13.3]: https://github.com/devergehq/allele/compare/v0.13.2...v0.13.3
 [0.13.2]: https://github.com/devergehq/allele/compare/v0.13.1...v0.13.2
 [0.13.1]: https://github.com/devergehq/allele/compare/v0.13.0...v0.13.1
 [0.13.0]: https://github.com/devergehq/allele/compare/v0.12.2...v0.13.0
