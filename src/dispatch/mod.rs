@@ -102,8 +102,14 @@ enum Route {
     /// The window holding this session; the most recent window when none
     /// does, so the handler gives its usual "no such session" answer.
     Session(String),
-    /// The window with a project of this name or id.
-    Project(String),
+    /// The window with a project of this name or id: the calling session's
+    /// own window when it has one, so a dispatcher's worker lands in the
+    /// dispatcher's workspace even when another workspace also has the
+    /// project, or is the one in front.
+    Project {
+        project: String,
+        caller: Option<String>,
+    },
     /// Every window, answers merged.
     All,
 }
@@ -116,7 +122,10 @@ fn route_of(request: &protocol::Request) -> Route {
         | R::SessionsDiscard { session_id }
         | R::SessionsInterrupt { session_id }
         | R::SessionsPrompt { session_id, .. } => Route::Session(session_id.clone()),
-        R::SessionsCreate(req) => Route::Project(req.project.clone()),
+        R::SessionsCreate(req) => Route::Project {
+            project: req.project.clone(),
+            caller: req.caller_session_id.clone(),
+        },
         R::DecisionsPost(req) => Route::Session(req.caller_session_id.clone().unwrap_or_default()),
         R::DecisionsList { caller_session_id }
         | R::DecisionsWithdraw {
@@ -131,15 +140,36 @@ fn target(route: &Route, cx: &mut AsyncApp) -> Option<WeakEntity<AppState>> {
         Route::Session(id) => {
             crate::open_windows::owner(cx, id).or_else(|| crate::open_windows::lead(cx))
         }
-        Route::Project(name) => crate::open_windows::find(cx, |state| {
-            state
-                .projects
-                .iter()
-                .any(|p| &p.name == name || &p.id == name)
-        })
-        .or_else(|| crate::open_windows::lead(cx)),
+        Route::Project { project, caller } => {
+            let has = |state: &AppState| {
+                state
+                    .projects
+                    .iter()
+                    .any(|p| &p.name == project || &p.id == project)
+            };
+            let callers = caller
+                .as_deref()
+                .and_then(|id| crate::open_windows::owner(cx, id))
+                .map(|w| {
+                    let held = w.upgrade().is_some_and(|s| has(s.read(cx)));
+                    (w, held)
+                });
+            prefer_callers(callers, || crate::open_windows::find(cx, has))
+                .or_else(|| crate::open_windows::lead(cx))
+        }
         Route::All => crate::open_windows::lead(cx),
     })
+}
+
+/// The caller's window when it has the project, else the first window that
+/// does (most recently active first). `callers` is the caller's window and
+/// whether it has the project. Split out so the choice is testable without
+/// windows.
+fn prefer_callers<W>(callers: Option<(W, bool)>, others: impl FnOnce() -> Option<W>) -> Option<W> {
+    match callers {
+        Some((w, true)) => Some(w),
+        _ => others(),
+    }
 }
 
 /// The answer when no workspace window is open to take a request.
@@ -380,10 +410,31 @@ mod tests {
             Route::Session(id) if id == "c"
         ));
         let create = R::SessionsCreate(
-            serde_json::from_str(r#"{"project":"allele","name":"n","prompt":"p"}"#)
-                .expect("a minimal create request parses"),
+            serde_json::from_str(
+                r#"{"project":"allele","name":"n","prompt":"p","caller_session_id":"c"}"#,
+            )
+            .expect("a minimal create request parses"),
         );
-        assert!(matches!(route_of(&create), Route::Project(p) if p == "allele"));
+        assert!(matches!(
+            route_of(&create),
+            Route::Project { project, caller } if project == "allele" && caller.as_deref() == Some("c")
+        ));
+    }
+
+    /// A create goes to the dispatcher's own workspace when it has the
+    /// project, even when another window (the one in front) has it too.
+    #[test]
+    fn a_create_prefers_the_callers_window() {
+        let chosen = prefer_callers(Some(("callers", true)), || Some("front"));
+        assert_eq!(chosen, Some("callers"));
+    }
+
+    #[test]
+    fn a_create_goes_elsewhere_when_the_callers_window_lacks_the_project() {
+        let chosen = prefer_callers(Some(("callers", false)), || Some("other"));
+        assert_eq!(chosen, Some("other"));
+        let chosen = prefer_callers(None, || Some("other"));
+        assert_eq!(chosen, Some("other"));
     }
 
     #[test]

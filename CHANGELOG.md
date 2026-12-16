@@ -13,6 +13,11 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+### Fixed
+- **Editing `settings.json` no longer puts every project in every open workspace (DEV-1545).** Each workspace window reloads `settings.json` when something else edits it, and it took the file's whole project list, which is every project Allele knows, as its own. The next save then wrote that list to the workspace's `workspace.toml`. A workspace window now takes only its own projects' edits (name and settings) from the file, and never adds or drops a project because of it.
+- **A session an agent creates over MCP lands in that agent's own workspace (DEV-1545).** `allele_sessions_create` went to whichever open workspace was most recently in front and had the project. It now prefers the calling session's workspace when that workspace has the project.
+- **AGENTS.md says `settings.json`'s project list is not a workspace's (DEV-1545)**, and how to change a workspace's projects or their settings in `workspace.toml`.
+
 ## [0.13.2] - 2026-12-15
 
 ### Fixed
