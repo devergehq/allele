@@ -814,7 +814,12 @@ impl AppState {
     /// inside its containing folder; for directories, it opens them.
     pub(crate) fn reveal_in_finder(path: &std::path::Path) {
         let mut command = std::process::Command::new("open");
-        command.arg("-R").arg(path);
+        // `open -R` selects the item in its parent folder, which for a
+        // directory leaves you one level above it. Open directories directly.
+        if !path.is_dir() {
+            command.arg("-R");
+        }
+        command.arg(path);
         if let Err(e) = crate::proc::spawn_and_reap(command) {
             tracing::warn!("reveal_in_finder({}): spawn failed: {e}", path.display());
         }

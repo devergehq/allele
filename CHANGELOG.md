@@ -13,6 +13,9 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+### Fixed
+- **"Open in Finder" opens the session's folder itself.** It used `open -R`, which opens the folder above and selects the session in it. Folders are now opened directly; files are still revealed in their folder. The project's "Open in Finder" works the same way.
+
 ## [0.13.3] - 2026-12-16
 
 ### Fixed
