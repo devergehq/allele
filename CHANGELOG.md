@@ -13,11 +13,15 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+## [0.13.4] - 2026-12-22
+
 ### Fixed
 - **Launch no longer moves a live session's folder to the trash (DEV-1631).** Session folders still in the old `~/.allele/workspaces/` location move to `~/.allele/sessions/` at launch, but the new path was only recorded in `state.json`. A session kept in a workspace's own state file still named the old path, so the clean-up that follows took its folder for an abandoned one. The move now updates whichever state file holds the session, and a session an earlier launch left pointing at the old path is repaired. The clean-up never takes a folder whose marker or name matches a live session, leaves folders it does not recognise as session folders, and does nothing at a launch where a state file cannot be read or saved.
 - **Discarding a session that already had an archive entry keeps the new archive for its full time (DEV-1631).** The older entry's expiry used to delete it.
 
 ## [0.13.3] - 2026-12-16
+
+Never tagged or published on its own. These changes first shipped in 0.13.4.
 
 ### Fixed
 - **Editing `settings.json` no longer puts every project in every open workspace (DEV-1545).** Each workspace window reloads `settings.json` when something else edits it, and it took the file's whole project list, which is every project Allele knows, as its own. The next save then wrote that list to the workspace's `workspace.toml`. A workspace window now takes only its own projects' edits (name and settings) from the file, and never adds or drops a project because of it.
@@ -770,8 +774,9 @@ merge batch. Core proof-of-concept complete and runnable.
   browser with merge/delete actions.
 - Per-session drawer terminal panel and auto-naming of sessions from the first prompt.
 
-[Unreleased]: https://github.com/devergehq/allele/compare/v0.13.3...HEAD
-[0.13.3]: https://github.com/devergehq/allele/compare/v0.13.2...v0.13.3
+[Unreleased]: https://github.com/devergehq/allele/compare/v0.13.4...HEAD
+[0.13.4]: https://github.com/devergehq/allele/compare/v0.13.2...v0.13.4
+[0.13.3]: https://github.com/devergehq/allele/compare/v0.13.2...840c87a
 [0.13.2]: https://github.com/devergehq/allele/compare/v0.13.1...v0.13.2
 [0.13.1]: https://github.com/devergehq/allele/compare/v0.13.0...v0.13.1
 [0.13.0]: https://github.com/devergehq/allele/compare/v0.12.2...v0.13.0
