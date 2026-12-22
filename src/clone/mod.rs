@@ -10,6 +10,7 @@ use crate::errors::AlleleError;
 use crate::git;
 
 pub mod archive_trash;
+pub mod launch;
 pub mod migrate;
 pub mod trash;
 
@@ -444,7 +445,17 @@ pub fn trash_base() -> crate::errors::Result<PathBuf> {
 pub fn trash_clone(clone_path: &Path, rebuildable: &[String]) -> crate::errors::Result<PathBuf> {
     let sessions_base = crate::paths::sessions_root()
         .ok_or_else(|| AlleleError::Clone("Could not determine home directory".to_string()))?;
-    let dest = move_into_trash(clone_path, &sessions_base, &trash_base()?)?;
+    trash_clone_in(clone_path, &sessions_base, &trash_base()?, rebuildable)
+}
+
+/// [`trash_clone`] with both folders passed in, so tests stay off the real home.
+fn trash_clone_in(
+    clone_path: &Path,
+    sessions_base: &Path,
+    trash_dir: &Path,
+    rebuildable: &[String],
+) -> crate::errors::Result<PathBuf> {
+    let dest = move_into_trash(clone_path, sessions_base, trash_dir)?;
 
     if rebuildable.iter().any(|p| !p.trim().is_empty()) {
         let entry = dest.clone();
@@ -560,17 +571,16 @@ pub fn strip_rebuildable(entry: &Path, rebuildable: &[String]) {
     );
 }
 
-/// Walk `~/.allele/sessions/<project>/*` and move any clone not
-/// present in `referenced` into the trash. Conservative — never deletes.
-///
-/// `project_sources` maps project names to their canonical source paths.
+/// The file at a session folder's root holding its session's full id.
+const SESSION_MARKER: &str = ".allele-session";
+
 /// Resolve the session ID from an orphaned clone using multiple strategies:
 /// 1. `.allele-session` marker file (new sessions)
 /// 2. Legacy branch prefix `allele/session/<id>`
 /// 3. Clone directory name (8-hex short ID — partial, best-effort)
 fn resolve_session_id_for_orphan(clone_path: &Path) -> Option<String> {
     // Strategy 1: marker file contains the full UUID
-    let marker = clone_path.join(".allele-session");
+    let marker = clone_path.join(SESSION_MARKER);
     if let Ok(content) = fs::read_to_string(&marker) {
         let id = content.trim().to_string();
         if !id.is_empty() {
@@ -587,104 +597,84 @@ fn resolve_session_id_for_orphan(clone_path: &Path) -> Option<String> {
 
     // Strategy 3: directory name is the 8-char short ID — usable for archive
     // ref naming but not a full UUID. Still better than nothing.
-    clone_path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .filter(|n| n.len() == 8 && n.chars().all(|c| c.is_ascii_hexdigit()))
-        .map(|s| s.to_string())
+    session_id_from_folder_name(clone_path)
 }
 
-/// If the clone has an `allele/session/<id>` branch and the owning
-/// project is in the map, `git::archive_session` runs before trashing
-/// to preserve the orphan's session work in canonical. Archive failure
-/// is logged and non-blocking — the clone is trashed regardless.
+/// The short id in a session folder's name: `<id8>`, or `<id8>-alt` when
+/// that name was already taken (see [`create_session_clone`]).
+fn session_id_from_folder_name(clone_path: &Path) -> Option<String> {
+    let name = clone_path.file_name()?.to_str()?;
+    let id = name.strip_suffix("-alt").unwrap_or(name);
+    (id.len() == 8 && id.chars().all(|c| c.is_ascii_hexdigit())).then(|| id.to_string())
+}
+
+/// Move `orphans`, the abandoned session folders [`launch::settle`] found,
+/// into the trash. Never deletes. Returns how many were trashed.
+///
+/// When a folder's session id can be resolved and `project_sources` (project
+/// name → canonical source path) has its project, `git::archive_session` runs
+/// first to preserve the work in canonical. Archive failure is logged and
+/// non-blocking — the clone is trashed regardless.
 ///
 /// `rebuildable` is the `session_cleanup_paths` setting, stripped from
 /// each trashed orphan as in [`trash_clone`].
-///
-/// Returns the number of clones that were trashed.
-pub fn sweep_orphans(
-    referenced: &HashSet<PathBuf>,
+pub fn trash_orphans(
+    orphans: &[PathBuf],
     project_sources: &HashMap<String, PathBuf>,
     rebuildable: &[String],
 ) -> crate::errors::Result<usize> {
-    let sessions_base = crate::paths::sessions_root()
-        .ok_or_else(|| AlleleError::Clone("Could not determine home directory".to_string()))?;
-
-    if !sessions_base.exists() {
+    if orphans.is_empty() {
         return Ok(0);
     }
+    let sessions_base = crate::paths::sessions_root()
+        .ok_or_else(|| AlleleError::Clone("Could not determine home directory".to_string()))?;
+    Ok(trash_orphans_in(
+        orphans,
+        &sessions_base,
+        &trash_base()?,
+        project_sources,
+        rebuildable,
+    ))
+}
 
+/// [`trash_orphans`] with both folders passed in.
+fn trash_orphans_in(
+    orphans: &[PathBuf],
+    sessions_base: &Path,
+    trash_dir: &Path,
+    project_sources: &HashMap<String, PathBuf>,
+    rebuildable: &[String],
+) -> usize {
     let mut trashed = 0usize;
-
-    for proj_entry in fs::read_dir(&sessions_base)? {
-        let Ok(proj_entry) = proj_entry else {
-            continue;
-        };
-        let Ok(ft) = proj_entry.file_type() else {
-            continue;
-        };
-        if !ft.is_dir() {
-            continue;
+    for clone_path in orphans {
+        let source_path = clone_path
+            .parent()
+            .and_then(Path::file_name)
+            .and_then(|project| project_sources.get(project.to_string_lossy().as_ref()));
+        if let Some(source_path) = source_path {
+            if let Some(session_id) = resolve_session_id_for_orphan(clone_path) {
+                if let Err(e) = git::archive_session(source_path, clone_path, &session_id) {
+                    warn!("Orphan sweep: archive_session failed for {session_id}: {e}");
+                }
+            }
         }
 
-        let proj_dir = proj_entry.path();
-        let proj_name = proj_entry.file_name().to_string_lossy().to_string();
-
-        let Ok(iter) = fs::read_dir(&proj_dir) else {
-            continue;
-        };
-
-        for clone_entry in iter {
-            let Ok(clone_entry) = clone_entry else {
-                continue;
-            };
-            let Ok(ft) = clone_entry.file_type() else {
-                continue;
-            };
-            if !ft.is_dir() {
-                continue;
+        match trash_clone_in(clone_path, sessions_base, trash_dir, rebuildable) {
+            Ok(dest) => {
+                info!(
+                    "Orphan sweep: trashed {} → {}",
+                    clone_path.display(),
+                    dest.display()
+                );
+                trashed += 1;
             }
-
-            let clone_path = clone_entry.path();
-            let canonical = fs::canonicalize(&clone_path).unwrap_or_else(|_| clone_path.clone());
-
-            if referenced.contains(&canonical) || referenced.contains(&clone_path) {
-                continue;
-            }
-
-            // Archive the orphan's session work into canonical before
-            // trashing. Resolve session ID from: (1) .allele-session marker
-            // file, (2) legacy branch prefix, (3) clone directory name.
-            if let Some(source_path) = project_sources.get(&proj_name) {
-                let session_id = resolve_session_id_for_orphan(&clone_path);
-                if let Some(session_id) = session_id.as_deref() {
-                    if let Err(e) = git::archive_session(source_path, &clone_path, session_id) {
-                        warn!("Orphan sweep: archive_session failed for {session_id}: {e}");
-                    }
-                }
-            }
-
-            match trash_clone(&clone_path, rebuildable) {
-                Ok(dest) => {
-                    info!(
-                        "Orphan sweep: trashed {} → {}",
-                        clone_path.display(),
-                        dest.display()
-                    );
-                    trashed += 1;
-                }
-                Err(e) => {
-                    warn!(
-                        "Orphan sweep: failed to trash {}: {e}",
-                        clone_path.display()
-                    );
-                }
-            }
+            Err(e) => warn!(
+                "Orphan sweep: failed to trash {}: {e}",
+                clone_path.display()
+            ),
         }
     }
-
-    Ok(trashed)
+    trashed
 }
 
 #[cfg(test)]

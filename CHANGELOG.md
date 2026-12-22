@@ -13,6 +13,10 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+### Fixed
+- **Launch no longer moves a live session's folder to the trash (DEV-1631).** Session folders still in the old `~/.allele/workspaces/` location move to `~/.allele/sessions/` at launch, but the new path was only recorded in `state.json`. A session kept in a workspace's own state file still named the old path, so the clean-up that follows took its folder for an abandoned one. The move now updates whichever state file holds the session, and a session an earlier launch left pointing at the old path is repaired. The clean-up never takes a folder whose marker or name matches a live session, leaves folders it does not recognise as session folders, and does nothing at a launch where a state file cannot be read or saved.
+- **Discarding a session that already had an archive entry keeps the new archive for its full time (DEV-1631).** The older entry's expiry used to delete it.
+
 ## [0.13.3] - 2026-12-16
 
 ### Fixed

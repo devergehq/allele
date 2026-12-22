@@ -435,28 +435,23 @@ impl PersistedState {
     /// [`Self::load`] from an explicit file: a workspace's state file
     /// (DEV-1506), or `state.json`.
     pub fn load_from(path: &std::path::Path) -> Self {
-        if !path.exists() {
-            return Self::default();
-        }
+        Self::try_load_from(path).unwrap_or_else(|e| {
+            warn!("state file {e} — starting with empty state");
+            Self::default()
+        })
+    }
 
+    /// Read a state file, refusing one that exists but cannot be read or
+    /// parsed. For a caller that would act on a session being absent: read
+    /// as empty, such a file says every session in it is gone. A missing
+    /// file is an empty state.
+    pub fn try_load_from(path: &std::path::Path) -> Result<Self, String> {
+        let unreadable =
+            |e: &dyn std::fmt::Display| format!("{} could not be read ({e})", path.display());
         match std::fs::read_to_string(path) {
-            Ok(contents) => match serde_json::from_str::<Self>(&contents) {
-                Ok(state) => state,
-                Err(e) => {
-                    warn!(
-                        "state file {} failed to parse ({e}) — starting with empty state",
-                        path.display()
-                    );
-                    Self::default()
-                }
-            },
-            Err(e) => {
-                warn!(
-                    "state file {} could not be read ({e}) — starting with empty state",
-                    path.display()
-                );
-                Self::default()
-            }
+            Ok(text) => serde_json::from_str(&text).map_err(|e| unreadable(&e)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(unreadable(&e)),
         }
     }
 
@@ -483,28 +478,32 @@ impl PersistedState {
     }
 }
 
-/// Every state file on disk: `state.json` and each workspace's
-/// `state/<folder>.json` (DEV-1506). The orphan sweep reads all of them, so a
-/// workspace that is not open keeps its session folders.
-pub fn every_state_file() -> Vec<PathBuf> {
-    let mut files: Vec<PathBuf> = crate::paths::state_file().into_iter().collect();
-    if let Some(dir) = crate::paths::workspace_states_dir() {
-        files.extend(state_files_in(&dir));
-    }
-    files
+/// Every state file: `state_json` and each workspace's
+/// `<states_dir>/<folder>.json` (DEV-1506). The orphan sweep reads all of
+/// them, so a workspace that is not open keeps its session folders. An error
+/// means the list may be incomplete.
+pub fn state_files(state_json: &Path, states_dir: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let mut files = vec![state_json.to_path_buf()];
+    files.extend(state_files_in(states_dir)?);
+    Ok(files)
 }
 
-/// The `*.json` files directly in `dir`, sorted.
-fn state_files_in(dir: &std::path::Path) -> Vec<PathBuf> {
-    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|e| e == "json"))
-        .collect();
+/// The `*.json` files directly in `dir`, sorted; none when `dir` is missing.
+fn state_files_in(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let mut files = Vec::new();
+    for entry in entries {
+        let path = entry?.path();
+        if path.extension().is_some_and(|e| e == "json") {
+            files.push(path);
+        }
+    }
     files.sort();
-    files
+    Ok(files)
 }
 
 /// Collect every clone path referenced by any persisted session. Used by the
@@ -1023,6 +1022,7 @@ mod workspace_state_files {
             std::fs::write(dir.path().join(name), "{}").unwrap();
         }
         let names: Vec<_> = state_files_in(dir.path())
+            .unwrap()
             .iter()
             .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
             .collect();
