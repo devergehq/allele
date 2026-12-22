@@ -3,7 +3,7 @@
 //! - **The sidebar row.** Under a session that is blocked on you, the
 //!   "wants now" row: Allow once and Deny for a permission, or one button that
 //!   opens the terminal when only the terminal can answer. Nothing else gets a
-//!   row — a finished (★) session would fill the sidebar (Patrick, 2 Dec 2026).
+//!   row — a finished (★) session would fill the sidebar (maintainer, 2 Dec 2026).
 //! - **The pop-over.** Clicking a session's attention marker opens the three
 //!   parts beside the sidebar: the prompt line, the change summary and the
 //!   "wants now" row. Hover never opens it; a passing mouse would.

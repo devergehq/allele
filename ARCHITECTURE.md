@@ -1008,7 +1008,7 @@ Known work not yet landed, in rough priority order:
 - Extend repositories: `ScratchPadRepository`, `ArchivesRepository`
 - `unwrap()` audit in `session_ops.rs` + `pending_actions.rs`
   (started; see `docs/unwrap-audit.md` if present)
-- CDP-based `BrowserIntegration` for Linux (currently stub). Patrick
+- CDP-based `BrowserIntegration` for Linux (currently stub). The maintainer
   wants this reviewed as a separate decision — don't unilaterally
   add it.
 - Windows port: rustix-openpty is Unix-only; needs a Windows PTY

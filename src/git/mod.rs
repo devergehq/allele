@@ -229,7 +229,7 @@ pub fn remote_head_branch(repo: &Path, remote: &str) -> Option<String> {
 /// it lose anything?" (DEV-1260), as `(display name, full ref)`.
 ///
 /// The configured base branch wins, and is never second-guessed: if it is set
-/// but resolves to nothing, the answer is `None` rather than a guess. DAR-635
+/// but resolves to nothing, the answer is `None` rather than a guess. A session
 /// read 637 commits "not on `origin/main`" because that repo integrates on
 /// another branch, which is exactly the misreading a guess makes. Unset, the
 /// base is what `<remote>/HEAD` points at, and nothing else: with no remote, or
@@ -1232,7 +1232,7 @@ pub fn archive_ref_name(session_id: &str) -> String {
 
 /// Branch name for a restored session — a label-derived slug suffixed with
 /// the short session id, matching the shape of auto-named session branches
-/// (e.g. `debug-morph-map-4b9ab364`). Falls back to [`session_branch_name`]
+/// (e.g. `repair-bread-oven-12ab34cd`). Falls back to [`session_branch_name`]
 /// when the label sanitises to nothing.
 pub fn restored_branch_name(session_id: &str, label: &str) -> String {
     let short_id: String = session_id.chars().take(8).collect();
@@ -2205,8 +2205,9 @@ mod tests {
 
     #[test]
     fn restored_branch_name_derives_lowercase_slug_and_short_id() {
-        let name = restored_branch_name("4b9ab364-9734-45cd-bf1c-b264b37c2d7f", "Debug Morph Map");
-        assert_eq!(name, "debug-morph-map-4b9ab364");
+        let name =
+            restored_branch_name("12ab34cd-0000-4000-8000-000000000001", "Repair Bread Oven");
+        assert_eq!(name, "repair-bread-oven-12ab34cd");
     }
 
     #[test]

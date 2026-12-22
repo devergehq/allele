@@ -1796,7 +1796,7 @@ mod tests {
         // events with their own copy. Before DEV-788 these flipped the session
         // to a peach triangle; nothing about them is blocking.
         for msg in [
-            "Explore Apm Solutions finished",
+            "Compare Oven Timers finished",
             "Session paused",
             "Claude Code login successful",
         ] {
@@ -1831,8 +1831,8 @@ mod tests {
         assert_eq!(ctx(Some("   ")).informative_message(), None);
         // Third-party hook output is the only place this text is ever shown.
         assert_eq!(
-            ctx(Some("Explore Apm Solutions finished")).informative_message(),
-            Some("Explore Apm Solutions finished")
+            ctx(Some("Compare Oven Timers finished")).informative_message(),
+            Some("Compare Oven Timers finished")
         );
     }
 

@@ -6,12 +6,12 @@
 //! the two never sync. The other workspace's file is only read.
 //!
 //! ```text
-//! ┌ Add a project to ● PropertyNow ───────────────────┐
+//! ┌ Add a project to ● LightHouse ────────────────────┐
 //! │ From another workspace   Choose a folder…          │
 //! │ 🔍 shared                                          │
 //! │ shared-libs   ~/Sites/…/shared-libs     ● Deverge  │ ← selected
-//! │ pn-shared-ui  ~/Sites/…   ● PropertyNow  already here
-//! │ Settings for shared-libs in PropertyNow            │
+//! │ lh-shared-ui  ~/Sites/…   ● LightHouse   already here
+//! │ Settings for shared-libs in LightHouse             │
 //! │ (•) Copy Deverge's settings   remote: upstream …   │
 //! │ ( ) Start fresh                                    │
 //! ├────────────────────────────────────────────────────┤
@@ -554,7 +554,7 @@ mod tests {
             .settings
             .insert("rest_after_hours".into(), toml::Value::Integer(2));
         Loaded {
-            workspaces: vec![ws("PropertyNow", &["/src/pn-ui"]), deverge],
+            workspaces: vec![ws("LightHouse", &["/src/lh-ui"]), deverge],
             problems: Vec::new(),
         }
     }
@@ -564,7 +564,7 @@ mod tests {
     #[test]
     fn other_workspaces_entries_are_offered_and_ones_here_are_marked() {
         let here = [PathBuf::from("/src/locus")];
-        let list = candidates(&loaded(), Path::new("/w/PropertyNow/workspace.toml"), &here);
+        let list = candidates(&loaded(), Path::new("/w/LightHouse/workspace.toml"), &here);
         let rows: Vec<_> = list
             .iter()
             .map(|c| (c.entry.display_name(), c.from.as_str(), c.here))
@@ -575,7 +575,7 @@ mod tests {
                 ("shared-libs".to_string(), "Deverge", false),
                 ("locus".to_string(), "Deverge", true)
             ],
-            "this workspace's own pn-ui is not offered"
+            "this workspace's own lh-ui is not offered"
         );
         let names: Vec<_> = filter(&list, "SHARED")
             .iter()
@@ -593,7 +593,7 @@ mod tests {
     /// takes nothing. Neither carries the other entry's id.
     #[test]
     fn copy_takes_the_whole_entry_and_fresh_takes_nothing() {
-        let list = candidates(&loaded(), Path::new("/w/PropertyNow/workspace.toml"), &[]);
+        let list = candidates(&loaded(), Path::new("/w/LightHouse/workspace.toml"), &[]);
         let shared = list
             .iter()
             .find(|c| c.entry.display_name() == "shared-libs")
@@ -609,7 +609,7 @@ mod tests {
 
     #[test]
     fn the_summary_names_what_an_entry_sets() {
-        let list = candidates(&loaded(), Path::new("/w/PropertyNow/workspace.toml"), &[]);
+        let list = candidates(&loaded(), Path::new("/w/LightHouse/workspace.toml"), &[]);
         let shared = list
             .iter()
             .find(|c| c.entry.display_name() == "shared-libs")
@@ -639,17 +639,17 @@ mod tests {
         deverge.projects.push(shared);
         let deverge_file = deverge.save_in(root.path()).unwrap();
         let before = std::fs::read(&deverge_file).unwrap();
-        let pn = Workspace::new("PropertyNow");
-        let pn_file = pn.save_in(root.path()).unwrap();
+        let lh = Workspace::new("LightHouse");
+        let lh_file = lh.save_in(root.path()).unwrap();
 
         let fx = crate::app_state::fixture::Fixture::new(cx);
         fx.update(cx, |state, _, _| {
             state.workspace = Some(crate::open_workspace::OpenWorkspace {
-                file: pn_file.clone(),
-                workspace: pn.clone(),
+                file: lh_file.clone(),
+                workspace: lh.clone(),
             })
         });
-        let list = candidates(&crate::workspace::load_all(root.path()), &pn_file, &[]);
+        let list = candidates(&crate::workspace::load_all(root.path()), &lh_file, &[]);
         assert_eq!(list.len(), 1);
         let entry = entry_for(&list[0], true);
         let (added, again, snapshot) = fx.update(cx, |state, _, cx| {
@@ -674,7 +674,7 @@ mod tests {
         // This workspace's file gets it, the other's does not change.
         crate::open_workspace::save_workspace(&snapshot);
         assert_eq!(
-            Workspace::load(&pn_file).unwrap().projects[0].settings,
+            Workspace::load(&lh_file).unwrap().projects[0].settings,
             mine.settings
         );
         assert_eq!(std::fs::read(&deverge_file).unwrap(), before);

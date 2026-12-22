@@ -327,13 +327,13 @@ mod tests {
     use super::*;
     use std::fs;
 
-    const SESSION: &str = "0501a6cd-1111-2222-3333-444455556666";
+    const SESSION: &str = "a1b2c3d4-1111-2222-3333-444455556666";
 
     #[test]
     fn matches_the_plain_entry_name() {
         assert!(is_session_trash_entry(
-            "porch-0501a6cd-1795952695",
-            "porch",
+            "wharf-a1b2c3d4-1795952695",
+            "wharf",
             SESSION
         ));
     }
@@ -341,18 +341,18 @@ mod tests {
     #[test]
     fn matches_an_alt_clone_and_a_collision_counter() {
         assert!(is_session_trash_entry(
-            "porch-0501a6cd-alt-1795952695",
-            "porch",
+            "wharf-a1b2c3d4-alt-1795952695",
+            "wharf",
             SESSION
         ));
         assert!(is_session_trash_entry(
-            "porch-0501a6cd-1795952695-2",
-            "porch",
+            "wharf-a1b2c3d4-1795952695-2",
+            "wharf",
             SESSION
         ));
         assert!(is_session_trash_entry(
-            "porch-0501a6cd-alt-1795952695-3",
-            "porch",
+            "wharf-a1b2c3d4-alt-1795952695-3",
+            "wharf",
             SESSION
         ));
     }
@@ -360,8 +360,8 @@ mod tests {
     #[test]
     fn matches_a_hyphenated_project_name() {
         assert!(is_session_trash_entry(
-            "deverge-books-0501a6cd-1795952695",
-            "deverge-books",
+            "corner-shop-a1b2c3d4-1795952695",
+            "corner-shop",
             SESSION
         ));
     }
@@ -369,23 +369,23 @@ mod tests {
     #[test]
     fn rejects_another_session_of_the_same_project() {
         assert!(!is_session_trash_entry(
-            "porch-7688d778-1795730313",
-            "porch",
+            "wharf-b2c3d4e5-1795730313",
+            "wharf",
             SESSION
         ));
     }
 
     #[test]
     fn rejects_a_project_whose_name_only_starts_the_same() {
-        // `porch` must not reach into `porch-api`'s trash, nor the reverse.
+        // `wharf` must not reach into `wharf-api`'s trash, nor the reverse.
         assert!(!is_session_trash_entry(
-            "porch-api-0501a6cd-1795952695",
-            "porch",
+            "wharf-api-a1b2c3d4-1795952695",
+            "wharf",
             SESSION
         ));
         assert!(!is_session_trash_entry(
-            "porch-0501a6cd-1795952695",
-            "porch-api",
+            "wharf-a1b2c3d4-1795952695",
+            "wharf-api",
             SESSION
         ));
     }
@@ -393,16 +393,16 @@ mod tests {
     #[test]
     fn rejects_names_that_are_not_a_timestamped_entry() {
         for name in [
-            "porch-0501a6cd",
-            "porch-0501a6cd-",
-            "porch-0501a6cd-notes",
-            "porch-0501a6cd-1795952695-x",
-            "porch-0501a6cd-1795952695-1-2",
-            "porch-0501a6cdff-1795952695",
-            "porch0501a6cd-1795952695",
+            "wharf-a1b2c3d4",
+            "wharf-a1b2c3d4-",
+            "wharf-a1b2c3d4-notes",
+            "wharf-a1b2c3d4-1795952695-x",
+            "wharf-a1b2c3d4-1795952695-1-2",
+            "wharf-a1b2c3d4ff-1795952695",
+            "wharfa1b2c3d4-1795952695",
         ] {
             assert!(
-                !is_session_trash_entry(name, "porch", SESSION),
+                !is_session_trash_entry(name, "wharf", SESSION),
                 "{name} must not match"
             );
         }
@@ -410,23 +410,23 @@ mod tests {
 
     #[test]
     fn rejects_an_empty_project_or_session() {
-        assert!(!is_session_trash_entry("-0501a6cd-1", "", SESSION));
-        assert!(!is_session_trash_entry("porch--1", "porch", ""));
+        assert!(!is_session_trash_entry("-a1b2c3d4-1", "", SESSION));
+        assert!(!is_session_trash_entry("wharf--1", "wharf", ""));
     }
 
     #[test]
     fn lookup_finds_only_this_sessions_entries() {
         let trash = tempfile::tempdir().unwrap();
-        let mine = ["porch-0501a6cd-1795952695", "porch-0501a6cd-alt-1795952700"];
+        let mine = ["wharf-a1b2c3d4-1795952695", "wharf-a1b2c3d4-alt-1795952700"];
         let others = [
-            "porch-7688d778-1795730313",
-            "porch-api-0501a6cd-1795952695",
-            "email-client-0501a6cd-1795952695",
+            "wharf-b2c3d4e5-1795730313",
+            "wharf-api-a1b2c3d4-1795952695",
+            "harbour-cafe-a1b2c3d4-1795952695",
         ];
         for name in mine.iter().chain(&others) {
             fs::create_dir(trash.path().join(name)).unwrap();
         }
-        let found = session_trash_entries(trash.path(), "porch", SESSION);
+        let found = session_trash_entries(trash.path(), "wharf", SESSION);
         let expected: Vec<PathBuf> = mine.iter().map(|n| trash.path().join(n)).collect();
         assert_eq!(found, expected);
     }
@@ -434,22 +434,22 @@ mod tests {
     #[test]
     fn lookup_in_a_missing_trash_dir_finds_nothing() {
         let base = tempfile::tempdir().unwrap();
-        assert!(session_trash_entries(&base.path().join("trash"), "porch", SESSION).is_empty());
+        assert!(session_trash_entries(&base.path().join("trash"), "wharf", SESSION).is_empty());
     }
 
     #[test]
     fn removal_deletes_matching_entries_and_keeps_the_rest() {
         let trash = tempfile::tempdir().unwrap();
-        let mine = trash.path().join("porch-0501a6cd-1795952695");
+        let mine = trash.path().join("wharf-a1b2c3d4-1795952695");
         fs::create_dir_all(mine.join("build/deep")).unwrap();
         fs::write(mine.join("build/deep/blob"), b"x").unwrap();
         fs::write(mine.join(".env"), b"SECRET=1").unwrap();
-        let other_session = trash.path().join("porch-7688d778-1795730313");
-        let other_project = trash.path().join("porch-api-0501a6cd-1795952695");
+        let other_session = trash.path().join("wharf-b2c3d4e5-1795730313");
+        let other_project = trash.path().join("wharf-api-a1b2c3d4-1795952695");
         fs::create_dir(&other_session).unwrap();
         fs::create_dir(&other_project).unwrap();
 
-        let removed = remove_session_trash_in(trash.path(), "porch", &[SESSION.to_string()]);
+        let removed = remove_session_trash_in(trash.path(), "wharf", &[SESSION.to_string()]);
 
         assert_eq!(removed, 1);
         assert!(!mine.exists());
@@ -460,14 +460,14 @@ mod tests {
     #[test]
     fn removal_covers_every_session_in_a_bulk_delete() {
         let trash = tempfile::tempdir().unwrap();
-        let a = trash.path().join("porch-0501a6cd-1795952695");
-        let b = trash.path().join("porch-7688d778-1795730313");
-        let kept = trash.path().join("porch-deadbeef-1795730313");
+        let a = trash.path().join("wharf-a1b2c3d4-1795952695");
+        let b = trash.path().join("wharf-b2c3d4e5-1795730313");
+        let kept = trash.path().join("wharf-deadbeef-1795730313");
         for d in [&a, &b, &kept] {
             fs::create_dir(d).unwrap();
         }
-        let ids = vec![SESSION.to_string(), "7688d778-aaaa".to_string()];
-        assert_eq!(remove_session_trash_in(trash.path(), "porch", &ids), 2);
+        let ids = vec![SESSION.to_string(), "b2c3d4e5-aaaa".to_string()];
+        assert_eq!(remove_session_trash_in(trash.path(), "wharf", &ids), 2);
         assert!(!a.exists());
         assert!(!b.exists());
         assert!(kept.exists());
@@ -481,11 +481,11 @@ mod tests {
         let outside = base.path().join("outside");
         fs::create_dir(&outside).unwrap();
         fs::write(outside.join("keep"), b"x").unwrap();
-        let link = trash.join("porch-0501a6cd-1795952695");
+        let link = trash.join("wharf-a1b2c3d4-1795952695");
         std::os::unix::fs::symlink(&outside, &link).unwrap();
 
         assert_eq!(
-            remove_session_trash_in(&trash, "porch", &[SESSION.to_string()]),
+            remove_session_trash_in(&trash, "wharf", &[SESSION.to_string()]),
             1
         );
         assert!(fs::symlink_metadata(&link).is_err());
@@ -495,7 +495,7 @@ mod tests {
     #[test]
     fn an_entry_already_gone_counts_as_removed() {
         let trash = tempfile::tempdir().unwrap();
-        let gone = trash.path().join("porch-0501a6cd-1795952695");
+        let gone = trash.path().join("wharf-a1b2c3d4-1795952695");
         assert!(remove_entry(&gone).is_ok());
     }
 

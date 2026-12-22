@@ -252,7 +252,7 @@ pub struct Settings {
 
     // --- attention routing -------------------------------------------------
     /// Play a sound when a session transitions to AwaitingInput.
-    /// Default: ON (Patrick's primary attention channel).
+    /// Default: ON (the maintainer's primary attention channel).
     #[serde(default = "default_true")]
     pub sound_on_awaiting_input: bool,
     /// Play a sound when a session transitions to ResponseReady.
@@ -260,7 +260,7 @@ pub struct Settings {
     #[serde(default)]
     pub sound_on_response_ready: bool,
     /// Fire a macOS notification on attention events.
-    /// Default: OFF (Patrick prefers sound over visual notifications).
+    /// Default: OFF (the maintainer prefers sound over visual notifications).
     #[serde(default)]
     pub notifications_enabled: bool,
     /// Override the default AwaitingInput sound path.
@@ -1583,7 +1583,7 @@ mod tests {
 
     #[test]
     fn project_cleanup_paths_round_trip_inside_a_saved_project() {
-        let json = r#"{ "id": "p1", "name": "porch", "source_path": "/src/porch",
+        let json = r#"{ "id": "p1", "name": "wharf", "source_path": "/src/wharf",
                         "settings": { "session_cleanup_paths": ["build", "dist"] } }"#;
         let saved: ProjectSave = serde_json::from_str(json).expect("should deserialize");
         assert_eq!(

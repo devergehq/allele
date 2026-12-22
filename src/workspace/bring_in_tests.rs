@@ -62,17 +62,17 @@ fn scratch(id: &str, project_id: &str, at: u64) -> ScratchPadEntry {
 /// folders, one project elsewhere whose folder shares a name with one of them.
 fn projects() -> Vec<ProjectSave> {
     vec![
-        project("pn-api", "/u/Sites/clients/propertynow/propertynow-api"),
+        project("lh-api", "/u/Sites/clients/lighthouse/lighthouse-api"),
         project(
-            "pn-arch",
-            "/u/Sites/clients/propertynow/propertynow-architecture",
+            "lh-arch",
+            "/u/Sites/clients/lighthouse/lighthouse-architecture",
         ),
         project("allele", "/u/Sites/clients/deverge/allele"),
         project("locus", "/u/Sites/clients/deverge/locus"),
-        project("trust", "/u/Documents/Deverge/deverge-family-trust"),
+        project("recipes", "/u/Documents/Deverge/deverge-recipe-book"),
         project(
-            "burn",
-            "/u/Sites/clients/dark-circuit-studios/the-long-burn",
+            "kiln",
+            "/u/Sites/clients/clay-pottery-studios/the-slow-kiln",
         ),
     ]
 }
@@ -80,14 +80,14 @@ fn projects() -> Vec<ProjectSave> {
 fn legacy_state() -> PersistedState {
     PersistedState {
         sessions: vec![
-            session("s1", "pn-api"),
-            session("s2", "pn-api"),
+            session("s1", "lh-api"),
+            session("s2", "lh-api"),
             session("s3", "allele"),
-            session("s4", "burn"),
+            session("s4", "kiln"),
             session("orphan", "gone-project"),
         ],
-        archived_sessions: vec![archive("a1", "pn-api"), archive("a2", "burn")],
-        scratch_pad_history: vec![scratch("n1", "allele", 5), scratch("n2", "burn", 3)],
+        archived_sessions: vec![archive("a1", "lh-api"), archive("a2", "kiln")],
+        scratch_pad_history: vec![scratch("n1", "allele", 5), scratch("n2", "kiln", 3)],
         last_active_session_id: Some("s3".into()),
         ..PersistedState::default()
     }
@@ -148,12 +148,12 @@ fn workspace_at(home: &Home, folder: &str) -> Workspace {
 
 #[test]
 fn folder_names_become_workspace_names() {
-    assert_eq!(suggested_name("trilogy-care"), "Trilogy Care");
-    assert_eq!(suggested_name("propertynow"), "Propertynow");
+    assert_eq!(suggested_name("bakery-goods"), "Bakery Goods");
+    assert_eq!(suggested_name("lighthouse"), "Lighthouse");
     assert_eq!(suggested_name("Deverge"), "Deverge");
     assert_eq!(
-        suggested_name("dark_circuit.studios"),
-        "Dark Circuit Studios"
+        suggested_name("clay_pottery.studios"),
+        "Clay Pottery Studios"
     );
     assert_eq!(suggested_name("--"), "");
 }
@@ -161,17 +161,17 @@ fn folder_names_become_workspace_names() {
 #[test]
 fn each_project_is_pre_ticked_into_the_column_for_its_folder() {
     let grid = Grid::suggest(&projects(), &legacy_state(), vec![]);
-    // Deverge has three (two folders share the name), PropertyNow two.
+    // Deverge has three (two folders share the name), LightHouse two.
     assert_eq!(
         names(&grid),
-        ["Deverge", "Propertynow", "Dark Circuit Studios"]
+        ["Deverge", "Lighthouse", "Clay Pottery Studios"]
     );
     let deverge = column(&grid, "Deverge");
-    for id in ["allele", "locus", "trust"] {
+    for id in ["allele", "locus", "recipes"] {
         assert_eq!(grid.rows[row(&grid, id)].ticks, [deverge], "{id}");
     }
-    let pn = column(&grid, "Propertynow");
-    assert_eq!(grid.rows[row(&grid, "pn-api")].ticks, [pn]);
+    let lh = column(&grid, "Lighthouse");
+    assert_eq!(grid.rows[row(&grid, "lh-api")].ticks, [lh]);
     // Every project is placed by the suggestion.
     assert_eq!(
         grid.summary(),
@@ -187,7 +187,7 @@ fn each_project_is_pre_ticked_into_the_column_for_its_folder() {
 #[test]
 fn rows_carry_their_session_and_archive_counts() {
     let grid = Grid::suggest(&projects(), &legacy_state(), vec![]);
-    let api = &grid.rows[row(&grid, "pn-api")];
+    let api = &grid.rows[row(&grid, "lh-api")];
     assert_eq!((api.sessions, api.archives), (2, 1));
     let locus = &grid.rows[row(&grid, "locus")];
     assert_eq!((locus.sessions, locus.archives), (0, 0));
@@ -199,7 +199,7 @@ fn rows_are_grouped_by_column_then_folder() {
     let order: Vec<&str> = grid.rows.iter().map(|r| r.project.id.as_str()).collect();
     assert_eq!(
         order,
-        ["trust", "allele", "locus", "pn-api", "pn-arch", "burn"]
+        ["recipes", "allele", "locus", "lh-api", "lh-arch", "kiln"]
     );
 }
 
@@ -245,12 +245,12 @@ fn columns_get_distinct_colours() {
 #[test]
 fn the_first_tick_keeps_the_sessions_and_moves_on_when_unticked() {
     let mut grid = Grid::suggest(&projects(), &legacy_state(), vec![]);
-    let r = row(&grid, "pn-api");
-    let pn = column(&grid, "Propertynow");
+    let r = row(&grid, "lh-api");
+    let lh = column(&grid, "Lighthouse");
     let dv = column(&grid, "Deverge");
     grid.toggle(r, dv);
-    assert_eq!(grid.rows[r].home(), Some(pn));
-    grid.toggle(r, pn);
+    assert_eq!(grid.rows[r].home(), Some(lh));
+    grid.toggle(r, lh);
     assert_eq!(grid.rows[r].home(), Some(dv));
     grid.toggle(r, dv);
     assert_eq!(grid.rows[r].home(), None);
@@ -263,9 +263,9 @@ fn the_footer_counts_entries_projects_and_who_is_left_out() {
         grid.summary().footer(),
         "3 workspaces · 6 entries from 6 projects · every project placed"
     );
-    let r = row(&grid, "pn-api");
+    let r = row(&grid, "lh-api");
     grid.toggle(r, column(&grid, "Deverge"));
-    grid.toggle(row(&grid, "burn"), column(&grid, "Dark Circuit Studios"));
+    grid.toggle(row(&grid, "kiln"), column(&grid, "Clay Pottery Studios"));
     assert_eq!(
         grid.summary().footer(),
         "2 workspaces · 6 entries from 6 projects · 1 project not in a workspace yet"
@@ -288,7 +288,7 @@ fn add_column_picks_an_unused_name() {
 #[test]
 fn two_ticked_columns_with_one_folder_are_refused() {
     let mut grid = Grid::suggest(&projects(), &legacy_state(), vec![]);
-    let c = column(&grid, "Propertynow");
+    let c = column(&grid, "Lighthouse");
     grid.columns[c].name = "deverge".into();
     assert_eq!(grid.problems().len(), 1);
     grid.columns[c].name = "!!".into();
@@ -310,7 +310,7 @@ fn saving_writes_one_workspace_per_ticked_column_and_nothing_in_projects() {
         .map(|d| d.file_name().to_string_lossy().into_owned())
         .collect();
     folders.sort();
-    assert_eq!(folders, ["dark-circuit-studios", "deverge", "propertynow"]);
+    assert_eq!(folders, ["clay-pottery-studios", "deverge", "lighthouse"]);
     assert_eq!(out.files.len(), 3);
     // Each folder holds only its workspace.toml.
     for f in &folders {
@@ -328,7 +328,7 @@ fn saving_writes_one_workspace_per_ticked_column_and_nothing_in_projects() {
     assert_eq!(
         paths,
         [
-            PathBuf::from("/u/Documents/Deverge/deverge-family-trust"),
+            PathBuf::from("/u/Documents/Deverge/deverge-recipe-book"),
             PathBuf::from("/u/Sites/clients/deverge/allele"),
             PathBuf::from("/u/Sites/clients/deverge/locus"),
         ]
@@ -339,22 +339,22 @@ fn saving_writes_one_workspace_per_ticked_column_and_nothing_in_projects() {
 fn each_entry_keeps_the_legacy_id_and_settings() {
     let mut ps = projects();
     ps[0].settings.remote = Some("upstream".into());
-    ps[0].name = "PN API".into();
+    ps[0].name = "LH API".into();
     let state = legacy_state();
     let h = home(&state);
     let grid = Grid::suggest(&ps, &state, vec![]);
     apply(&grid, &h.targets, 1).expect("apply");
-    let pn = workspace_at(&h, "propertynow");
-    let entry = pn
-        .entry(Path::new("/u/Sites/clients/propertynow/propertynow-api"))
+    let lh = workspace_at(&h, "lighthouse");
+    let entry = lh
+        .entry(Path::new("/u/Sites/clients/lighthouse/lighthouse-api"))
         .expect("entry");
-    assert_eq!(entry.id.as_deref(), Some("pn-api"));
+    assert_eq!(entry.id.as_deref(), Some("lh-api"));
     assert_eq!(entry.project_settings().remote.as_deref(), Some("upstream"));
     // A name different from the folder's is kept; the same one is not written.
-    assert_eq!(entry.name.as_deref(), Some("PN API"));
-    let arch = pn
+    assert_eq!(entry.name.as_deref(), Some("LH API"));
+    let arch = lh
         .entry(Path::new(
-            "/u/Sites/clients/propertynow/propertynow-architecture",
+            "/u/Sites/clients/lighthouse/lighthouse-architecture",
         ))
         .expect("entry");
     assert_eq!(arch.name, None);
@@ -367,18 +367,18 @@ fn a_project_ticked_twice_has_two_entries_and_its_sessions_stay_with_the_first()
     let state = legacy_state();
     let h = home(&state);
     let mut grid = Grid::suggest(&ps, &state, vec![]);
-    grid.toggle(row(&grid, "pn-api"), column(&grid, "Deverge"));
+    grid.toggle(row(&grid, "lh-api"), column(&grid, "Deverge"));
     let out = apply(&grid, &h.targets, 1).expect("apply");
     assert_eq!(out.record.placed.len(), 6);
 
-    let pn = workspace_at(&h, "propertynow");
+    let lh = workspace_at(&h, "lighthouse");
     let dv = workspace_at(&h, "deverge");
-    let api = Path::new("/u/Sites/clients/propertynow/propertynow-api");
-    let first = pn.entry(api).expect("first entry");
+    let api = Path::new("/u/Sites/clients/lighthouse/lighthouse-api");
+    let first = lh.entry(api).expect("first entry");
     let second = dv.entry(api).expect("second entry");
-    assert_eq!(first.id.as_deref(), Some("pn-api"));
+    assert_eq!(first.id.as_deref(), Some("lh-api"));
     let second_id = second.id.clone().expect("an id");
-    assert_ne!(second_id, "pn-api");
+    assert_ne!(second_id, "lh-api");
     // Both start from the project's settings, separately.
     assert_eq!(
         second.project_settings().remote.as_deref(),
@@ -386,14 +386,14 @@ fn a_project_ticked_twice_has_two_entries_and_its_sessions_stay_with_the_first()
     );
     assert_eq!(first.project_settings().remote.as_deref(), Some("upstream"));
 
-    // Its two sessions and its archive are in Propertynow's state, not Deverge's.
-    let pn_state = state_of(&h, "propertynow");
-    let ids: Vec<&str> = pn_state.sessions.iter().map(|s| s.id.as_str()).collect();
+    // Its two sessions and its archive are in Lighthouse's state, not Deverge's.
+    let lh_state = state_of(&h, "lighthouse");
+    let ids: Vec<&str> = lh_state.sessions.iter().map(|s| s.id.as_str()).collect();
     assert_eq!(ids, ["s1", "s2"]);
-    assert_eq!(pn_state.archived_sessions.len(), 1);
+    assert_eq!(lh_state.archived_sessions.len(), 1);
     let dv_state = state_of(&h, "deverge");
     assert!(dv_state.sessions.iter().all(|s| s.project_id != second_id));
-    assert!(dv_state.sessions.iter().all(|s| s.project_id != "pn-api"));
+    assert!(dv_state.sessions.iter().all(|s| s.project_id != "lh-api"));
 }
 
 #[test]
@@ -401,10 +401,10 @@ fn every_session_archive_and_note_is_still_somewhere_after_saving() {
     let state = legacy_state();
     let h = home(&state);
     let mut grid = Grid::suggest(&projects(), &state, vec![]);
-    // Leave The Long Burn out.
-    grid.toggle(row(&grid, "burn"), column(&grid, "Dark Circuit Studios"));
+    // Leave The Slow Kiln out.
+    grid.toggle(row(&grid, "kiln"), column(&grid, "Clay Pottery Studios"));
     let out = apply(&grid, &h.targets, 7).expect("apply");
-    assert_eq!(out.record.left_out, ["burn"]);
+    assert_eq!(out.record.left_out, ["kiln"]);
     assert_eq!(out.record.sessions_moved, 3);
 
     let mut sessions: Vec<String> = Vec::new();
@@ -413,7 +413,7 @@ fn every_session_archive_and_note_is_still_somewhere_after_saving() {
     let leftover = read_state(&h.targets.state_json).expect("state.json");
     for s in [
         leftover.clone(),
-        state_of(&h, "propertynow"),
+        state_of(&h, "lighthouse"),
         state_of(&h, "deverge"),
     ] {
         sessions.extend(s.sessions.iter().map(|x| x.id.clone()));
@@ -550,9 +550,9 @@ fn saving_again_after_a_cut_short_save_adds_nothing_twice() {
         .collect();
     let grid = Grid::suggest(&projects(), &state, existing);
     apply(&grid, &h.targets, 2).expect("second");
-    let pn = workspace_at(&h, "propertynow");
-    assert_eq!(pn.projects.len(), 2);
-    assert_eq!(state_of(&h, "propertynow").sessions.len(), 2);
+    let lh = workspace_at(&h, "lighthouse");
+    assert_eq!(lh.projects.len(), 2);
+    assert_eq!(state_of(&h, "lighthouse").sessions.len(), 2);
     // Only the orphan, whose project is in no list, is left in state.json.
     let left = read_state(&h.targets.state_json).expect("s");
     let ids: Vec<&str> = left.sessions.iter().map(|s| s.id.as_str()).collect();
@@ -563,28 +563,28 @@ fn saving_again_after_a_cut_short_save_adds_nothing_twice() {
 fn adding_to_an_existing_workspace_keeps_its_entries_and_name() {
     let state = legacy_state();
     let h = home(&state);
-    let mut ws = Workspace::new("PropertyNow");
+    let mut ws = Workspace::new("LightHouse");
     ws.projects
         .push(crate::workspace::ProjectEntry::new("/u/elsewhere/kept"));
     let file = h
         .targets
         .workspaces_root
-        .join("propertynow")
+        .join("lighthouse")
         .join("workspace.toml");
     ws.save_to(&file).expect("seed");
     let existing = vec![Existing {
-        folder: "propertynow".into(),
-        name: "PropertyNow".into(),
+        folder: "lighthouse".into(),
+        name: "LightHouse".into(),
         colour: None,
         file,
     }];
     let grid = Grid::suggest(&projects(), &state, existing);
-    assert!(names(&grid).contains(&"PropertyNow"));
+    assert!(names(&grid).contains(&"LightHouse"));
     apply(&grid, &h.targets, 1).expect("apply");
-    let pn = workspace_at(&h, "propertynow");
-    assert_eq!(pn.name, "PropertyNow");
-    assert_eq!(pn.projects.len(), 3);
-    assert_eq!(pn.projects[0].path, PathBuf::from("/u/elsewhere/kept"));
+    let lh = workspace_at(&h, "lighthouse");
+    assert_eq!(lh.name, "LightHouse");
+    assert_eq!(lh.projects.len(), 3);
+    assert_eq!(lh.projects[0].path, PathBuf::from("/u/elsewhere/kept"));
 }
 
 // --- moving state ---------------------------------------------------------------
@@ -630,12 +630,12 @@ fn leftover_sessions_are_detected_only_for_known_projects() {
 #[test]
 fn a_column_targets_its_folder_or_the_workspace_it_adds_to() {
     let grid = Grid::suggest(&projects(), &legacy_state(), vec![]);
-    let c = column(&grid, "Dark Circuit Studios");
+    let c = column(&grid, "Clay Pottery Studios");
     let (folder, file) = grid.target(c, Path::new("/root")).expect("target");
-    assert_eq!(folder, "dark-circuit-studios");
+    assert_eq!(folder, "clay-pottery-studios");
     assert_eq!(
         file,
-        PathBuf::from("/root/dark-circuit-studios/workspace.toml")
+        PathBuf::from("/root/clay-pottery-studios/workspace.toml")
     );
 }
 
@@ -648,15 +648,15 @@ fn saving_again_with_a_different_first_tick_does_not_copy_sessions_twice() {
     // Cut short before the marker: state.json still holds everything.
     state.save_to(&h.targets.state_json).expect("restore");
     std::fs::remove_file(&h.targets.marker).expect("unmark");
-    // This time pn-api goes to Deverge first.
+    // This time lh-api goes to Deverge first.
     let mut grid = Grid::suggest(&projects(), &state, vec![]);
-    let r = row(&grid, "pn-api");
-    grid.toggle(r, column(&grid, "Propertynow"));
+    let r = row(&grid, "lh-api");
+    grid.toggle(r, column(&grid, "Lighthouse"));
     grid.toggle(r, column(&grid, "Deverge"));
     apply(&grid, &h.targets, 2).expect("second");
 
     let mut all: Vec<String> = Vec::new();
-    for folder in ["propertynow", "deverge", "dark-circuit-studios"] {
+    for folder in ["lighthouse", "deverge", "clay-pottery-studios"] {
         all.extend(state_of(&h, folder).sessions.into_iter().map(|s| s.id));
     }
     all.extend(

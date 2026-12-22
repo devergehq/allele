@@ -157,7 +157,7 @@ mod tests {
     ///
     /// ```sh
     /// ALLELE_S3_TEST_BUCKET=my-bucket \
-    /// ALLELE_S3_TEST_PROFILE=deverge-sandbox \
+    /// ALLELE_S3_TEST_PROFILE=my-profile \
     /// ALLELE_S3_TEST_REGION=ap-southeast-2 \
     ///   cargo test sync::s3_store::tests::live_roundtrip -- --ignored --nocapture
     /// ```

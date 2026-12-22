@@ -534,12 +534,9 @@ mod tests {
 
     #[test]
     fn dash_cwd_matches_claude_code_convention() {
-        let p = Path::new("/Users/patrickdorival/.allele/workspaces/allele/e95d96e2");
+        let p = Path::new("/Users/someone/.allele/workspaces/allele/e95d96e2");
         let d = dash_cwd(p);
-        assert_eq!(
-            d,
-            "-Users-patrickdorival--allele-workspaces-allele-e95d96e2"
-        );
+        assert_eq!(d, "-Users-someone--allele-workspaces-allele-e95d96e2");
     }
 
     #[test]

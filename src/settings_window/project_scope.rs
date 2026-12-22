@@ -6,7 +6,7 @@
 //! default agent.
 //!
 //! Every row is a [`SettingRow`] with a key, so the row says where its value
-//! comes from like any other: "From PropertyNow", "Set here · 2", or "From
+//! comes from like any other: "From LightHouse", "Set here · 2", or "From
 //! allele.json", teal and locked, when the repo's versioned file sets it.
 
 use std::collections::BTreeMap;

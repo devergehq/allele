@@ -12,7 +12,7 @@
 use serde::{Deserialize, Serialize};
 
 /// An absence at least this long opens the strip on its own (guess 2,
-/// confirmed by Patrick on 21 Nov 2026). A shorter one leaves it as it was.
+/// confirmed by the maintainer on 21 Nov 2026). A shorter one leaves it as it was.
 pub const AWAY_OPENS_AFTER_SECS: u64 = 10 * 60;
 
 /// Everything the strip shows for one session.

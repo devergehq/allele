@@ -469,7 +469,7 @@ mod tests {
 
     #[test]
     fn configured_base_branch_is_used_not_guessed() {
-        // The DAR-635 shape: work integrates on `develop`, not the default.
+        // The DEV-1260 shape: work integrates on `develop`, not the default.
         let f = Fixture::new();
         commit_file(&f.clone, "a.txt", "work\n", "session work");
         git(&f.origin, &["checkout", "-q", "-b", "develop"]);

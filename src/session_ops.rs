@@ -2608,7 +2608,7 @@ mod tests {
         let now = SystemTime::now();
         let mut s = Session::suspended_from_persisted(
             "s1".into(),
-            "Review #9586".into(),
+            "Review #1234".into(),
             now,
             now,
             Duration::ZERO,
@@ -2626,7 +2626,7 @@ mod tests {
         let json = r#"{
             "id": "s1",
             "project_id": "p1",
-            "label": "Review #9586",
+            "label": "Review #1234",
             "clone_path": null,
             "last_known_status": "Suspended",
             "started_at": { "secs_since_epoch": 0, "nanos_since_epoch": 0 },

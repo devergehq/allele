@@ -138,7 +138,7 @@ mod tests {
     #[test]
     fn name_epoch_survives_dashes_and_the_alt_marker() {
         assert_eq!(
-            trashed_epoch_from_name("propertynow-fe-1a2b3c4d-alt-1765400000"),
+            trashed_epoch_from_name("lighthouse-fe-1a2b3c4d-alt-1765400000"),
             Some(1_765_400_000)
         );
     }

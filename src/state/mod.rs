@@ -758,7 +758,7 @@ mod tests {
         let json = r#"{
             "id": "4989c913-0000-0000-0000-000000000000",
             "project_id": "proj-1",
-            "label": "Review #9586",
+            "label": "Review #1234",
             "clone_path": null,
             "last_known_status": "Suspended",
             "started_at": { "secs_since_epoch": 0, "nanos_since_epoch": 0 },
@@ -1005,7 +1005,7 @@ mod workspace_state_files {
     #[test]
     fn a_workspace_state_file_keeps_its_window_frame() {
         let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("state").join("pn.json");
+        let file = dir.path().join("state").join("lh.json");
         let state = PersistedState {
             window: Some(SavedBounds {
                 x: 10.0,

@@ -694,7 +694,7 @@ mod tests {
 
     #[test]
     fn pr_link_becomes_a_notice() {
-        let line = r#"{"type":"pr-link","sessionId":"s1","prNumber":8687,"prUrl":"https://github.com/o/r/pull/8687","prRepository":"o/r","timestamp":"2026-07-26T00:41:28.086Z"}"#;
+        let line = r#"{"type":"pr-link","sessionId":"s1","prNumber":1234,"prUrl":"https://github.com/o/r/pull/1234","prRepository":"o/r","timestamp":"2026-07-26T00:41:28.086Z"}"#;
         let mut parser = StreamParser::new();
         let parsed = parser.feed_line_detailed(line);
         assert_eq!(parsed.coverage, Coverage::Full);
@@ -703,8 +703,8 @@ mod tests {
                 kind, text, link, ..
             }] => {
                 assert_eq!(*kind, NoticeKind::PullRequest);
-                assert_eq!(text, "pull request o/r#8687");
-                assert_eq!(link.as_deref(), Some("https://github.com/o/r/pull/8687"));
+                assert_eq!(text, "pull request o/r#1234");
+                assert_eq!(link.as_deref(), Some("https://github.com/o/r/pull/1234"));
             }
             other => panic!("expected one PullRequest notice, got {other:?}"),
         }

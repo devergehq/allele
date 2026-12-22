@@ -5,7 +5,7 @@ use tempfile::TempDir;
 
 /// The ticket's example file, verbatim in shape.
 const EXAMPLE: &str = r#"
-name   = "PropertyNow"
+name   = "LightHouse"
 colour = "blue"
 
 [settings]
@@ -13,7 +13,7 @@ git_pull_before_new_session = false
 rest_after_hours = 2
 
 [[project]]
-path = "/Users/me/Sites/propertynow-api"
+path = "/Users/me/Sites/lighthouse-api"
 [project.settings]
 remote = "upstream"
 
@@ -28,7 +28,7 @@ fn example() -> Workspace {
 #[test]
 fn the_ticket_example_parses_into_the_model() {
     let ws = example();
-    assert_eq!(ws.name, "PropertyNow");
+    assert_eq!(ws.name, "LightHouse");
     assert_eq!(ws.colour.as_deref(), Some("blue"));
     assert_eq!(
         ws.settings.get("rest_after_hours"),
@@ -37,7 +37,7 @@ fn the_ticket_example_parses_into_the_model() {
     assert_eq!(ws.projects.len(), 2);
     assert_eq!(
         ws.projects[0].path,
-        PathBuf::from("/Users/me/Sites/propertynow-api")
+        PathBuf::from("/Users/me/Sites/lighthouse-api")
     );
     assert_eq!(
         ws.projects[0].project_settings().remote.as_deref(),
@@ -50,7 +50,7 @@ fn the_ticket_example_parses_into_the_model() {
 #[test]
 fn a_workspace_file_round_trips_load_save_load() {
     let dir = TempDir::new().expect("tempdir");
-    let path = dir.path().join("propertynow").join(FILE_NAME);
+    let path = dir.path().join("lighthouse").join(FILE_NAME);
     let first = example();
     first.save_to(&path).expect("save");
     let second = Workspace::load(&path).expect("load");
@@ -96,10 +96,10 @@ fn keys_this_build_does_not_know_survive_a_save() {
 #[test]
 fn one_project_in_two_workspaces_keeps_two_sets_of_settings() {
     let path = PathBuf::from("/Users/me/Sites/shared-libs");
-    let mut pn = Workspace::new("PropertyNow");
+    let mut lh = Workspace::new("LightHouse");
     let mut dv = Workspace::new("Deverge");
-    let mut pn_entry = ProjectEntry::new(&path);
-    pn_entry.set_project_settings(&ProjectSettings {
+    let mut lh_entry = ProjectEntry::new(&path);
+    lh_entry.set_project_settings(&ProjectSettings {
         default_branch: Some("main".into()),
         ..Default::default()
     });
@@ -108,11 +108,11 @@ fn one_project_in_two_workspaces_keeps_two_sets_of_settings() {
         default_branch: Some("develop".into()),
         ..Default::default()
     });
-    pn.projects.push(pn_entry);
+    lh.projects.push(lh_entry);
     dv.projects.push(dv_entry);
 
     let dir = TempDir::new().expect("tempdir");
-    pn.save_in(dir.path()).expect("save pn");
+    lh.save_in(dir.path()).expect("save lh");
     dv.save_in(dir.path()).expect("save dv");
 
     let loaded = load_all(dir.path());
@@ -129,7 +129,7 @@ fn one_project_in_two_workspaces_keeps_two_sets_of_settings() {
             .project_settings()
             .default_branch
     };
-    assert_eq!(base("PropertyNow").as_deref(), Some("main"));
+    assert_eq!(base("LightHouse").as_deref(), Some("main"));
     assert_eq!(base("Deverge").as_deref(), Some("develop"));
 }
 
@@ -137,8 +137,8 @@ fn one_project_in_two_workspaces_keeps_two_sets_of_settings() {
 fn changing_an_entry_in_one_workspace_leaves_the_other_untouched() {
     let path = PathBuf::from("/Users/me/Sites/shared-libs");
     let dir = TempDir::new().expect("tempdir");
-    let mut pn = Workspace::new("PropertyNow");
-    pn.projects.push(ProjectEntry::new(&path));
+    let mut lh = Workspace::new("LightHouse");
+    lh.projects.push(ProjectEntry::new(&path));
     let mut dv = Workspace::new("Deverge");
     let mut entry = ProjectEntry::new(&path);
     entry.set_project_settings(&ProjectSettings {
@@ -146,16 +146,16 @@ fn changing_an_entry_in_one_workspace_leaves_the_other_untouched() {
         ..Default::default()
     });
     dv.projects.push(entry);
-    pn.save_in(dir.path()).expect("save pn");
+    lh.save_in(dir.path()).expect("save lh");
     let dv_path = dv.save_in(dir.path()).expect("save dv");
     let dv_before = std::fs::read(&dv_path).expect("read dv");
 
-    let pn_entry = pn.entry_mut(&path).expect("entry");
-    let mut s = pn_entry.project_settings();
+    let lh_entry = lh.entry_mut(&path).expect("entry");
+    let mut s = lh_entry.project_settings();
     s.remote = Some("upstream".into());
     s.rest_after_hours = Some(3);
-    pn_entry.set_project_settings(&s);
-    let pn_path = pn.save_in(dir.path()).expect("save pn again");
+    lh_entry.set_project_settings(&s);
+    let lh_path = lh.save_in(dir.path()).expect("save lh again");
 
     assert_eq!(std::fs::read(&dv_path).expect("read dv"), dv_before);
     let dv_back = Workspace::load(&dv_path).expect("load dv");
@@ -168,10 +168,10 @@ fn changing_an_entry_in_one_workspace_leaves_the_other_untouched() {
             .as_deref(),
         Some("origin")
     );
-    let pn_back = Workspace::load(&pn_path).expect("load pn");
-    let pn_settings = pn_back.entry(&path).expect("entry").project_settings();
-    assert_eq!(pn_settings.remote.as_deref(), Some("upstream"));
-    assert_eq!(pn_settings.rest_after_hours, Some(3));
+    let lh_back = Workspace::load(&lh_path).expect("load lh");
+    let lh_settings = lh_back.entry(&path).expect("entry").project_settings();
+    assert_eq!(lh_settings.remote.as_deref(), Some("upstream"));
+    assert_eq!(lh_settings.rest_after_hours, Some(3));
 }
 
 #[test]
@@ -198,11 +198,11 @@ fn set_project_settings_clears_unset_fields_and_keeps_other_keys() {
 fn saving_writes_only_the_workspace_file_and_leaves_no_temp_file() {
     let home = TempDir::new().expect("tempdir");
     let project = TempDir::new().expect("project");
-    let mut ws = Workspace::new("Trilogy Care");
+    let mut ws = Workspace::new("Bakery Goods");
     ws.projects.push(ProjectEntry::new(project.path()));
     let path = ws.save_in(home.path()).expect("save");
-    assert_eq!(path, home.path().join("trilogy-care").join(FILE_NAME));
-    let names: Vec<_> = std::fs::read_dir(home.path().join("trilogy-care"))
+    assert_eq!(path, home.path().join("bakery-goods").join(FILE_NAME));
+    let names: Vec<_> = std::fs::read_dir(home.path().join("bakery-goods"))
         .expect("folder")
         .flatten()
         .map(|e| e.file_name())
@@ -217,8 +217,8 @@ fn saving_writes_only_the_workspace_file_and_leaves_no_temp_file() {
 
 #[test]
 fn folder_names_are_lower_case_and_dashed() {
-    assert_eq!(folder_name("PropertyNow").as_deref(), Some("propertynow"));
-    assert_eq!(folder_name("Trilogy Care").as_deref(), Some("trilogy-care"));
+    assert_eq!(folder_name("LightHouse").as_deref(), Some("lighthouse"));
+    assert_eq!(folder_name("Bakery Goods").as_deref(), Some("bakery-goods"));
     assert_eq!(folder_name("  A / B -- c ").as_deref(), Some("a-b-c"));
     assert_eq!(folder_name("../.."), None);
     assert_eq!(folder_name("   "), None);
@@ -279,7 +279,7 @@ fn folders_without_a_workspace_file_are_not_workspaces() {
 
 #[test]
 fn check_reports_relative_and_repeated_project_paths() {
-    let mut ws = Workspace::new("PN");
+    let mut ws = Workspace::new("LH");
     ws.projects.push(ProjectEntry::new("relative/api"));
     ws.projects.push(ProjectEntry::new("/abs/api"));
     ws.projects.push(ProjectEntry::new("/abs/api"));
@@ -294,7 +294,7 @@ fn check_reports_relative_and_repeated_project_paths() {
 fn check_names_where_an_ignored_key_is() {
     let ws = Workspace::from_toml(
         Path::new("w.toml"),
-        "name = \"PN\"\n[settings]\nsync = {}\nagents = []\nbase_infra_enabled = true\n\
+        "name = \"LH\"\n[settings]\nsync = {}\nagents = []\nbase_infra_enabled = true\n\
          [[project]]\npath = \"/a\"\n[project.settings]\nsidebar_width = 300.0\n",
     )
     .expect("parses");
@@ -308,13 +308,13 @@ fn check_names_where_an_ignored_key_is() {
 #[test]
 fn two_names_sharing_a_folder_never_overwrite_each_other() {
     let dir = TempDir::new().expect("tempdir");
-    let mut first = Workspace::new("Trilogy Care");
-    first.projects.push(ProjectEntry::new("/src/tc"));
+    let mut first = Workspace::new("Bakery Goods");
+    first.projects.push(ProjectEntry::new("/src/bakery"));
     let path = first.save_in(dir.path()).expect("save");
-    let second = Workspace::new("trilogy-care");
+    let second = Workspace::new("bakery-goods");
     assert!(matches!(
         second.save_in(dir.path()),
-        Err(WorkspaceError::FolderTaken { other, .. }) if other == "Trilogy Care"
+        Err(WorkspaceError::FolderTaken { other, .. }) if other == "Bakery Goods"
     ));
     assert_eq!(Workspace::load(&path).expect("load"), first);
     // Saving the same workspace again is fine.

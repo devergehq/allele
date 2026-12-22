@@ -104,7 +104,7 @@ fn allele_only_list_is_the_one_the_ticket_names() {
 
 #[test]
 fn resolving_returns_the_value_and_the_scope_it_came_from() {
-    let w = ws("name = \"PN\"\n[settings]\nrest_after_hours = 2\n");
+    let w = ws("name = \"LH\"\n[settings]\nrest_after_hours = 2\n");
     let r = Resolution::new(&allele()).with_workspace(&w);
     assert_eq!(
         r.get_as::<u64>("rest_after_hours"),
@@ -124,7 +124,7 @@ fn resolving_returns_the_value_and_the_scope_it_came_from() {
 
 #[test]
 fn a_project_entry_that_sets_nothing_resolves_to_the_workspace() {
-    let w = ws("name = \"PN\"\n[settings]\nrest_after_hours = 2\n");
+    let w = ws("name = \"LH\"\n[settings]\nrest_after_hours = 2\n");
     let r = Resolution::new(&allele())
         .with_workspace(&w)
         .with_entry(&ProjectEntry::new("/src/api"));
@@ -134,14 +134,14 @@ fn a_project_entry_that_sets_nothing_resolves_to_the_workspace() {
 
 #[test]
 fn a_workspace_that_sets_nothing_resolves_to_allele() {
-    let r = Resolution::new(&allele()).with_workspace(&ws("name = \"PN\"\n"));
+    let r = Resolution::new(&allele()).with_workspace(&ws("name = \"LH\"\n"));
     let got = r.get_as::<u64>("rest_after_hours").expect("a setting");
     assert_eq!((got.value, got.scope), (24, Scope::Allele));
 }
 
 #[test]
 fn the_project_entry_beats_the_workspace() {
-    let w = ws("name = \"PN\"\n[settings]\nrest_after_hours = 2\n");
+    let w = ws("name = \"LH\"\n[settings]\nrest_after_hours = 2\n");
     let r = Resolution::new(&allele())
         .with_workspace(&w)
         .with_entry(&entry("rest_after_hours = 8"));
@@ -185,7 +185,7 @@ fn an_empty_allele_json_declaration_inherits() {
 
 #[test]
 fn blank_values_inherit_instead_of_overriding() {
-    let w = ws("name = \"PN\"\n[settings]\nexternal_editor_command = \"  \"\n");
+    let w = ws("name = \"LH\"\n[settings]\nexternal_editor_command = \"  \"\n");
     let r = Resolution::new(&allele()).with_workspace(&w);
     assert_eq!(
         r.get("external_editor_command").map(|r| r.scope),
@@ -196,7 +196,7 @@ fn blank_values_inherit_instead_of_overriding() {
 
 #[test]
 fn the_chain_shows_every_scope_and_what_it_sets() {
-    let w = ws("name = \"PN\"\n[settings]\nrest_after_hours = 2\n");
+    let w = ws("name = \"LH\"\n[settings]\nrest_after_hours = 2\n");
     let r = Resolution::new(&allele())
         .with_workspace(&w)
         .with_entry(&ProjectEntry::new("/src/api"));
@@ -222,7 +222,7 @@ fn the_chain_shows_every_scope_and_what_it_sets() {
 #[test]
 fn set_at_counts_overrides_per_scope() {
     let w = ws(
-        "name = \"PN\"\n[settings]\nrest_after_hours = 2\ngit_pull_before_new_session = false\n",
+        "name = \"LH\"\n[settings]\nrest_after_hours = 2\ngit_pull_before_new_session = false\n",
     );
     let r = Resolution::new(&allele()).with_workspace(&w);
     let mut set = r.set_at(Scope::Workspace);
@@ -235,7 +235,7 @@ fn tables_merge_key_by_key_so_a_partial_override_keeps_the_rest() {
     let mut a = allele();
     a.tool_visibility.insert("Bash".into(), true);
     a.tool_visibility.insert("Read".into(), true);
-    let w = ws("name = \"PN\"\n[settings.tool_visibility]\nBash = false\n");
+    let w = ws("name = \"LH\"\n[settings.tool_visibility]\nBash = false\n");
     let r = Resolution::new(&a).with_workspace(&w);
     let got = r.get("tool_visibility").expect("a setting");
     assert_eq!(got.value, json!({"Bash": false, "Read": true}));
@@ -276,7 +276,7 @@ fn an_unknown_key_resolves_to_nothing() {
 #[test]
 fn cleanup_paths_are_the_union_of_every_scope_in_scope_order() {
     let w =
-        ws("name = \"PN\"\n[settings]\nsession_cleanup_paths = [\"node_modules\", \"target/\"]\n");
+        ws("name = \"LH\"\n[settings]\nsession_cleanup_paths = [\"node_modules\", \"target/\"]\n");
     let r = Resolution::new(&allele())
         .with_workspace(&w)
         .with_entry(&entry("session_cleanup_paths = [\"public/build\", \" \"]"));
@@ -308,7 +308,7 @@ fn cleanup_paths_are_the_union_of_every_scope_in_scope_order() {
 
 #[test]
 fn a_scope_cannot_switch_allele_cleanup_paths_off() {
-    let w = ws("name = \"PN\"\n[settings]\nsession_cleanup_paths = []\n");
+    let w = ws("name = \"LH\"\n[settings]\nsession_cleanup_paths = []\n");
     let r = Resolution::new(&allele()).with_workspace(&w);
     let got: Vec<String> = r.cleanup_paths().into_iter().map(|p| p.value).collect();
     assert_eq!(got, ["target", ".next"]);
@@ -319,7 +319,7 @@ fn a_scope_cannot_switch_allele_cleanup_paths_off() {
 #[test]
 fn an_allele_only_setting_in_a_workspace_is_ignored_with_a_warning() {
     let w =
-        ws("name = \"PN\"\n[settings]\nkeep_awake_while_working = false\nrest_after_hours = 2\n");
+        ws("name = \"LH\"\n[settings]\nkeep_awake_while_working = false\nrest_after_hours = 2\n");
     let r = Resolution::new(&allele()).with_workspace(&w);
     let got = r
         .get_as::<bool>("keep_awake_while_working")
@@ -350,7 +350,7 @@ fn an_allele_only_setting_in_a_project_entry_is_ignored_with_a_warning() {
 
 #[test]
 fn a_window_setting_applies_to_a_workspace_but_not_a_project() {
-    let w = ws("name = \"PN\"\n[settings]\nfont_size = 15.0\n");
+    let w = ws("name = \"LH\"\n[settings]\nfont_size = 15.0\n");
     let r = Resolution::new(&allele())
         .with_workspace(&w)
         .with_entry(&entry("font_size = 20.0"));
@@ -364,7 +364,7 @@ fn a_window_setting_applies_to_a_workspace_but_not_a_project() {
 
 #[test]
 fn remote_means_the_git_remote_for_a_project_and_is_allele_only_for_a_workspace() {
-    let w = ws("name = \"PN\"\n[settings]\nremote = \"upstream\"\n");
+    let w = ws("name = \"LH\"\n[settings]\nremote = \"upstream\"\n");
     let r = Resolution::new(&allele())
         .with_workspace(&w)
         .with_entry(&entry("remote = \"fork\""));
@@ -382,7 +382,7 @@ fn remote_means_the_git_remote_for_a_project_and_is_allele_only_for_a_workspace(
 #[test]
 fn the_project_list_cannot_be_overridden() {
     let w = ws(
-        "name = \"PN\"\n[[settings.projects]]\nid = \"x\"\nname = \"x\"\nsource_path = \"/x\"\n",
+        "name = \"LH\"\n[[settings.projects]]\nid = \"x\"\nname = \"x\"\nsource_path = \"/x\"\n",
     );
     let r = Resolution::new(&allele()).with_workspace(&w);
     assert_eq!(
@@ -394,7 +394,7 @@ fn the_project_list_cannot_be_overridden() {
 
 #[test]
 fn a_project_only_key_in_a_workspace_says_where_it_belongs() {
-    let w = ws("name = \"PN\"\n[settings]\nstartup = \"make\"\n");
+    let w = ws("name = \"LH\"\n[settings]\nstartup = \"make\"\n");
     let r = Resolution::new(&allele()).with_workspace(&w);
     assert_eq!(
         problems(&r),
@@ -404,7 +404,7 @@ fn a_project_only_key_in_a_workspace_says_where_it_belongs() {
 
 #[test]
 fn an_unknown_key_is_reported_not_applied() {
-    let w = ws("name = \"PN\"\n[settings]\nrest_after_hourz = 2\n");
+    let w = ws("name = \"LH\"\n[settings]\nrest_after_hourz = 2\n");
     let r = Resolution::new(&allele()).with_workspace(&w);
     assert_eq!(
         problems(&r),
@@ -419,7 +419,7 @@ fn an_unknown_key_is_reported_not_applied() {
 #[test]
 fn a_wrong_typed_value_is_dropped_and_the_others_are_kept() {
     let w = ws(
-        "name = \"PN\"\n[settings]\nrest_after_hours = \"two\"\narchive_retention_days = -3\n\
+        "name = \"LH\"\n[settings]\nrest_after_hours = \"two\"\narchive_retention_days = -3\n\
          git_pull_before_new_session = false\n",
     );
     let r = Resolution::new(&allele()).with_workspace(&w);
@@ -455,7 +455,7 @@ fn effective_settings_apply_overrides_and_keep_the_project_list() {
         source_path: "/src/api".into(),
         settings: ProjectSettings::default(),
     });
-    let w = ws("name = \"PN\"\n[settings]\ngit_pull_before_new_session = false\n[settings.naming]\nmode = \"interactive\"\n");
+    let w = ws("name = \"LH\"\n[settings]\ngit_pull_before_new_session = false\n[settings.naming]\nmode = \"interactive\"\n");
     let eff = Resolution::new(&a).with_workspace(&w).settings();
     assert!(!eff.git_pull_before_new_session);
     assert_eq!(eff.projects.len(), 1);
@@ -466,7 +466,7 @@ fn effective_settings_apply_overrides_and_keep_the_project_list() {
 
 #[test]
 fn effective_project_settings_fill_the_shared_fields() {
-    let w = ws("name = \"PN\"\n[settings]\narchive_retention_days = 30\n");
+    let w = ws("name = \"LH\"\n[settings]\narchive_retention_days = 30\n");
     let p = Resolution::new(&allele())
         .with_workspace(&w)
         .with_entry(&entry("remote = \"upstream\"\nrest_after_hours = 4"))

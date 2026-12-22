@@ -17,7 +17,7 @@
 //!
 //! **The grid.** One row per project, one column per workspace. Each project
 //! is pre-ticked into the column for the folder it lives in
-//! (`~/Sites/clients/propertynow/api` → *Propertynow*); that is only a
+//! (`~/Sites/clients/lighthouse/api` → *Lighthouse*); that is only a
 //! suggestion. A project ticked into several columns gets an entry in each,
 //! each starting from a copy of its current [`ProjectSettings`].
 //!
@@ -154,7 +154,7 @@ pub fn plural(n: usize, one: &str, many: &str) -> String {
 }
 
 /// A folder's name as a workspace name: words split on `-`, `_`, `.` and
-/// spaces, each capitalised ("trilogy-care" → "Trilogy Care").
+/// spaces, each capitalised ("bakery-goods" → "Bakery Goods").
 pub fn suggested_name(folder: &str) -> String {
     folder
         .split(['-', '_', '.', ' '])

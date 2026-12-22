@@ -66,7 +66,7 @@ pub fn create_session_clone(
 ///
 /// APFS blocks every other process's metadata operations on the volume
 /// (create, rename, unlink — and so any app's database save) for the whole
-/// of one `clonefile` call. One call over tc-portal's `node_modules`
+/// of one `clonefile` call. One call over bakery-ui's `node_modules`
 /// (271k entries) took 15.4s and stalled an unrelated `rename()` for all
 /// 15.4s of it (DEV-755). At ~57µs per entry, 2,000 entries caps each stall
 /// near 115ms.
