@@ -235,11 +235,28 @@ pub(crate) fn spawn(cx: &mut Context<AppState>) {
     .detach();
 }
 
+/// Why nothing may expire now. A damaged state file held the archive rows with
+/// their dates; without them the list is rebuilt from refs dated by commit,
+/// which would expire archives early (DEV-1635).
+fn on_hold() -> Option<String> {
+    match crate::state::damaged::unresolved_installed() {
+        Ok(files) => files
+            .first()
+            .map(|f| format!("{} is a damaged state file", f.display())),
+        Err(e) => Some(format!("could not look for damaged state files ({e})")),
+    }
+}
+
 /// One sweep: plan on the UI thread, execute in the background, apply on
 /// the UI thread. Returns false once `AppState` is gone.
 async fn sweep(this: &WeakEntity<AppState>, cx: &mut AsyncApp) -> bool {
     if SWEEPING.swap(true, Ordering::AcqRel) {
         return true;
+    }
+    if let Some(why) = cx.background_executor().spawn(async { on_hold() }).await {
+        info!("Archive retention: nothing expires — {why}");
+        SWEEPING.store(false, Ordering::Release);
+        return this.upgrade().is_some();
     }
     let planned = this.update(cx, |state, _cx| {
         let allele = &state.user_settings;

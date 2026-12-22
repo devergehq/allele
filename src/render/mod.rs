@@ -2122,6 +2122,7 @@ impl Render for AppState {
 
                 // --- Session-sync notice banner (absolute overlay at top) ---
                 if let Some(ref notice) = self.sync_notice {
+                    // A long notice wraps rather than pushing Dismiss away.
                     let label = notice.clone();
                     main_area = main_area.child(
                         div()
@@ -2140,6 +2141,8 @@ impl Render for AppState {
                             .justify_between()
                             .child(
                                 div()
+                                    .flex_1()
+                                    .min_w_0()
                                     .text_size(px(13.0))
                                     .text_color(theme().text_primary)
                                     .child(label),

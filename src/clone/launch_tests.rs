@@ -225,3 +225,46 @@ fn abandoned_session_folders_are_still_swept() {
     assert!(!h.moved("proj/dddd4444").exists());
     assert_eq!(fs::read_dir(&h.trash).unwrap().count(), 2);
 }
+
+/// DEV-1635: a window opens over a damaged state file and saves. However
+/// many launches follow, the folders of the sessions that file held stay,
+/// and so do its bytes.
+fn damaged_then_opened_and_saved(damaged: impl Fn(&Home) -> PathBuf) {
+    const BYTES: &[u8] = b"{ \"sessions\": [ {\"id\": \"aaaa1111\xff";
+    let h = home();
+    let folder = h.moved("proj/aaaa1111");
+    make_folder(&folder, Some(ID));
+    let file = damaged(&h);
+    fs::write(&file, BYTES).unwrap();
+
+    assert_eq!(h.launch(false), 0);
+    for launch in 2..=3 {
+        let state = state::damaged::open(&file).unwrap();
+        state.save_to(&file).unwrap();
+        assert_eq!(h.launch(false), 0, "launch {launch} trashed a folder");
+        assert!(folder.join("work.rs").exists());
+    }
+
+    let kept = fs::read_dir(file.parent().unwrap())
+        .unwrap()
+        .filter_map(|e| fs::read(e.unwrap().path()).ok())
+        .any(|bytes| bytes == BYTES);
+    assert!(kept, "the damaged file's bytes are gone");
+
+    // The user gives the file up: the folder is then an abandoned one.
+    for copy in state::damaged::copies_of(&file).unwrap() {
+        fs::remove_file(copy).unwrap();
+    }
+    assert_eq!(h.launch(false), 1);
+    assert!(!folder.exists());
+}
+
+#[test]
+fn a_damaged_workspace_file_never_costs_its_sessions_folders() {
+    damaged_then_opened_and_saved(Home::workspace_file);
+}
+
+#[test]
+fn a_damaged_state_json_never_costs_its_sessions_folders() {
+    damaged_then_opened_and_saved(|h| h.places.state_json.clone());
+}

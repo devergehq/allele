@@ -89,8 +89,18 @@ pub fn settle(
 }
 
 /// Every state file with its contents, or why one could not be read. A file
-/// read as empty would make each of its sessions' folders look abandoned.
+/// read as empty would make each of its sessions' folders look abandoned, and
+/// so would one that was damaged and set aside, at this launch or any earlier
+/// one, until the user resolves it (DEV-1635).
 fn read_states(places: &Places) -> Result<(Vec<PathBuf>, Vec<PersistedState>), String> {
+    let copies = state::damaged::all_copies(&places.state_json, &places.states_dir)
+        .map_err(|e| format!("could not look for damaged state files ({e})"))?;
+    if let Some(copy) = copies.first() {
+        return Err(format!(
+            "{} is a damaged state file not yet resolved",
+            copy.display()
+        ));
+    }
     let files = state::state_files(&places.state_json, &places.states_dir)
         .map_err(|e| format!("{} could not be read ({e})", places.states_dir.display()))?;
     let states = files

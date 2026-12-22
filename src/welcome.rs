@@ -41,6 +41,7 @@ use gpui::*;
 use tracing::{info, warn};
 
 use crate::import_grid::{ImportEvent, ImportGrid};
+use crate::state::damaged;
 use crate::theme::theme;
 use crate::workspace::bring_in;
 use crate::workspace::recent::Recent;
@@ -302,6 +303,8 @@ pub(crate) struct WelcomeView {
     notice: Option<String>,
     /// The last open that failed, in words.
     error: Option<String>,
+    /// One line per damaged state file not yet resolved (DEV-1635).
+    damaged: Vec<String>,
 }
 
 impl WelcomeView {
@@ -318,9 +321,29 @@ impl WelcomeView {
             .map(|_| projects.len());
         // Before the bring-in, every project's sessions are in state.json;
         // after it, only those of projects left out of the grid.
+        // Also when that cannot be told, because the file is damaged.
+        let unresolved = damaged::unresolved_installed().unwrap_or_default();
+        let state_json = crate::paths::state_file().unwrap_or_default();
+        let folder = |f: &PathBuf| damaged::workspace_folder(f, &state_json);
         self.show_all_projects = !projects.is_empty()
             && (self.offer.is_some()
+                || unresolved.iter().any(|f| folder(f).is_none())
                 || bring_in::holds_sessions_of(&crate::state::PersistedState::load(), &projects));
+        self.damaged = unresolved
+            .iter()
+            .map(|file| {
+                let who = folder(file).map_or("All projects".to_string(), |folder| {
+                    loaded
+                        .workspaces
+                        .iter()
+                        .find(|w| {
+                            crate::open_workspace::folder_of(&w.path).as_ref() == Some(&folder)
+                        })
+                        .map_or(folder, |w| w.workspace.name.clone())
+                });
+                damaged::notice(&who, file)
+            })
+            .collect();
     }
 
     /// Show the bring-in grid in place of the welcome content, in a window
@@ -504,12 +527,16 @@ impl Render for WelcomeView {
             )
             .when(self.show_all_projects, |d| {
                 d.child(
-                    action_row("welcome-all-projects", "All projects", true).on_click(
-                        |_, window, cx| {
-                            crate::startup::window::open_legacy(cx);
-                            close_self(window, cx);
+                    action_row("welcome-all-projects", "All projects", true).on_click(cx.listener(
+                        |this, _, window, cx| match crate::startup::window::open_legacy(cx) {
+                            Ok(_) => close_self(window, cx),
+                            Err(e) => {
+                                warn!("could not open all projects: {e}");
+                                this.error = Some(format!("Could not open all projects: {e}"));
+                                cx.notify();
+                            }
                         },
-                    ),
+                    )),
                 )
             })
             .child(div().flex_1())
@@ -633,6 +660,12 @@ impl Render for WelcomeView {
                     .clone()
                     .map(|e| div().text_size(px(12.0)).text_color(t.danger).child(e)),
             )
+            .children(self.damaged.iter().map(|n| {
+                div()
+                    .text_size(px(12.0))
+                    .text_color(t.danger)
+                    .child(n.clone())
+            }))
             .child(list);
 
         div()

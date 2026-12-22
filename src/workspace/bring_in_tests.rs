@@ -488,6 +488,20 @@ fn an_unreadable_state_json_is_refused_rather_than_trimmed() {
     assert!(!h.targets.marker.exists());
 }
 
+/// DEV-1635: opening the all-projects window sets a damaged state.json aside.
+/// Its sessions are still to come, so bringing projects in has to wait.
+#[test]
+fn a_state_json_set_aside_as_damaged_is_refused_too() {
+    let state = legacy_state();
+    let h = home(&state);
+    std::fs::write(&h.targets.state_json, "{ not json").expect("write");
+    crate::state::damaged::open(&h.targets.state_json).expect("open");
+    let grid = Grid::suggest(&projects(), &state, vec![]);
+    let err = apply(&grid, &h.targets, 1).expect_err("refused");
+    assert!(err.contains("nothing was changed"), "{err}");
+    assert!(!h.targets.marker.exists());
+}
+
 #[test]
 fn settings_json_is_never_written() {
     // apply takes no settings path at all; this pins that the project list
