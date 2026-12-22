@@ -9,13 +9,14 @@
 //! |-------------------------------------------|-----------------------------------------|
 //! | `~/.claude/projects/<dashed path>/`       | `--resume` finds no conversation        |
 //! | `~/.claude.json` → `projects.<path>`      | trust prompt again; allowed tools lost  |
-//! | `state.json` → `sessions[].clone_path`    | the session's folder reads as missing   |
+//! | state file → `sessions[].clone_path`      | the folder reads as missing, or abandoned |
 //!
 //! So each session's folder, its transcripts folder and its `~/.claude.json`
-//! entry move together, in that order, and `state.json` is saved last by the
-//! caller. Every step is idempotent and keyed off what is on disk, which is
+//! entry move together, in that order, and the state file holding the session —
+//! `state.json` or a workspace's `state/<folder>.json` (DEV-1631) — is saved
+//! last by the caller, [`super::launch::settle`]. Every step is idempotent and keyed off what is on disk, which is
 //! what makes the move safe to interrupt: a launch that dies halfway leaves
-//! `state.json` naming the old path, the next launch finds the folder already
+//! the state file naming the old path, the next launch finds the folder already
 //! at the new one, and finishes the remaining steps.
 //!
 //! Three things are deliberately left where they are:
@@ -28,7 +29,7 @@
 //! - **Claude Code folders this module cannot name.** The dashed encoding is
 //!   lossy (`/` and `.` both become `-`), so a prefix match on
 //!   `-…-allele-workspaces-` could rename a stranger's folder. Only the
-//!   folders of clones found on disk, of sessions in `state.json` and of
+//!   folders of clones found on disk, of sessions in a state file and of
 //!   archived sessions are re-keyed.
 
 use std::collections::{BTreeSet, HashMap};
@@ -53,6 +54,19 @@ pub struct Layout {
     pub claude_json: PathBuf,
 }
 
+impl Layout {
+    /// The real locations; `None` without a home directory.
+    pub fn installed() -> Option<Self> {
+        let home = dirs::home_dir()?;
+        Some(Self {
+            old_root: crate::paths::legacy_clones_root()?,
+            new_root: crate::paths::sessions_root()?,
+            claude_projects: home.join(".claude").join("projects"),
+            claude_json: home.join(".claude.json"),
+        })
+    }
+}
+
 /// What one run did, for the log and for the caller's decision to save.
 #[derive(Debug, Default)]
 pub struct Outcome {
@@ -67,34 +81,32 @@ pub struct Outcome {
     pub transcripts_rekeyed: usize,
     /// `~/.claude.json` entries moved.
     pub trust_rekeyed: usize,
-    /// True when any `clone_path` in the state changed and it must be saved.
-    pub state_changed: bool,
+    /// Indexes of the states in which a `clone_path` changed; each must be
+    /// saved.
+    pub changed_states: Vec<usize>,
 }
 
-/// Run the migration against the real paths. `project_names` maps a project
-/// id to its name, which is the folder an archived session's clone had.
-pub fn run(state: &mut PersistedState, project_names: &HashMap<String, String>) -> Outcome {
-    let (Some(old_root), Some(new_root), Some(home)) = (
-        crate::paths::legacy_clones_root(),
-        crate::paths::sessions_root(),
-        dirs::home_dir(),
-    ) else {
-        return Outcome::default();
-    };
-    let layout = Layout {
-        old_root,
-        new_root,
-        claude_projects: home.join(".claude").join("projects"),
-        claude_json: home.join(".claude.json"),
-    };
-
+/// Whether any process has its working directory inside a folder. Processes
+/// are listed once, at the first question.
+pub fn in_use_probe() -> impl FnMut(&Path) -> bool {
     let mut cwds: Option<Vec<PathBuf>> = None;
-    let outcome = migrate_in(&layout, state, project_names, &mut |dir: &Path| {
+    move |dir: &Path| {
         let cwds = cwds.get_or_insert_with(process_cwds);
         let canon = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
         cwds.iter()
             .any(|c| c.starts_with(&canon) || c.starts_with(dir))
-    });
+    }
+}
+
+/// [`migrate_in`], with what it did logged. `project_names` maps a project
+/// id to its name, which is the folder an archived session's clone had.
+pub fn run(
+    layout: &Layout,
+    states: &mut [PersistedState],
+    project_names: &HashMap<String, String>,
+    in_use: &mut dyn FnMut(&Path) -> bool,
+) -> Outcome {
+    let outcome = migrate_in(layout, states, project_names, in_use);
 
     if outcome.moved > 0 || outcome.transcripts_rekeyed > 0 || outcome.trust_rekeyed > 0 {
         info!(
@@ -123,9 +135,11 @@ pub fn run(state: &mut PersistedState, project_names: &HashMap<String, String>) 
 }
 
 /// The migration, with every location and the in-use probe passed in.
+/// `states` is every state file's contents: a session whose state is not
+/// here has its folder moved without its `clone_path` following.
 pub fn migrate_in(
     layout: &Layout,
-    state: &mut PersistedState,
+    states: &mut [PersistedState],
     project_names: &HashMap<String, String>,
     in_use: &mut dyn FnMut(&Path) -> bool,
 ) -> Outcome {
@@ -146,9 +160,9 @@ pub fn migrate_in(
     };
 
     // 1. Every clone this run might move: whatever is on disk, plus whatever
-    //    state.json says lives in the old root (it may already have moved).
+    //    a state file says lives in the old root (it may already have moved).
     let mut clone_rels: BTreeSet<PathBuf> = clones_on_disk(&old_raw);
-    for s in &state.sessions {
+    for s in states.iter().flat_map(|s| &s.sessions) {
         if let Some(rel) = s.clone_path.as_deref().and_then(relative) {
             clone_rels.insert(rel);
         }
@@ -157,7 +171,7 @@ pub fn migrate_in(
     // Archived sessions have no clone, but restoring one recreates it at
     // `<project>/<short-id>` (or `-alt`) and resumes the conversation there.
     let mut archive_rels: BTreeSet<PathBuf> = BTreeSet::new();
-    for a in &state.archived_sessions {
+    for a in states.iter().flat_map(|s| &s.archived_sessions) {
         let Some(project) = project_names.get(&a.project_id) else {
             continue;
         };
@@ -263,15 +277,21 @@ pub fn migrate_in(
         ),
     }
 
-    // 4. state.json, in memory. The caller saves it — last, so a crash before
-    //    this point replays from the old paths.
-    for s in &mut state.sessions {
-        let Some(rel) = s.clone_path.as_deref().and_then(relative) else {
-            continue;
-        };
-        if settled.contains(&rel) {
-            s.clone_path = Some(new_raw.join(&rel));
-            outcome.state_changed = true;
+    // 4. The states, in memory. The caller saves them — last, so a crash
+    //    before this point replays from the old paths.
+    for (i, state) in states.iter_mut().enumerate() {
+        let mut changed = false;
+        for s in &mut state.sessions {
+            let Some(rel) = s.clone_path.as_deref().and_then(relative) else {
+                continue;
+            };
+            if settled.contains(&rel) {
+                s.clone_path = Some(new_raw.join(&rel));
+                changed = true;
+            }
+        }
+        if changed {
+            outcome.changed_states.push(i);
         }
     }
 
@@ -282,7 +302,7 @@ pub fn migrate_in(
 }
 
 /// `<root>/<project>/<clone>` directories, as paths relative to `root`.
-fn clones_on_disk(root: &Path) -> BTreeSet<PathBuf> {
+pub(super) fn clones_on_disk(root: &Path) -> BTreeSet<PathBuf> {
     let mut out = BTreeSet::new();
     let Ok(projects) = fs::read_dir(root) else {
         return out;
@@ -528,11 +548,11 @@ mod tests {
             ..Default::default()
         };
 
-        let out = migrate_in(l, &mut state, &names(), &mut never);
+        let out = migrate_in(l, std::slice::from_mut(&mut state), &names(), &mut never);
 
         let new = l.new_root.join("proj/aaaa1111");
         assert_eq!(out.moved, 1);
-        assert!(out.state_changed);
+        assert_eq!(out.changed_states, [0]);
         assert_eq!(state.sessions[0].clone_path.as_deref(), Some(new.as_path()));
         assert_eq!(
             fs::read_to_string(new.join("src/work.rs")).unwrap(),
@@ -568,7 +588,7 @@ mod tests {
             sessions: vec![session(ID, Some(a)), session("bbbb2222-x", Some(b))],
             ..Default::default()
         };
-        migrate_in(l, &mut state, &names(), &mut never);
+        migrate_in(l, std::slice::from_mut(&mut state), &names(), &mut never);
         let json = serde_json::to_string(&state).unwrap();
         assert!(
             !json.contains(".allele/workspaces"),
@@ -582,10 +602,10 @@ mod tests {
         let l = &f.layout;
         make_clone(&l.old_root, "proj/cccc3333", "cccc3333-orphan");
         let mut state = PersistedState::default();
-        let out = migrate_in(l, &mut state, &names(), &mut never);
+        let out = migrate_in(l, std::slice::from_mut(&mut state), &names(), &mut never);
         assert_eq!(out.moved, 1);
         assert!(l.new_root.join("proj/cccc3333/.allele-session").exists());
-        assert!(!out.state_changed, "an orphan is in no session");
+        assert!(out.changed_states.is_empty(), "an orphan is in no session");
     }
 
     #[test]
@@ -602,7 +622,7 @@ mod tests {
             ..Default::default()
         };
 
-        let out = migrate_in(l, &mut state, &names(), &mut never);
+        let out = migrate_in(l, std::slice::from_mut(&mut state), &names(), &mut never);
 
         let new = l.new_root.join("proj/aaaa1111");
         assert_eq!(out.moved, 0);
@@ -615,12 +635,12 @@ mod tests {
             .exists());
 
         // And a third run changes nothing.
-        let again = migrate_in(l, &mut state, &names(), &mut never);
+        let again = migrate_in(l, std::slice::from_mut(&mut state), &names(), &mut never);
         assert_eq!(
             again.moved + again.transcripts_rekeyed + again.trust_rekeyed,
             0
         );
-        assert!(!again.state_changed);
+        assert!(again.changed_states.is_empty());
     }
 
     #[test]
@@ -636,7 +656,7 @@ mod tests {
             ..Default::default()
         };
 
-        let out = migrate_in(l, &mut state, &names(), &mut never);
+        let out = migrate_in(l, std::slice::from_mut(&mut state), &names(), &mut never);
 
         assert_eq!(out.collisions, vec![old.clone()]);
         assert_eq!(fs::read_to_string(new.join("keep")).unwrap(), "mine");
@@ -662,7 +682,7 @@ mod tests {
         let busy_for_probe = busy.clone();
         let mut probe = |d: &Path| d == busy_for_probe;
 
-        let out = migrate_in(l, &mut state, &names(), &mut probe);
+        let out = migrate_in(l, std::slice::from_mut(&mut state), &names(), &mut probe);
 
         assert_eq!(out.deferred, vec![busy.clone()]);
         assert_eq!(out.moved, 1);
@@ -697,7 +717,7 @@ mod tests {
             ..Default::default()
         };
 
-        migrate_in(l, &mut state, &names(), &mut never);
+        migrate_in(l, std::slice::from_mut(&mut state), &names(), &mut never);
 
         assert_eq!(
             fs::read_to_string(new_dir.join("a.jsonl")).unwrap(),
@@ -731,7 +751,7 @@ mod tests {
             ..Default::default()
         };
 
-        let out = migrate_in(l, &mut state, &names(), &mut never);
+        let out = migrate_in(l, std::slice::from_mut(&mut state), &names(), &mut never);
 
         assert_eq!(out.transcripts_rekeyed, 1);
         let new = l.new_root.join("proj/eeee5555");
@@ -753,7 +773,7 @@ mod tests {
             .join(dash_cwd(&l.old_root.with_file_name("workspaces-old/proj")));
         fs::create_dir_all(&stranger).unwrap();
         let mut state = PersistedState::default();
-        migrate_in(l, &mut state, &names(), &mut never);
+        migrate_in(l, std::slice::from_mut(&mut state), &names(), &mut never);
         assert!(stranger.exists());
     }
 
@@ -762,7 +782,7 @@ mod tests {
         let f = fixture();
         let l = &f.layout;
         let mut state = PersistedState::default();
-        let out = migrate_in(l, &mut state, &names(), &mut never);
+        let out = migrate_in(l, std::slice::from_mut(&mut state), &names(), &mut never);
         assert_eq!(out.moved, 0);
         assert!(!l.new_root.exists());
         assert!(!l.claude_json.exists());
@@ -776,7 +796,7 @@ mod tests {
         fs::write(l.old_root.join(".DS_Store"), "x").unwrap();
         fs::write(l.old_root.join("proj/.DS_Store"), "x").unwrap();
         let mut state = PersistedState::default();
-        migrate_in(l, &mut state, &names(), &mut never);
+        migrate_in(l, std::slice::from_mut(&mut state), &names(), &mut never);
         assert!(!l.old_root.exists());
     }
 
@@ -787,7 +807,7 @@ mod tests {
         make_clone(&l.old_root, "proj/aaaa1111", ID);
         fs::write(l.old_root.join("notes.txt"), "keep").unwrap();
         let mut state = PersistedState::default();
-        migrate_in(l, &mut state, &names(), &mut never);
+        migrate_in(l, std::slice::from_mut(&mut state), &names(), &mut never);
         assert_eq!(
             fs::read_to_string(l.old_root.join("notes.txt")).unwrap(),
             "keep"
@@ -812,7 +832,7 @@ mod tests {
         fs::create_dir_all(other.parent().unwrap()).unwrap();
         fs::write(&other, "name = \"Deverge\"\n").unwrap();
         let mut state = PersistedState::default();
-        let out = migrate_in(l, &mut state, &names(), &mut never);
+        let out = migrate_in(l, std::slice::from_mut(&mut state), &names(), &mut never);
         assert_eq!(out.moved, 1);
         assert!(l.new_root.join("allele/aaaa1111/.allele-session").exists());
         assert_eq!(fs::read_to_string(&ws_file).unwrap(), "name = \"Allele\"\n");

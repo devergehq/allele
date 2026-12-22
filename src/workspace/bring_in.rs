@@ -499,19 +499,7 @@ pub fn holds_sessions_of(state: &PersistedState, projects: &[ProjectSave]) -> bo
 /// [`PersistedState::load_from`] would read it as empty, and trimming that
 /// would write the empty state over sessions that could still be recovered.
 pub fn read_state(path: &Path) -> Result<PersistedState, String> {
-    match std::fs::read_to_string(path) {
-        Ok(text) => serde_json::from_str(&text).map_err(|e| {
-            format!(
-                "{} could not be read ({e}); nothing was changed",
-                path.display()
-            )
-        }),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(PersistedState::default()),
-        Err(e) => Err(format!(
-            "{} could not be read ({e}); nothing was changed",
-            path.display()
-        )),
-    }
+    PersistedState::try_load_from(path).map_err(|e| format!("{e}; nothing was changed"))
 }
 
 /// Move what belongs to the projects in `ids` from `from` into `into`:

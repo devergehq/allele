@@ -3064,6 +3064,34 @@ mod tests {
         }
     }
 
+    /// A live session can already have an archive row (DEV-1631). Both rows
+    /// would share one ref, so the older one expiring would delete the work
+    /// this discard has just archived.
+    #[gpui::test]
+    fn discarding_a_session_replaces_an_older_archive_row_for_it(cx: &mut TestAppContext) {
+        let mut project = project_named("alpha");
+        let project_id = project.id.clone();
+        project.archives.push(archive_entry("s-1", &project_id));
+        project.archives.push(archive_entry("s-2", &project_id));
+        project
+            .sessions
+            .push(session_with("s-1", crate::session::Orchestration::Nothing));
+        let fx = Fixture::with_projects(vec![project], cx);
+
+        fx.dispatch(
+            SessionAction::DiscardSession {
+                project_idx: 0,
+                session_idx: 0,
+            },
+            cx,
+        );
+
+        let archived = fx.update(cx, |state, _w, _cx| state.projects[0].archives.clone());
+        let ids: Vec<&str> = archived.iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(ids, ["s-2", "s-1"], "one row each, the new one last");
+        assert!(archived[1].archived_at > archive_entry("s-1", "").archived_at);
+    }
+
     /// Restoring an archive brings the session back with the mode it was
     /// archived with. This is the path that turned "None" into "Full": it
     /// rebuilt the session through a constructor that defaulted to `Full`.

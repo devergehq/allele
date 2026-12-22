@@ -1617,6 +1617,9 @@ impl AppState {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
+        // An older row for this id shares the ref and trash names the discard is
+        // about to write, so its expiry would delete the new archive (DEV-1631).
+        project.archives.retain(|a| a.id != removed.id);
         project.archives.push(ArchivedSession {
             id: removed.id.clone(),
             project_id: project.id.clone(),

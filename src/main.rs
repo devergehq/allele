@@ -1837,30 +1837,38 @@ fn main() {
             loaded_settings.sidebar_width, loaded_settings.font_size
         );
 
-        // Load persisted session state (may be empty on first run).
-        let mut loaded_state = PersistedState::load();
-        info!(
-            "Loaded persisted state: {} sessions",
-            loaded_state.sessions.len()
-        );
-
-        // DEV-1504: session folders moved from `~/.allele/workspaces/` to
-        // `~/.allele/sessions/`. Runs before anything rehydrates, reopens or
-        // sweeps a session, so every consumer below sees only new paths.
-        // state.json is saved last, so an interrupted move replays next launch.
-        {
-            let project_names: HashMap<String, String> = loaded_settings
-                .projects
-                .iter()
-                .map(|p| (p.id.clone(), p.name.clone()))
-                .collect();
-            let outcome = clone::migrate::run(&mut loaded_state, &project_names);
-            if outcome.state_changed {
-                if let Err(e) = loaded_state.save() {
-                    warn!("session folders: could not save state.json after moving: {e}");
+        // Every project's name by id, and source by name: Allele's list, then
+        // each workspace's.
+        let mut project_names: HashMap<String, String> = HashMap::new();
+        let mut project_sources: HashMap<String, PathBuf> = HashMap::new();
+        for p in &loaded_settings.projects {
+            project_names.insert(p.id.clone(), p.name.clone());
+            project_sources.insert(p.name.clone(), p.source_path.clone());
+        }
+        for ws in workspace::load_installed().workspaces {
+            for entry in &ws.workspace.projects {
+                let name = entry.display_name();
+                if let Some(id) = &entry.id {
+                    project_names
+                        .entry(id.clone())
+                        .or_insert_with(|| name.clone());
                 }
+                project_sources
+                    .entry(name)
+                    .or_insert_with(|| entry.path.clone());
             }
         }
+
+        // DEV-1504: session folders moved from `~/.allele/workspaces/` to
+        // `~/.allele/sessions/`. Runs before anything rehydrates or reopens a
+        // session, so every consumer below sees only new paths, and before
+        // anything can create one, so a new session's folder is never among
+        // the abandoned ones (DEV-1631).
+        let abandoned_folders = clone::launch::Places::installed()
+            .map(|places| {
+                clone::launch::settle(&places, &project_names, &mut clone::migrate::in_use_probe())
+            })
+            .unwrap_or_default();
 
         // Install the Allele hook receiver and settings file so every
         // claude spawn can route attention signals back into the UI. Failure
@@ -1885,37 +1893,13 @@ fn main() {
         // prevent runaway leaks from bricking the system.
         memory_watchdog::spawn(cx);
 
-        // Conservative orphan sweep + trash purge + archive ref pruning.
-        // Runs on a background thread so the UI opens immediately —
-        // these are pure filesystem/git operations with no UI interaction.
-        // Orphan clones aren't in persisted state so the sidebar is
-        // unaffected; the sweep just reclaims disk space.
-        //
-        // Every state file counts, not only state.json: a workspace that is
-        // not open still owns its sessions' folders (DEV-1506).
-        let mut referenced = state::referenced_clone_paths(&loaded_state);
-        for file in state::every_state_file() {
-            if Some(&file) != paths::state_file().as_ref() {
-                referenced.extend(state::referenced_clone_paths(&PersistedState::load_from(
-                    &file,
-                )));
-            }
-        }
-        let mut project_sources: HashMap<String, PathBuf> = loaded_settings
-            .projects
-            .iter()
-            .map(|p| (p.name.clone(), p.source_path.clone()))
-            .collect();
-        for ws in workspace::load_installed().workspaces {
-            for entry in &ws.workspace.projects {
-                project_sources
-                    .entry(entry.display_name())
-                    .or_insert_with(|| entry.path.clone());
-            }
-        }
+        // Trash the abandoned session folders found above. On a background
+        // thread so the UI opens immediately — these are pure filesystem/git
+        // operations with no UI interaction, and no session has these folders,
+        // so the sidebar is unaffected; the sweep just reclaims disk space.
         let rebuildable = loaded_settings.session_cleanup_paths.clone();
         std::thread::spawn(move || {
-            match clone::sweep_orphans(&referenced, &project_sources, &rebuildable) {
+            match clone::trash_orphans(&abandoned_folders, &project_sources, &rebuildable) {
                 Ok(0) => {}
                 Ok(n) => info!("Orphan sweep trashed {n} unreferenced clone(s)"),
                 Err(e) => warn!("Orphan sweep failed: {e}"),

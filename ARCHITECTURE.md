@@ -338,7 +338,7 @@ with variants for the real failure categories: `Io`, `Json`, `Git`,
 
 **Adoption status** (as of the re-decomposition phase 17 landing):
 - ✅ `clone::*` — all 6 public fns (`create_session_clone`, `create_clone`,
-  `delete_clone`, `trash_base`, `trash_clone`, `sweep_orphans`)
+  `delete_clone`, `trash_base`, `trash_clone`, `trash_orphans`)
 - ✅ `git::*` public fns — 10 of them (`pull`, `git_init`, `create_session_branch`,
   `fetch_session_branch`, `auto_commit_if_dirty`, `archive_session`,
   `delete_ref`, `list_archive_refs`,
@@ -431,8 +431,9 @@ root.
 Until DEV-1504 the root was `~/.allele/workspaces/`, which now belongs to
 workspaces. `clone::migrate` empties it on launch: each session folder, its
 `~/.claude/projects/<dashed-path>/` conversation folder and its
-`~/.claude.json` entry move together, every step idempotent, and
-`state.json` is saved last so an interrupted move replays. Nothing may
+`~/.claude.json` entry move together, every step idempotent, and the state
+file holding the session (`state.json` or `state/<folder>.json`) is saved last
+so an interrupted move replays. Nothing may
 create a clone under the old root.
 
 ### 4.8 Dispatch admission: depth before capacity, both from settings
@@ -577,8 +578,11 @@ remote alerts, keep-awake, and the app-scope action handlers.
   list, which belongs to the all-projects window until DEV-1508 imports it.
   Project settings resolve over `AppState::scope_settings` (Allele's settings
   under the workspace's `[settings]`), not `user_settings` directly.
-- **Every state file counts** for the orphan sweep (`state::every_state_file`):
-  a workspace that is not open still owns its session folders.
+- **Every state file counts** for the session-folder move and the orphan sweep
+  (`clone::launch::settle`): a workspace that is not open still owns its session
+  folders. If one cannot be read or saved, nothing is swept at that launch. The
+  sweep never takes a folder whose marker or name matches a live session, or one
+  it cannot recognise as a session folder.
 
 ## 5. Extension recipes
 
