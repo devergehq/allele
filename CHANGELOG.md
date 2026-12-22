@@ -13,6 +13,9 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+### Fixed
+- **A damaged state file is no longer overwritten as empty (DEV-1635).** When a workspace's state file, or `state.json`, could not be read, its window opened with no sessions and the next save replaced the file. A later launch then took the folders of the sessions it had listed for abandoned ones and moved them to the trash. The file is now kept, unchanged, as `<name>.unreadable-<time>`, and until it is repaired or deleted no launch cleans up session folders and no archive expires. The workspace's window and the welcome window name the workspace and say where the file is.
+
 ## [0.13.4] - 2026-12-22
 
 ### Fixed

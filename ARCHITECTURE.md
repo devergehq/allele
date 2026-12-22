@@ -583,6 +583,12 @@ remote alerts, keep-awake, and the app-scope action handlers.
   folders. If one cannot be read or saved, nothing is swept at that launch. The
   sweep never takes a folder whose marker or name matches a live session, or one
   it cannot recognise as a session folder.
+- **A damaged state file is never saved over** (`state::damaged`, DEV-1635).
+  Opening its window, or saving to it, first renames it to
+  `<name>.unreadable-<seconds>`. While such a copy exists, no launch moves or
+  sweeps a session folder and no archive expires; the workspace's window and the
+  welcome window say where the file is. Open a state file you will save to with
+  `damaged::open`, never `PersistedState::load_from`.
 
 ## 5. Extension recipes
 

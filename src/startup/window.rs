@@ -24,7 +24,7 @@ use crate::project::Project;
 use crate::repositories::{JsonFileStateRepo, StateRepository};
 use crate::session::Session;
 use crate::settings::{ProjectSave, Settings};
-use crate::state::{ArchivedSession, PersistedState};
+use crate::state::{damaged, ArchivedSession, PersistedState};
 use crate::workspace::recent::Recent;
 use crate::workspace::Workspace;
 use crate::{
@@ -36,6 +36,8 @@ use crate::{
 pub(crate) struct Seed {
     pub(crate) settings: Settings,
     pub(crate) state: PersistedState,
+    /// What to say when that state could not be read (DEV-1635).
+    pub(crate) state_notice: Option<String>,
     /// The workspace it shows, or `None` for the all-projects window.
     pub(crate) workspace: Option<OpenWorkspace>,
     /// Where its sessions are kept: the workspace's state file, or
@@ -60,18 +62,21 @@ fn current_settings(cx: &mut App) -> Settings {
 /// Open the window that shows every project in `settings.json`, as Allele
 /// did before workspaces, or bring it forward if it is open. Kept until
 /// DEV-1508 brings those projects into workspaces, so they stay reachable.
-pub(crate) fn open_legacy(cx: &mut App) -> AnyWindowHandle {
+pub(crate) fn open_legacy(cx: &mut App) -> Result<AnyWindowHandle, String> {
     if let Some(handle) = crate::open_windows::showing(cx, &Shows::AllProjects) {
         focus(cx, handle);
-        return handle.into();
+        return Ok(handle.into());
     }
+    let state_file =
+        paths::state_file().ok_or_else(|| "no home directory for state.json".to_string())?;
     let seed = Seed {
         settings: current_settings(cx),
-        state: PersistedState::load(),
+        state: damaged::open(&state_file)?,
+        state_notice: damaged::window_notice("All projects", &state_file),
         workspace: None,
         state_repo: Arc::new(JsonFileStateRepo::default()),
     };
-    open(cx, seed).into()
+    Ok(open(cx, seed).into())
 }
 
 /// Open the workspace whose file is `file` in a window of its own, or bring
@@ -99,7 +104,8 @@ pub(crate) fn open_workspace(cx: &mut App, file: &Path) -> Result<AnyWindowHandl
         .ok_or_else(|| "no home directory for the workspace's state".to_string())?;
     let seed = Seed {
         settings: current_settings(cx),
-        state: PersistedState::load_from(&state_file),
+        state: damaged::open(&state_file)?,
+        state_notice: damaged::window_notice(&workspace.name, &state_file),
         workspace: Some(OpenWorkspace {
             file: file.to_path_buf(),
             workspace,
@@ -192,6 +198,7 @@ fn open(cx: &mut App, seed: Seed) -> WindowHandle<AppState> {
     let Seed {
         settings: loaded_settings,
         state: loaded_state,
+        state_notice,
         workspace,
         state_repo,
     } = seed;
@@ -726,8 +733,15 @@ fn open(cx: &mut App, seed: Seed) -> WindowHandle<AppState> {
                         pull_warning: None,
                         // An unknown keymap command is reported here, at load (DEV-1264),
                         // and so is a settings.json that did not parse (DEV-428) —
-                        // that one first, since it can look like lost projects.
-                        sync_notice: settings::load_report().or_else(keymap::load_report),
+                        // that one first, since it can look like lost projects. Before
+                        // both, a damaged state file: its sessions are missing (DEV-1635).
+                        sync_notice: match (
+                            state_notice,
+                            settings::load_report().or_else(keymap::load_report),
+                        ) {
+                            (Some(state), Some(other)) => Some(format!("{state} {other}")),
+                            (state, other) => state.or(other),
+                        },
                         pairing_alert: Default::default(),
                         update,
                         main_tab: MainTab::Claude,

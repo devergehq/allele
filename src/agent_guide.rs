@@ -435,7 +435,7 @@ pub(crate) fn render(paths: &GuidePaths) -> String {
     out.push_str("\n### Private to Allele — do not edit, move or delete\n\n");
     out.push_str("| Path | Why |\n|---|---|\n");
     let private: &[(&str, &str)] = &[
-        ("state.json", "**Allele's private state** (sessions, archives, history). It is rewritten constantly while Allele runs; an edit is either lost or corrupts every session. Never touch it, or its `.bak` copies."),
+        ("state.json", "**Allele's private state** (sessions, archives, history). It is rewritten constantly while Allele runs; an edit is either lost or corrupts every session. Never touch it, or its `.bak` or `.unreadable-…` copies."),
         ("sessions/", "Session folders (APFS clones), one per session at `<project>/<short-id>`. Discard a session from the app or with `allele_sessions_discard`; never `rm` one."),
         ("trash/", "Discarded session folders; each is deleted with its archive after `archive_retention_days`."),
         ("peers.json", "Paired machines."),

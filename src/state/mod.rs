@@ -5,6 +5,8 @@
 // Loads are defensive — a missing or unparseable file returns an empty state
 // rather than panicking.
 
+pub mod damaged;
+
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -424,6 +426,9 @@ impl PersistedState {
     ///
     /// In the parse-failure case we log a warning so the user knows what
     /// happened, but we do NOT crash the app.
+    ///
+    /// Only for a caller that looks and does not write: a window that will
+    /// save to the file opens it with [`damaged::open`] (DEV-1635).
     pub fn load() -> Self {
         let Some(path) = Self::path() else {
             warn!("state.json: no home directory — starting with empty state");
@@ -458,6 +463,9 @@ impl PersistedState {
     /// Atomically save state to disk. Writes to `state.json.tmp` first, then
     /// renames over `state.json` — either the new state is fully on disk or
     /// the old state is untouched. Never leaves a half-written file.
+    ///
+    /// A file on disk that does not parse is set aside first, and one that
+    /// cannot be read is not replaced ([`damaged`], DEV-1635).
     pub fn save(&self) -> anyhow::Result<()> {
         let path = Self::path().ok_or_else(|| anyhow::anyhow!("no home directory"))?;
         self.save_to(&path)
@@ -470,6 +478,7 @@ impl PersistedState {
         }
 
         let json = serde_json::to_string_pretty(self)?;
+        damaged::protect(path)?;
         let tmp = path.with_extension("json.tmp");
 
         std::fs::write(&tmp, json)?;

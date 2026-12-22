@@ -498,7 +498,16 @@ pub fn holds_sessions_of(state: &PersistedState, projects: &[ProjectSave]) -> bo
 /// Read a state file, refusing one that exists but does not parse:
 /// [`PersistedState::load_from`] would read it as empty, and trimming that
 /// would write the empty state over sessions that could still be recovered.
+/// Refused too while a damaged copy of it is set aside (DEV-1635): the
+/// sessions in that copy would be left behind.
 pub fn read_state(path: &Path) -> Result<PersistedState, String> {
+    let copies = crate::state::damaged::copies_of(path).map_err(|e| e.to_string())?;
+    if let Some(copy) = copies.first() {
+        return Err(format!(
+            "{} is damaged and has to be repaired or deleted first; nothing was changed",
+            copy.display()
+        ));
+    }
     PersistedState::try_load_from(path).map_err(|e| format!("{e}; nothing was changed"))
 }
 
