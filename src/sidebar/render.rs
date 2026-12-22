@@ -2800,7 +2800,7 @@ mod tests {
     /// `filter` arrives lowercased from `AppState::sidebar_filter`, so these
     /// pass it the way the sidebar does.
     fn matches(label: &str, group: Option<&str>, filter: &str) -> bool {
-        session_matches_filter(label, None, group, "tc-portal", filter)
+        session_matches_filter(label, None, group, "bakery-ui", filter)
     }
 
     /// The acceptance criterion: typing a group's name shows that group's
@@ -2833,11 +2833,11 @@ mod tests {
     fn the_other_filter_matches_are_unchanged() {
         assert!(matches("Review #9586", None, "9586"), "label");
         assert!(
-            session_matches_filter("Claude 14", Some("wip on auth"), None, "tc-portal", "auth"),
+            session_matches_filter("Claude 14", Some("wip on auth"), None, "bakery-ui", "auth"),
             "comment"
         );
         assert!(
-            matches("Claude 14", None, "tc-portal"),
+            matches("Claude 14", None, "bakery-ui"),
             "a matching project keeps all its sessions, as it did before groups"
         );
     }

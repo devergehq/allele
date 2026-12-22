@@ -9,7 +9,7 @@
 //! Settings window has to say where a value comes from (S5, S6, S8).
 //!
 //! **Everything is overridable at workspace and project scope by default**
-//! (Patrick, 14 Dec 2026), and pared back only where an override would break
+//! (maintainer, 14 Dec 2026), and pared back only where an override would break
 //! something. So nothing here lists what *may* be overridden; it lists what
 //! may not:
 //!
@@ -75,7 +75,7 @@ pub enum Scope {
 
 impl Scope {
     /// How a Settings row names the scope ("set for this project"). The UI
-    /// substitutes real names ("From PropertyNow") where it has them.
+    /// substitutes real names ("From LightHouse") where it has them.
     pub fn label(self) -> &'static str {
         match self {
             Scope::Allele => "all projects",
@@ -597,7 +597,7 @@ impl Resolution {
         &self.warnings
     }
 
-    /// The keys `scope` sets ("PropertyNow · 4 overrides", S8).
+    /// The keys `scope` sets ("LightHouse · 4 overrides", S8).
     pub fn set_at(&self, scope: Scope) -> Vec<&str> {
         if scope == Scope::Allele {
             return Vec::new();
@@ -692,7 +692,7 @@ impl Resolution {
     }
 
     /// The cleanup paths for this project's sessions, each with its scope
-    /// ("7 from Allele, 2 from PropertyNow", S6). The union of every scope,
+    /// ("7 from Allele, 2 from LightHouse", S6). The union of every scope,
     /// in scope order.
     pub fn cleanup_paths(&self) -> Vec<Resolved<String>> {
         self.additive("session_cleanup_paths")

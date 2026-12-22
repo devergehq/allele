@@ -1,7 +1,7 @@
 //! A workspace window's own menu, its dialogs, and closing it (DEV-1507).
 //!
 //! ```text
-//!  ● PropertyNow ⌄   ← the header menu (W2), hung off the workspace name
+//!  ● LightHouse ⌄   ← the header menu (W2), hung off the workspace name
 //!  ├ New window            ⌘N   welcome window
 //!  ├ Open workspace…       ⌘O   picker of every workspace (W6)   ─ picker.rs
 //!  ├ Open Recent ▸              the last five                    ─ menu.rs

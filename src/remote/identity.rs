@@ -236,8 +236,8 @@ mod tests {
     #[test]
     fn machine_name_defaults_to_the_computer_name() {
         assert_eq!(
-            resolve_machine_name(None, Some("Patrick's MacBook Pro".into())),
-            "Patrick's MacBook Pro"
+            resolve_machine_name(None, Some("Robin's MacBook Pro".into())),
+            "Robin's MacBook Pro"
         );
     }
 

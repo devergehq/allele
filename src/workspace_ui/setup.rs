@@ -4,8 +4,8 @@
 //!
 //! ```text
 //!  1 · Name and colour          2 · Add projects (or skip)
-//!  ┌ New workspace ─────────┐   ┌ Add projects to Trilogy Care ──┐
-//!  │ Name [Trilogy Care   ] │   │ ▢ tc-portal  ~/Sites/…      ✕  │
+//!  ┌ New workspace ─────────┐   ┌ Add projects to Bakery Goods ──┐
+//!  │ Name [Bakery Goods   ] │   │ ▢ bakery-ui  ~/Sites/…      ✕  │
 //!  │ Saved as ~/.allele/…/  │   │ + Choose folders…  + From another workspace…
 //!  │ Colour ● ● ● ● ● ●     │   ├────────────────────────────────┤
 //!  ├────────────────────────┤   │ Skip, add later  Back  Create · 1 project
@@ -120,7 +120,7 @@ impl Focusable for Setup {
 
 impl Setup {
     pub(crate) fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let name = cx.new(|cx| TextInput::new(cx, "", "Trilogy Care"));
+        let name = cx.new(|cx| TextInput::new(cx, "", "Bakery Goods"));
         cx.subscribe(&name, |this: &mut Self, _, event: &TextInputEvent, cx| {
             match event {
                 TextInputEvent::Changed => this.error = None,
@@ -533,12 +533,12 @@ mod tests {
         let root = root();
         assert!(name_problem("  ", root.path()).is_some());
         assert!(name_problem("---", root.path()).is_some());
-        assert_eq!(name_problem("Trilogy Care", root.path()), None);
-        Workspace::new("Trilogy Care")
+        assert_eq!(name_problem("Bakery Goods", root.path()), None);
+        Workspace::new("Bakery Goods")
             .save_in(root.path())
             .expect("saved");
-        let problem = name_problem("trilogy  care!", root.path()).expect("taken");
-        assert!(problem.contains("trilogy-care/"), "{problem}");
+        let problem = name_problem("bakery  goods!", root.path()).expect("taken");
+        assert!(problem.contains("bakery-goods/"), "{problem}");
     }
 
     /// ISC-16: what Create writes is the name, the colour, and the projects
@@ -549,8 +549,8 @@ mod tests {
         add_folder(&mut entries, PathBuf::from("/src/a"));
         add_folder(&mut entries, PathBuf::from("/src/b"));
         add_folder(&mut entries, PathBuf::from("/src/a"));
-        let ws = build(" Trilogy Care ", "teal", &entries);
-        assert_eq!(ws.name, "Trilogy Care");
+        let ws = build(" Bakery Goods ", "teal", &entries);
+        assert_eq!(ws.name, "Bakery Goods");
         assert_eq!(ws.colour.as_deref(), Some("teal"));
         let paths: Vec<_> = ws.projects.iter().map(|e| e.path.clone()).collect();
         assert_eq!(paths, [PathBuf::from("/src/a"), PathBuf::from("/src/b")]);

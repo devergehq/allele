@@ -5,10 +5,10 @@
 //! ```text
 //! ┌ Open workspace ─────────────────────────────┐
 //! │ 🔍 Search 7 workspaces                       │
-//! │ [P] PropertyNow  18 projects        2h ago   │ ← selected
+//! │ [L] LightHouse   18 projects        2h ago   │ ← selected
 //! │ [D] Deverge      15 projects  open · bring forward
 //! ├──────────────────────────────────────────────┤
-//! │ Show ~/.allele/workspaces in Finder  Cancel  Open PropertyNow │
+//! │ Show ~/.allele/workspaces in Finder  Cancel  Open LightHouse  │
 //! └──────────────────────────────────────────────┘
 //! ```
 
@@ -304,11 +304,11 @@ mod tests {
     /// ISC-10: search narrows the list by name, ignoring case.
     #[test]
     fn search_keeps_the_names_that_match() {
-        let rows = vec![row("PropertyNow", false, None), row("Deverge", false, None)];
+        let rows = vec![row("LightHouse", false, None), row("Deverge", false, None)];
         let names =
             |q: &str| -> Vec<String> { filter(&rows, q).into_iter().map(|r| r.name).collect() };
-        assert_eq!(names(""), ["PropertyNow", "Deverge"]);
-        assert_eq!(names("  prop "), ["PropertyNow"]);
+        assert_eq!(names(""), ["LightHouse", "Deverge"]);
+        assert_eq!(names("  ligh "), ["LightHouse"]);
         assert_eq!(names("VER"), ["Deverge"]);
         assert!(names("zzz").is_empty());
     }

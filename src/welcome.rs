@@ -6,9 +6,9 @@
 //! ```text
 //! ┌──────────────────────────┬───────────────────────────────┐
 //! │ Allele                   │ RECENT                        │
-//! │ v0.12.2                  │ [P] PropertyNow   3 projects  │
+//! │ v0.12.2                  │ [L] LightHouse    3 projects  │
 //! │                          │     now · open                │
-//! │ Bring in your 38 projects…│ [T] Trilogy       5 projects  │
+//! │ Bring in your 38 projects…│ [B] Bakery        5 projects  │
 //! │ Open workspace…          │     2h ago                    │
 //! │ New workspace…           │                               │
 //! │ All projects             │                               │

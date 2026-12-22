@@ -296,7 +296,7 @@ mod tests {
     /// this machine, including the `--` that a leading dot produces.
     #[test]
     fn the_transcript_path_matches_a_real_observed_session() {
-        let cwd = std::path::Path::new("/Users/patrickdorival/.allele/workspaces/pancake/39cdeda2");
+        let cwd = std::path::Path::new("/Users/someone/.allele/workspaces/pancake/39cdeda2");
         let derived =
             crate::transcript::expected_session_jsonl(cwd, "39cdeda2-0906-48f5-a150-235a2d14575d")
                 .expect("home dir");
@@ -309,7 +309,7 @@ mod tests {
         assert_eq!(tail[0], "39cdeda2-0906-48f5-a150-235a2d14575d.jsonl");
         assert_eq!(
             tail[1],
-            "-Users-patrickdorival--allele-workspaces-pancake-39cdeda2"
+            "-Users-someone--allele-workspaces-pancake-39cdeda2"
         );
     }
 

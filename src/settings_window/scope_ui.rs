@@ -345,7 +345,7 @@ impl SettingsWindowState {
         cx.notify();
     }
 
-    /// "PropertyNow Settings", so the title bar says which scope is showing.
+    /// "LightHouse Settings", so the title bar says which scope is showing.
     pub(super) fn title(&self) -> String {
         match self.scope.scope() {
             Scope::Allele => "Allele Settings".into(),
@@ -354,7 +354,7 @@ impl SettingsWindowState {
     }
 }
 
-/// The bar along the top: `Settings for  Allele · PropertyNow ▾ · api ▾`,
+/// The bar along the top: `Settings for  Allele · LightHouse ▾ · api ▾`,
 /// and *Show only overrides* (S5, S6, S8).
 pub(super) fn render_scope_bar(
     this: &mut SettingsWindowState,

@@ -51,7 +51,7 @@ pub enum Lock {
     /// Waiting on a permission or something only its terminal can answer:
     /// a prompt typed now would land on that.
     Blocked,
-    /// Its turn is still running (Patrick, 3 Dec 2026: refuse rather than
+    /// Its turn is still running (maintainer, 3 Dec 2026: refuse rather than
     /// queue).
     Working,
 }
@@ -642,7 +642,7 @@ mod tests {
     }
 
     #[test]
-    fn compose_is_refused_while_it_works_with_patricks_wording() {
+    fn compose_is_refused_while_it_works_with_the_agreed_wording() {
         let working = WantsNow::Working {
             activity: None,
             since: 0,

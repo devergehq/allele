@@ -14,10 +14,10 @@ use crate::workspace::resolve::{Resolution, Scope};
 use crate::workspace::Workspace;
 use crate::SettingsAction;
 
-fn pn() -> Workspace {
+fn lh() -> Workspace {
     toml::from_str(
         r#"
-name = "PropertyNow"
+name = "LightHouse"
 
 [settings]
 rest_after_hours = 2
@@ -49,18 +49,18 @@ fn allele() -> Settings {
 fn name(scope: Scope) -> String {
     match scope {
         Scope::Allele => "Allele".into(),
-        Scope::Workspace => "PropertyNow".into(),
+        Scope::Workspace => "LightHouse".into(),
         Scope::Project => "api".into(),
         Scope::Repo => "allele.json".into(),
     }
 }
 
 fn at_workspace() -> Resolution {
-    Resolution::new(&allele()).with_workspace(&pn())
+    Resolution::new(&allele()).with_workspace(&lh())
 }
 
 fn at_project(repo: Option<Value>) -> Resolution {
-    let ws = pn();
+    let ws = lh();
     let r = Resolution::new(&allele())
         .with_workspace(&ws)
         .with_entry(ws.entry(&PathBuf::from("/src/api")).unwrap());
@@ -98,7 +98,7 @@ fn an_inherited_row_names_the_scope_it_comes_from() {
     assert!(!s.is_own());
     // At project scope, the workspace's value is the nearest one.
     let s = state(&at_project(None), Scope::Project, "rest_after_hours");
-    assert_eq!(s.chip_text(), "From PropertyNow");
+    assert_eq!(s.chip_text(), "From LightHouse");
 }
 
 #[test]
@@ -210,7 +210,7 @@ fn a_settings_json_project_can_set_only_project_fields() {
 
 #[test]
 fn a_dotted_key_reads_one_field_of_a_table() {
-    let mut ws = pn();
+    let mut ws = lh();
     let mut naming = toml::Table::new();
     naming.insert("mode".into(), "legacy".into());
     ws.settings
@@ -370,9 +370,9 @@ fn a_project_entry_spells_the_remote_as_its_own_field() {
 
 #[test]
 fn editing_a_workspace_touches_only_its_own_table() {
-    let mut ws = pn();
+    let mut ws = lh();
     let target = Target::Project {
-        workspace: Some(PathBuf::from("/w/pn/workspace.toml")),
+        workspace: Some(PathBuf::from("/w/lh/workspace.toml")),
         path: PathBuf::from("/src/web"),
     };
     let edit = Edit {
@@ -387,7 +387,7 @@ fn editing_a_workspace_touches_only_its_own_table() {
     assert_eq!(ws.settings["rest_after_hours"].as_integer(), Some(2));
     edit_workspace(
         &mut ws,
-        &Target::Workspace(PathBuf::from("/w/pn/workspace.toml")),
+        &Target::Workspace(PathBuf::from("/w/lh/workspace.toml")),
         &[Edit::remove("rest_after_hours")],
     )
     .unwrap();
@@ -426,8 +426,8 @@ fn catalog() -> Catalog {
     Catalog {
         workspaces: vec![
             KnownWorkspace {
-                file: PathBuf::from("/w/pn/workspace.toml"),
-                workspace: pn(),
+                file: PathBuf::from("/w/lh/workspace.toml"),
+                workspace: lh(),
                 open: false,
             },
             KnownWorkspace {
@@ -446,7 +446,7 @@ fn allele_says_who_follows_and_who_overrides() {
     let impact = &impact["rest_after_hours"];
     assert_eq!(impact.projects, 5);
     assert_eq!(impact.following, 2, "/src/x and /src/y");
-    assert_eq!(impact.workspaces, ["PropertyNow"]);
+    assert_eq!(impact.workspaces, ["LightHouse"]);
     assert_eq!(impact.overriding_projects, ["Deverge \u{203a} allele"]);
     assert_eq!(
         impact.line(false).as_deref(),
@@ -459,14 +459,14 @@ fn allele_says_who_follows_and_who_overrides() {
 fn the_catalog_names_each_scope_and_lists_projects() {
     let c = catalog();
     let target = Target::Project {
-        workspace: Some(PathBuf::from("/w/pn/workspace.toml")),
+        workspace: Some(PathBuf::from("/w/lh/workspace.toml")),
         path: PathBuf::from("/src/api"),
     };
-    assert_eq!(c.name(&target, Scope::Workspace), "PropertyNow");
+    assert_eq!(c.name(&target, Scope::Workspace), "LightHouse");
     assert_eq!(c.name(&target, Scope::Project), "api");
     assert!(c.holds(&target));
     let names: Vec<String> = c
-        .projects_in(Some(&PathBuf::from("/w/pn/workspace.toml")))
+        .projects_in(Some(&PathBuf::from("/w/lh/workspace.toml")))
         .into_iter()
         .map(|(n, _)| n)
         .collect();

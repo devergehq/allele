@@ -606,7 +606,7 @@ mod tests {
         SessionSummary {
             session_id: "s1".into(),
             name: "Review #9586".into(),
-            project: "tc-portal".into(),
+            project: "bakery-ui".into(),
             state: SessionState::Running,
             state_age_secs: 12,
             dispatched: true,

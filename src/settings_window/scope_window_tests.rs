@@ -207,7 +207,7 @@ fn the_project_page_lists_its_own_settings(cx: &mut TestAppContext) {
     }
 }
 
-/// A window showing the workspace PropertyNow, saved under a scratch folder,
+/// A window showing the workspace LightHouse, saved under a scratch folder,
 /// with Settings opened on it.
 fn open_in_workspace(
     cx: &mut TestAppContext,
@@ -224,7 +224,7 @@ fn open_in_workspace(
     ));
     std::fs::create_dir_all(&dir).ok();
     let file = dir.join("workspace.toml");
-    let workspace = crate::workspace::Workspace::new("PropertyNow");
+    let workspace = crate::workspace::Workspace::new("LightHouse");
     let fixture = Fixture::new(cx);
     fixture.update(cx, |state, _, _| {
         state.workspace = Some(crate::open_workspace::OpenWorkspace {
@@ -250,7 +250,7 @@ fn settings_opens_at_the_windows_workspace(cx: &mut TestAppContext) {
     let target = vcx.update(|_, cx| view.read(cx).scope.target.clone());
     assert_eq!(target, Target::Workspace(file));
     let name = vcx.update(|_, cx| view.read(cx).scope.name(Scope::Workspace));
-    assert_eq!(name, "PropertyNow");
+    assert_eq!(name, "LightHouse");
 }
 
 #[gpui::test]

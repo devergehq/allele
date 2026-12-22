@@ -5,7 +5,7 @@
   "session": {
     "session_id": "7f3c2a10-0000-4000-8000-000000000002",
     "name": "Review #9586",
-    "project": "tc-portal",
+    "project": "bakery-ui",
     "group": "review",
     "state": "awaiting_input",
     "input": "blocked_on_prompt",

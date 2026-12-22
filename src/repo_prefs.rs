@@ -5,7 +5,7 @@
 //! from the repo, and when detection cannot answer, it is **unset** and shown
 //! as such. Nothing here falls back to a hard-coded `origin`, `main` or
 //! `master`: a guess that happens to be right most of the time is exactly the
-//! misreading DAR-635 was (637 commits "not on `origin/main`" in a repo that
+//! misreading one session made (637 commits "not on `origin/main`" in a repo that
 //! integrates on another branch).
 //!
 //! | Setting     | Detected as                                   | Otherwise             |
@@ -247,7 +247,7 @@ impl fmt::Display for RemoteChoice {
 /// How a project's base branch was settled.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BaseChoice {
-    /// Set at some scope. Never second-guessed (DAR-635).
+    /// Set at some scope. Never second-guessed (DEV-1260).
     Configured(Sourced),
     /// Nothing set; `refs/remotes/<remote>/HEAD` names this branch.
     Detected { remote: String, branch: String },
@@ -373,7 +373,7 @@ mod tests {
     fn a_workspace_file_supplies_the_workspace_layer() {
         let ws = Workspace::from_toml(
             Path::new("w.toml"),
-            "name = \"PN\"\n[settings]\ngit_remote = \"upstream\"\ngit_base_branch = \"develop\"\n",
+            "name = \"LH\"\n[settings]\ngit_remote = \"upstream\"\ngit_base_branch = \"develop\"\n",
         )
         .unwrap();
         let s = Settings {
@@ -408,7 +408,7 @@ mod tests {
     fn a_wrong_typed_workspace_value_is_ignored() {
         let ws = Workspace::from_toml(
             Path::new("w.toml"),
-            "name = \"PN\"\n[settings]\ngit_remote = 3\n",
+            "name = \"LH\"\n[settings]\ngit_remote = 3\n",
         )
         .unwrap();
         assert_eq!(workspace_layer(Some(&ws)), None);

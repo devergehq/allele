@@ -229,7 +229,7 @@ pub fn remote_head_branch(repo: &Path, remote: &str) -> Option<String> {
 /// it lose anything?" (DEV-1260), as `(display name, full ref)`.
 ///
 /// The configured base branch wins, and is never second-guessed: if it is set
-/// but resolves to nothing, the answer is `None` rather than a guess. DAR-635
+/// but resolves to nothing, the answer is `None` rather than a guess. A session
 /// read 637 commits "not on `origin/main`" because that repo integrates on
 /// another branch, which is exactly the misreading a guess makes. Unset, the
 /// base is what `<remote>/HEAD` points at, and nothing else: with no remote, or

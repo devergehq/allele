@@ -177,7 +177,7 @@ mod tests {
     fn workspace() -> Workspace {
         toml::from_str(
             r#"
-name = "PropertyNow"
+name = "LightHouse"
 colour = "blue"
 
 [[project]]
@@ -232,7 +232,7 @@ name = "Website"
         assert_eq!(api.project_settings().remote.as_deref(), Some("origin"));
         assert!(api.settings.contains_key("custom_key"), "unknown key kept");
         assert_eq!(out.projects[2].id.as_deref(), Some("p-tools"));
-        assert_eq!(out.name, "PropertyNow");
+        assert_eq!(out.name, "LightHouse");
     }
 
     #[test]
@@ -261,10 +261,10 @@ name = "Website"
     fn the_folder_names_the_state_file() {
         assert_eq!(
             folder_of(Path::new(
-                "/h/.allele/workspaces/property-now/workspace.toml"
+                "/h/.allele/workspaces/light-house/workspace.toml"
             ))
             .as_deref(),
-            Some("property-now")
+            Some("light-house")
         );
     }
 
@@ -280,7 +280,7 @@ name = "Website"
         dir: &tempfile::TempDir,
         cx: &mut gpui::TestAppContext,
     ) -> (Fixture, PathBuf) {
-        let file = dir.path().join("pn").join("workspace.toml");
+        let file = dir.path().join("lh").join("workspace.toml");
         ws.save_to(&file).unwrap();
         let mut settings = Settings::default();
         settings.projects.push(ProjectSave {
@@ -439,10 +439,10 @@ name = "Website"
     #[test]
     fn the_title_names_the_workspace() {
         let open = OpenWorkspace {
-            file: PathBuf::from("/w/pn/workspace.toml"),
+            file: PathBuf::from("/w/lh/workspace.toml"),
             workspace: workspace(),
         };
-        assert!(window_title(Some(&open)).starts_with("PropertyNow"));
+        assert!(window_title(Some(&open)).starts_with("LightHouse"));
         assert!(window_title(None).starts_with("Allele"));
     }
 }

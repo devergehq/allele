@@ -1005,7 +1005,7 @@ mod workspace_state_files {
     #[test]
     fn a_workspace_state_file_keeps_its_window_frame() {
         let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("state").join("pn.json");
+        let file = dir.path().join("state").join("lh.json");
         let state = PersistedState {
             window: Some(SavedBounds {
                 x: 10.0,

@@ -19,7 +19,7 @@
 //! At Allele scope a pane's [`Source`] says *default* or *changed*. At a
 //! workspace or project scope (DEV-1512) the row works out its own source from
 //! its key and the scope being shown ([`with_scope`], [`super::scope::RowState`]):
-//! "From PropertyNow", "Overrides Allele: 24 hours", "From allele.json",
+//! "From LightHouse", "Overrides Allele: 24 hours", "From allele.json",
 //! "Allele only". Reset then returns the key to the scope above, whatever
 //! the pane's own Reset would have done; an overridden row gets an accent bar;
 //! and any row can open its chain, Allele to project, to show which value

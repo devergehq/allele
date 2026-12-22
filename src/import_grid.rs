@@ -6,9 +6,9 @@
 //! Bring in 38 projects
 //! Ticks are a suggestion from each project's folder. …
 //! ┌────────────────────────────┬─────────────┬──────────┬─────────────┐
-//! │ PROJECT                    │ ● Propertyn │ ● Deverge│ + Workspace │
-//! │ ~/Sites/clients/propertynow · 18                                  │
-//! │ propertynow-api 2 sessions │     [✓]     │   [ ]    │             │
+//! │ PROJECT                    │ ● Lighthous │ ● Deverge│ + Workspace │
+//! │ ~/Sites/clients/lighthouse · 18                                   │
+//! │ lighthouse-api 2 sessions  │     [✓]     │   [ ]    │             │
 //! │ shared-libs  in two …      │     [✓]     │   [✓]    │             │
 //! └────────────────────────────┴─────────────┴──────────┴─────────────┘
 //! 5 workspaces · 39 entries from 38 projects · every …  [Not now] [Create 5 workspaces]

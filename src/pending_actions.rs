@@ -2245,7 +2245,7 @@ mod tests {
     }
 
     fn grouped_project(groups: &[Option<&str>]) -> Project {
-        let mut project = project_named("tc-portal");
+        let mut project = project_named("bakery-ui");
         for (i, group) in groups.iter().enumerate() {
             let mut session = suspended_session(&format!("s{i}"));
             session.group = group.map(str::to_string);

@@ -7,8 +7,8 @@
 //!
 //! | Row                         | Chip                              | Reset |
 //! |-----------------------------|-----------------------------------|-------|
-//! | inherited                   | "From Allele" / "From PropertyNow"| —     |
-//! | overridden here             | "Overrides PropertyNow: 24 hours" | yes   |
+//! | inherited                   | "From Allele" / "From LightHouse" | —     |
+//! | overridden here             | "Overrides LightHouse: 24 hours"  | yes   |
 //! | set here, nothing above     | "Set here"                        | yes   |
 //! | set by the repo             | "From allele.json" (teal, locked) | Repo ›|
 //! | a list that adds up         | "Adds 2 to Allele's 7"            | yes   |
@@ -347,7 +347,7 @@ pub(crate) struct Impact {
     pub following: usize,
     /// Workspaces that set their own.
     pub workspaces: Vec<String>,
-    /// Projects that set their own ("PropertyNow › api").
+    /// Projects that set their own ("LightHouse › api").
     pub overriding_projects: Vec<String>,
 }
 

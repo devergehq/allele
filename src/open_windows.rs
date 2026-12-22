@@ -355,7 +355,7 @@ mod tests {
     #[gpui::test]
     fn an_open_workspace_is_found_by_its_file(cx: &mut TestAppContext) {
         let a = Fixture::new(cx);
-        let file = PathBuf::from("/w/pn/workspace.toml");
+        let file = PathBuf::from("/w/lh/workspace.toml");
         let shows = super::Shows::Workspace(file.clone());
         let state = a.update(cx, |_, _, cx| cx.entity());
         cx.update(|cx| super::register(cx, a.window, &state, Some(shows.clone())));

@@ -7,7 +7,7 @@
 //! ```
 //!
 //! ```toml
-//! name   = "PropertyNow"
+//! name   = "LightHouse"
 //! colour = "blue"
 //!
 //! [settings]                    # overrides of Allele's values for this workspace
@@ -15,7 +15,7 @@
 //! rest_after_hours = 2
 //!
 //! [[project]]                   # one entry per project, in sidebar order
-//! path = "/Users/…/propertynow-api"   # absolute, anywhere on disk
+//! path = "/Users/…/lighthouse-api"   # absolute, anywhere on disk
 //! id   = "4f1c…"                      # what its sessions point at; written on first open
 //! [project.settings]            # overrides of the workspace's values
 //! remote = "upstream"
@@ -154,7 +154,7 @@ pub enum WorkspaceError {
     BlankName { path: PathBuf },
     #[error("a workspace name needs at least one letter or digit: {name:?}")]
     UnusableName { name: String },
-    /// Two names can share a folder ("Trilogy Care", "trilogy-care"); the
+    /// Two names can share a folder ("Bakery Goods", "bakery-goods"); the
     /// second is refused rather than written over the first.
     #[error("{path} already holds the workspace {other:?}")]
     FolderTaken { path: PathBuf, other: String },
@@ -350,7 +350,7 @@ pub fn colour_rgb(colour: &str) -> Option<u32> {
 
 /// The folder a workspace called `name` lives in: lower-case, with every run
 /// of characters that are not letters or digits turned into one `-`
-/// ("Trilogy Care" → `trilogy-care`). `None` when nothing is left.
+/// ("Bakery Goods" → `bakery-goods`). `None` when nothing is left.
 pub fn folder_name(name: &str) -> Option<String> {
     let mut out = String::with_capacity(name.len());
     for c in name.trim().chars() {

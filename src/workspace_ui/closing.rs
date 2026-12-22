@@ -4,7 +4,7 @@
 //!   close (✕, ⇧⌘W, the menu) ── working or waiting? ── no ──▶ suspend, close
 //!                                     │ yes
 //!                                     ▼
-//!                      "Close PropertyNow?"  Cancel │ Close PropertyNow
+//!                      "Close LightHouse?"  Cancel │ Close LightHouse
 //!
 //!   ⌘Q ── any agent up in any window? ── no ──▶ write, exit
 //!                │ yes
