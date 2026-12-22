@@ -2831,7 +2831,7 @@ mod tests {
     /// The pre-existing matches still work: label, comment and project name.
     #[test]
     fn the_other_filter_matches_are_unchanged() {
-        assert!(matches("Review #9586", None, "9586"), "label");
+        assert!(matches("Review #1234", None, "1234"), "label");
         assert!(
             session_matches_filter("Claude 14", Some("wip on auth"), None, "bakery-ui", "auth"),
             "comment"

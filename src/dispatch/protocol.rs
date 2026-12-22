@@ -605,7 +605,7 @@ mod tests {
     fn summary() -> SessionSummary {
         SessionSummary {
             session_id: "s1".into(),
-            name: "Review #9586".into(),
+            name: "Review #1234".into(),
             project: "bakery-ui".into(),
             state: SessionState::Running,
             state_age_secs: 12,

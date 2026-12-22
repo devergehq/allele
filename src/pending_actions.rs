@@ -2276,7 +2276,7 @@ mod tests {
             session_idx: 0,
         };
 
-        let dirty = fx.dispatch(edit_group(cursor, "Review #9586", Some("review")), cx);
+        let dirty = fx.dispatch(edit_group(cursor, "Review #1234", Some("review")), cx);
 
         assert_eq!(group_of(&fx, cursor, cx).as_deref(), Some("review"));
         assert_eq!(
@@ -2303,7 +2303,7 @@ mod tests {
             session_idx: 0,
         };
 
-        fx.dispatch(edit_group(cursor, "Review #9586", None), cx);
+        fx.dispatch(edit_group(cursor, "Review #1234", None), cx);
 
         assert_eq!(group_of(&fx, cursor, cx), None);
         assert_eq!(
@@ -2325,7 +2325,7 @@ mod tests {
             session_idx: 1,
         };
 
-        fx.dispatch(edit_group(second, "Review #9590", Some("REVIEW")), cx);
+        fx.dispatch(edit_group(second, "Review #1235", Some("REVIEW")), cx);
 
         assert_eq!(
             group_of(&fx, second, cx).as_deref(),
@@ -2358,7 +2358,7 @@ mod tests {
         };
         let too_long = "r".repeat(crate::sidebar::groups::GROUP_NAME_MAX_LEN + 1);
 
-        fx.dispatch(edit_group(cursor, "Review #9586", Some(&too_long)), cx);
+        fx.dispatch(edit_group(cursor, "Review #1234", Some(&too_long)), cx);
 
         assert_eq!(
             group_of(&fx, cursor, cx).as_deref(),
@@ -2385,7 +2385,7 @@ mod tests {
             session_idx: 0,
         };
 
-        fx.dispatch(edit_group(cursor, "Review #9586", Some("   ")), cx);
+        fx.dispatch(edit_group(cursor, "Review #1234", Some("   ")), cx);
 
         assert_eq!(
             group_of(&fx, cursor, cx),

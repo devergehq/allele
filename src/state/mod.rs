@@ -758,7 +758,7 @@ mod tests {
         let json = r#"{
             "id": "4989c913-0000-0000-0000-000000000000",
             "project_id": "proj-1",
-            "label": "Review #9586",
+            "label": "Review #1234",
             "clone_path": null,
             "last_known_status": "Suspended",
             "started_at": { "secs_since_epoch": 0, "nanos_since_epoch": 0 },

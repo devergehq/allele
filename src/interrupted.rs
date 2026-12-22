@@ -293,12 +293,13 @@ mod tests {
     /// The path derivation is the piece most likely to be silently wrong —
     /// get the dashed-cwd encoding off by one character and the watcher finds
     /// nothing, forever, with no error. Pinned against a real pair observed on
-    /// this machine, including the `--` that a leading dot produces.
+    /// a real machine (names and ids changed), including the `--` that a
+    /// leading dot produces.
     #[test]
     fn the_transcript_path_matches_a_real_observed_session() {
-        let cwd = std::path::Path::new("/Users/someone/.allele/workspaces/pancake/39cdeda2");
+        let cwd = std::path::Path::new("/Users/someone/.allele/workspaces/teapot/c3d4e5f6");
         let derived =
-            crate::transcript::expected_session_jsonl(cwd, "39cdeda2-0906-48f5-a150-235a2d14575d")
+            crate::transcript::expected_session_jsonl(cwd, "c3d4e5f6-0000-4000-8000-000000000003")
                 .expect("home dir");
         let tail: Vec<_> = derived
             .components()
@@ -306,11 +307,8 @@ mod tests {
             .take(2)
             .map(|c| c.as_os_str().to_string_lossy().to_string())
             .collect();
-        assert_eq!(tail[0], "39cdeda2-0906-48f5-a150-235a2d14575d.jsonl");
-        assert_eq!(
-            tail[1],
-            "-Users-someone--allele-workspaces-pancake-39cdeda2"
-        );
+        assert_eq!(tail[0], "c3d4e5f6-0000-4000-8000-000000000003.jsonl");
+        assert_eq!(tail[1], "-Users-someone--allele-workspaces-teapot-c3d4e5f6");
     }
 
     #[test]

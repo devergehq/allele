@@ -192,7 +192,7 @@ pub(crate) fn tool_definitions() -> Value {
                                         'review' joins it rather than creating a second group. \
                                         Omit it to leave the session ungrouped. One group per \
                                         kind of work reads better than one per dispatch: \
-                                        'review' beats 'review #9586'.",
+                                        'review' beats 'review #1234'.",
                     },
                 },
                 "required": ["project", "name", "prompt"],

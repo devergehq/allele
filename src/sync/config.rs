@@ -67,12 +67,12 @@ mod tests {
 
         settings.bucket = Some("my-bucket".into());
         settings.region = Some("ap-southeast-2".into());
-        settings.profile = Some("deverge-sandbox".into());
+        settings.profile = Some("my-profile".into());
 
         let cfg = s3_config_from(&settings).unwrap();
         assert_eq!(cfg.bucket_name, "my-bucket");
         assert_eq!(cfg.region, "ap-southeast-2");
-        assert_eq!(cfg.profile, "deverge-sandbox");
+        assert_eq!(cfg.profile, "my-profile");
         assert_eq!(cfg.endpoint, None);
     }
 

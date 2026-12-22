@@ -434,7 +434,7 @@ pub const GROUP_SUGGESTION_LIMIT: usize = 6;
 /// An exact match (ignoring case) offers nothing: the name is already typed, so
 /// a row restating it is a row that does nothing. Everything else is a
 /// case-insensitive substring match, which catches both the prefix a person
-/// types and the `9586` they remember from the middle of a name.
+/// types and the `1234` they remember from the middle of a name.
 pub fn suggestions<'a>(existing: &'a [String], typed: &str) -> Vec<&'a str> {
     let needle = typed.trim().to_lowercase();
     existing
@@ -1170,8 +1170,8 @@ mod tests {
 
     #[test]
     fn a_substring_anywhere_in_the_name_matches() {
-        let existing = vec!["review 9586".to_string(), "linear".to_string()];
-        assert_eq!(suggestions(&existing, "9586"), ["review 9586"]);
+        let existing = vec!["review 1234".to_string(), "linear".to_string()];
+        assert_eq!(suggestions(&existing, "1234"), ["review 1234"]);
     }
 
     /// Having typed the name exactly, there is nothing left to suggest — a row

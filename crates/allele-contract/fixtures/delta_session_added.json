@@ -4,7 +4,7 @@
   "event": "session.added",
   "session": {
     "session_id": "7f3c2a10-0000-4000-8000-000000000002",
-    "name": "Review #9586",
+    "name": "Review #1234",
     "project": "bakery-ui",
     "group": "review",
     "state": "awaiting_input",
