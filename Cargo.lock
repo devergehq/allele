@@ -170,7 +170,7 @@ dependencies = [
 
 [[package]]
 name = "allele"
-version = "0.13.4"
+version = "0.14.0"
 dependencies = [
  "age",
  "alacritty_terminal",
