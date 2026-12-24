@@ -726,6 +726,33 @@ mod tests {
     /// Long enough for a loaded machine; the timeout tests pass their own.
     const PATIENT: Duration = Duration::from_secs(30);
     const STOCK_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
+    /// Set by [`run_alone`]'s caller for a test that must not run by hand.
+    const CHILD_ENV: &str = "TEST_SHELL_ENV_CHILD";
+
+    /// Run the ignored test `name` of this module alone, in a copy of the test
+    /// binary started with `env`.
+    fn run_alone(name: &str, env: &Env) {
+        let module = module_path!();
+        let module = module.split_once("::").map_or(module, |(_, rest)| rest);
+        let out = Command::new(std::env::current_exe().expect("test binary path"))
+            .args([
+                &format!("{module}::{name}"),
+                "--exact",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env_clear()
+            .envs(env)
+            .output()
+            .expect("re-run the test binary");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        // A filter that matched nothing also exits 0; make sure it ran.
+        assert!(
+            out.status.success() && stdout.contains("1 passed"),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
 
     fn env(pairs: &[(&str, &str)]) -> Env {
         pairs.iter().map(|(k, v)| (k.into(), v.into())).collect()
@@ -1017,8 +1044,16 @@ mod tests {
         assert_eq!(get(&got, "ALLELE_HOME"), None);
     }
 
+    /// `tracing` caches, per process, whether anything listens to a log line,
+    /// so another test reaching one first can switch it off for this one.
     #[test]
     fn no_value_reaches_the_log() {
+        run_alone("log_in_isolation", &std::env::vars_os().collect());
+    }
+
+    #[test]
+    #[ignore = "run in its own process by no_value_reaches_the_log"]
+    fn log_in_isolation() {
         #[derive(Clone, Default)]
         struct Sink(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
         impl std::io::Write for Sink {
@@ -1063,8 +1098,6 @@ mod tests {
 
     // ── The whole of it, in a process of its own ──────────────────────
 
-    const CHILD_ENV: &str = "TEST_SHELL_ENV_CHILD";
-
     /// `load` changes this process's environment, which every other test
     /// shares, so it runs in a copy of the test binary started the way
     /// launchd would start the app.
@@ -1075,26 +1108,11 @@ mod tests {
         );
         std::fs::write(home.path().join("keys.env"), "BOTH=file\nPROJECT=file\n")
             .expect("write env file");
-        let out = Command::new(std::env::current_exe().expect("test binary path"))
-            .args([
-                "shell_env::tests::load_in_isolation",
-                "--exact",
-                "--ignored",
-                "--nocapture",
-            ])
-            .env_clear()
-            .envs(&inherited)
-            .env(CHILD_ENV, "1")
-            .env("CLAUDECODE", "1")
-            .env("CLAUDE_CODE_SESSION_ID", "outer")
-            .output()
-            .expect("re-run the test binary");
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        assert!(
-            out.status.success() && stdout.contains("1 passed"),
-            "{stdout}\n{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        let mut env = inherited;
+        env.insert(CHILD_ENV.into(), "1".into());
+        env.insert("CLAUDECODE".into(), "1".into());
+        env.insert("CLAUDE_CODE_SESSION_ID".into(), "outer".into());
+        run_alone("load_in_isolation", &env);
     }
 
     #[test]
