@@ -13,6 +13,11 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+### Fixed
+- **New sessions get a proper name again when you have many MCP servers set up (DEV-1779).** To name a session, Allele asks Claude Code for a few words about its first prompt. That request also carried the tools of every MCP server you use, which could be more than the model takes. Naming then failed every time, and the session was called after words picked from its prompt. The request now leaves your MCP servers out.
+- **Naming works with no model set (DEV-1779).** With `naming.claude.model` set to `null`, Claude Code took the request for the name of a tool and stopped.
+- **When naming fails, the log says why (DEV-1779).** Claude Code prints its real error where Allele did not look. The log now has it, without your prompt, paths in your home folder, email addresses or keys.
+
 ## [0.14.0] - 2026-12-24
 
 Allele reads your shell's variables and env files once, when it starts. After you change a key, in `~/.zshrc` or in an env file, quit Allele and open it again.
