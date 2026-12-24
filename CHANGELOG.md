@@ -13,13 +13,18 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+## [0.14.0] - 2026-12-24
+
+Allele reads your shell's variables and env files once, when it starts. After you change a key, in `~/.zshrc` or in an env file, quit Allele and open it again.
+
 ### Added
-- **`env_files` in `settings.json` loads variables from files at launch (DEV-1538).** Each is a file of `NAME=value` lines, loaded in order over your shell's environment. `settings.json` holds only the paths, so no secret is written there.
+- **`env_files` in `settings.json` loads variables from files you name (DEV-1538).** Each file holds `NAME=value` lines. The files load in order, and their values win over your shell's. `settings.json` holds only the paths, so no key is written there.
+- **`shell_env` in `settings.json` chooses what Allele takes from your login shell (DEV-1538).** `"login"`, the default, takes every exported variable. `"path_only"` takes only `PATH`, as before. `"off"` does not run the shell. `env_files` load in every mode.
 
 ### Fixed
-- **Sessions get every variable your shell exports, not only `PATH` (DEV-1538).** Opened from the Dock, Finder or Spotlight, or reopened by an update, Allele took only `PATH` from your login shell, so API keys, tokens and tool folders set in `~/.zshrc` were missing from every session. It now takes the whole environment, once, at launch. `"shell_env": "path_only"` keeps the old behaviour and `"off"` skips the shell.
-- **Allele started from inside a Claude Code session no longer passes that session's identity on to its own agents (DEV-1538).**
-- **A damaged state file is no longer overwritten as empty (DEV-1635).** When a workspace's state file, or `state.json`, could not be read, its window opened with no sessions and the next save replaced the file. A later launch then took the folders of the sessions it had listed for abandoned ones and moved them to the trash. The file is now kept, unchanged, as `<name>.unreadable-<time>`, and until it is repaired or deleted no launch cleans up session folders and no archive expires. The workspace's window and the welcome window name the workspace and say where the file is.
+- **Sessions get the variables your shell exports, not only `PATH` (DEV-1538).** When you opened Allele from the Dock, Finder or Spotlight, or an update reopened it, API keys, tokens and tool folders set in `~/.zshrc` were missing from every session. A few are still left out, such as those about one terminal. The [guide](docs/projects-and-sessions.md) lists them.
+- **Allele opened by an agent no longer passes that agent's session identity on to its own sessions (DEV-1538).**
+- **A damaged state file no longer costs you your sessions (DEV-1635).** When Allele could not read a workspace's state file, or `state.json`, it opened with no sessions and then saved over the file. A later launch could move those sessions' folders to the trash. Allele now keeps the damaged file, unchanged, as `<name>.unreadable-<time>`, and says in the window where it is. Until you repair or delete it, Allele cleans up no session folders and no archive expires.
 
 ## [0.13.4] - 2026-12-22
 
@@ -782,7 +787,8 @@ merge batch. Core proof-of-concept complete and runnable.
   browser with merge/delete actions.
 - Per-session drawer terminal panel and auto-naming of sessions from the first prompt.
 
-[Unreleased]: https://github.com/devergehq/allele/compare/v0.13.4...HEAD
+[Unreleased]: https://github.com/devergehq/allele/compare/v0.14.0...HEAD
+[0.14.0]: https://github.com/devergehq/allele/compare/v0.13.4...v0.14.0
 [0.13.4]: https://github.com/devergehq/allele/compare/v0.13.2...v0.13.4
 [0.13.3]: https://github.com/devergehq/allele/compare/v0.13.2...840c87a
 [0.13.2]: https://github.com/devergehq/allele/compare/v0.13.1...v0.13.2
