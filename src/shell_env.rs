@@ -373,6 +373,14 @@ fn login_shell_layer(mode: ShellEnvMode, inherited: &Env, timeout: Duration) -> 
         ShellEnvMode::Login => bare_path || !inherited.contains_key(OsStr::new("TERM")),
     };
     if !wanted {
+        info!(
+            "login shell not read: {}",
+            if mode == ShellEnvMode::Off {
+                "shell_env is off"
+            } else {
+                "Allele already has a shell's environment"
+            }
+        );
         return Env::new();
     }
 
@@ -1112,6 +1120,7 @@ mod tests {
         env.insert(CHILD_ENV.into(), "1".into());
         env.insert("CLAUDECODE".into(), "1".into());
         env.insert("CLAUDE_CODE_SESSION_ID".into(), "outer".into());
+        env.insert(crate::update::TEST_ZIP_ENV.into(), "x".into());
         run_alone("load_in_isolation", &env);
     }
 
@@ -1168,7 +1177,7 @@ mod tests {
         let got = std::fs::read_to_string(&file).expect("the terminal ran");
         assert!(got.starts_with(expected), "{got}");
 
-        // The helper that reopens Allele after an update gets neither layer.
+        // What reopens Allele after an update gets neither layer.
         let mut reopen = Command::new("/usr/bin/env");
         as_launched(&mut reopen);
         let out = reopen.output().expect("run env");
@@ -1178,5 +1187,36 @@ mod tests {
             !got.contains("FROM_SHELL") && !got.contains("CLAUDECODE"),
             "{got}"
         );
+
+        use crate::update::install::{helper_command, relaunch_command, SwapRequest};
+        let swap = SwapRequest {
+            pid: 1,
+            target: "/made/up/Allele.app".into(),
+            staged: "/made/up/staged".into(),
+            relaunch: true,
+            script: "/made/up/script".into(),
+            log: "/made/up/log".into(),
+            failure: "/made/up/failure".into(),
+        };
+        for command in [
+            helper_command(&swap),
+            relaunch_command(1, Path::new("/made/up/Allele.app")),
+        ] {
+            // An explicit PATH is there only if the command was given the
+            // launch environment instead of inheriting this process's.
+            let given: Env = command
+                .get_envs()
+                .filter_map(|(k, v)| Some((k.to_owned(), v?.to_owned())))
+                .collect();
+            assert_eq!(get(&given, "PATH"), Some(STOCK_PATH));
+            for name in [
+                "FROM_SHELL",
+                "BOTH",
+                "CLAUDECODE",
+                crate::update::TEST_ZIP_ENV,
+            ] {
+                assert_eq!(get(&given, name), None, "{name}");
+            }
+        }
     }
 }

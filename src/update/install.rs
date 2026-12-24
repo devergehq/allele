@@ -129,6 +129,10 @@ pub(crate) fn spawn_helper(req: &SwapRequest) -> std::io::Result<()> {
         )));
     }
     std::fs::write(&req.script, HELPER_SCRIPT)?;
+    helper_command(req).spawn().map(drop)
+}
+
+pub(crate) fn helper_command(req: &SwapRequest) -> Command {
     let mut command = Command::new("/bin/sh");
     crate::shell_env::as_launched(&mut command);
     command
@@ -147,9 +151,8 @@ pub(crate) fn spawn_helper(req: &SwapRequest) -> std::io::Result<()> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .process_group(0)
-        .spawn()
-        .map(drop)
+        .process_group(0);
+    command
 }
 
 /// Reopens Allele once it has exited, for when the swap helper could not
@@ -168,6 +171,10 @@ done
 /// Reopen `bundle` after process `pid` exits, detached, so an update attempt
 /// that cannot install never leaves Allele closed.
 pub(crate) fn spawn_relaunch(pid: u32, bundle: &Path) -> std::io::Result<()> {
+    relaunch_command(pid, bundle).spawn().map(drop)
+}
+
+pub(crate) fn relaunch_command(pid: u32, bundle: &Path) -> Command {
     let mut command = Command::new("/bin/sh");
     crate::shell_env::as_launched(&mut command);
     command
@@ -182,9 +189,8 @@ pub(crate) fn spawn_relaunch(pid: u32, bundle: &Path) -> std::io::Result<()> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .process_group(0)
-        .spawn()
-        .map(drop)
+        .process_group(0);
+    command
 }
 
 #[cfg(test)]

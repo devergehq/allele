@@ -138,7 +138,7 @@ pub(crate) const SETTINGS: &[SettingDoc] = &[
     doc(
         "shell_env",
         "\"login\" | \"path_only\" | \"off\"",
-        "What Allele loads from the login shell (`$SHELL -ilc`) when it was not started from a terminal, for every process it starts: every exported variable, only `PATH`, or nothing. Read once at launch; restart to apply.",
+        "What Allele loads from the login shell (`$SHELL -ilc`) when it was not started from a terminal, for every process it starts: every exported variable, only `PATH`, or nothing. `env_files` load in every mode. Read once at launch; restart to apply.",
     ),
     doc(
         "env_files",
