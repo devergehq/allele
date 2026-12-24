@@ -1756,9 +1756,11 @@ fn main() {
     // limit in force when they fork, so this has to come first.
     fd_limit::raise_open_file_limit();
 
-    // Fix launchd's bare GUI PATH before anything spawns — PTY sessions,
-    // the git availability check, and agent detection all inherit it.
-    shell_env::fix_launchd_path();
+    // Load the login shell's environment and the configured env files before
+    // anything spawns — PTY sessions, the git availability check, and agent
+    // detection all inherit them.
+    let (shell_env_mode, env_files) = settings::shell_env_settings();
+    shell_env::load(shell_env_mode, &env_files);
 
     if std::env::args().any(|arg| arg == "--capture-ui") {
         match debug_capture::request_capture_and_wait() {

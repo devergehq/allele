@@ -90,8 +90,10 @@ fn allele_only_list_is_the_one_the_ticket_names() {
             "base_infra_enabled",
             "browser_integration_enabled",
             "dispatch",
+            "env_files",
             "keep_awake_while_working",
             "remote",
+            "shell_env",
             "sync",
             "usage_counting_enabled",
         ]

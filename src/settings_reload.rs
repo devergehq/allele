@@ -264,6 +264,9 @@ pub(crate) fn later_only(old: &Settings, new: &Settings) -> Vec<String> {
                 .to_string(),
         );
     }
+    if old.shell_env != new.shell_env || old.env_files != new.env_files {
+        notes.push("shell_env and env_files are read at launch; restart Allele".to_string());
+    }
     notes
 }
 
@@ -793,5 +796,24 @@ mod tests {
         std::fs::write(dir.join("keymap.json"), "[]").unwrap();
         assert!(rx.recv_timeout(Duration::from_millis(800)).is_err());
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_change_to_what_is_read_at_launch_says_to_restart() {
+        let old = Settings::default();
+        assert!(later_only(&old, &old).is_empty());
+        for new in [
+            Settings {
+                shell_env: crate::shell_env::ShellEnvMode::Off,
+                ..old.clone()
+            },
+            Settings {
+                env_files: vec!["/a.env".to_string()],
+                ..old.clone()
+            },
+        ] {
+            let notes = later_only(&old, &new);
+            assert!(notes.concat().contains("restart Allele"), "{notes:?}");
+        }
     }
 }

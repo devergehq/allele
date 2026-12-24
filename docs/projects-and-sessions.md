@@ -157,6 +157,69 @@ because a bare session still needs its toolchain resolved.
 Declaring both `env.PATH` and `path_prepend` is safe: the explicit `PATH` becomes
 the base that `path_prepend` is prepended onto, so neither is silently discarded.
 
+### Where the rest of the environment comes from (`shell_env`, `env_files`)
+
+Started from the Dock, Finder or Spotlight, an app gets only macOS's minimal
+environment. So at launch Allele asks your login shell (`$SHELL -ilc`) for its
+environment and hands that to everything it starts. Two app-wide settings in
+`~/.config/allele/settings.json` control it (`src/shell_env.rs`):
+
+```jsonc
+"shell_env": "login",          // "login" (default) | "path_only" | "off"
+"env_files": ["~/.config/example/keys.env"]
+```
+
+| `shell_env` | What is taken from the login shell |
+|---|---|
+| `login` | Every variable it exports. |
+| `path_only` | Only `PATH`, as before DEV-1538. |
+| `off` | Nothing; the shell is not run. `env_files` still load. |
+
+Each layer overrides the ones above it:
+
+| | Layer | Set in |
+|---|---|---|
+| 1 | What Allele was started with | macOS, or the terminal you ran it from |
+| 2 | Login shell | your shell startup files, per `shell_env` |
+| 3 | Env files, in the order listed | `env_files` |
+| 4 | Project `env` and `path_prepend` | `allele.json` or project settings |
+| 5 | Terminal basics (`TERM`, the locale) and the agent's own variables | Allele |
+
+A project's `env` can override the terminal basics in layer 5, but not the
+agent's own variables.
+
+- **Both are read once, at launch.** After changing a startup file, an env file
+  or either setting, restart Allele.
+- **Started from a terminal**, Allele already has your shell's environment, so
+  layer 2 is skipped. If the terminal's `PATH` is still macOS's own, `PATH`
+  alone is taken from the login shell. Env files still load.
+- **Started by an agent**, from inside a Claude Code session, Allele reads the
+  login shell as it does from the Dock.
+- **Loading takes at most 3 seconds.** The shell and the env files are read side
+  by side. Whatever hangs or fails is left out and logged. No window opens until
+  loading ends.
+- **An env file holds `NAME=value` lines**, with or without `export`. Quotes,
+  backslashes and `#` comments work as in a shell. Nothing is run or expanded.
+  Use single quotes for a value with a literal `$NAME` and for one that spans
+  lines.
+- **Reading stops at a line Allele cannot use**, such as one that needs
+  `$OTHER`, `$(command)` or `~/`, or a quote that is never closed. The log gives
+  its line number. The variables before it are kept.
+- **An env file that is missing**, larger than 1 MB or not a regular file is
+  logged and skipped.
+- **Values are never logged** or written to settings. Names from the login shell
+  are logged only with `ALLELE_LOG=debug`, and names from env files never. Keep secrets in env files, not in
+  `settings.json`, which holds only their paths.
+- **Never taken from the shell or an env file:** `HOME`, `ALLELE_*`, variables
+  about one terminal or shell (`TERM`, `PWD`, `SHLVL`, `GPG_TTY`, …) and those
+  that identify a Claude Code session (`CLAUDECODE`, `CLAUDE_CODE_SESSION_ID`,
+  …). Allele started from inside a Claude Code session also drops every
+  `CLAUDE_CODE_*` variable it inherited, so its agents don't take on that
+  session's identity.
+
+Drawer terminals run your startup files again on top of all this, as any
+interactive shell does.
+
 ### Precedence is per field
 
 `allele.json` and project settings are layered, not chosen between. Each field

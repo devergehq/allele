@@ -13,7 +13,12 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+### Added
+- **`env_files` in `settings.json` loads variables from files at launch (DEV-1538).** Each is a file of `NAME=value` lines, loaded in order over your shell's environment. `settings.json` holds only the paths, so no secret is written there.
+
 ### Fixed
+- **Sessions get every variable your shell exports, not only `PATH` (DEV-1538).** Opened from the Dock, Finder or Spotlight, or reopened by an update, Allele took only `PATH` from your login shell, so API keys, tokens and tool folders set in `~/.zshrc` were missing from every session. It now takes the whole environment, once, at launch. `"shell_env": "path_only"` keeps the old behaviour and `"off"` skips the shell.
+- **Allele started from inside a Claude Code session no longer passes that session's identity on to its own agents (DEV-1538).**
 - **A damaged state file is no longer overwritten as empty (DEV-1635).** When a workspace's state file, or `state.json`, could not be read, its window opened with no sessions and the next save replaced the file. A later launch then took the folders of the sessions it had listed for abandoned ones and moved them to the trash. The file is now kept, unchanged, as `<name>.unreadable-<time>`, and until it is repaired or deleted no launch cleans up session folders and no archive expires. The workspace's window and the welcome window name the workspace and say where the file is.
 
 ## [0.13.4] - 2026-12-22

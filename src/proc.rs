@@ -16,7 +16,7 @@
 //! The one-line Unix answer is to ignore `SIGCHLD` so the kernel auto-reaps.
 //! It was measured rather than assumed, and it is wrong here: under `SIG_IGN`
 //! an explicit `waitpid` returns `ECHILD`, so it would break every call site
-//! that legitimately waits — `shell_env`'s PATH probe, the startup command's
+//! that legitimately waits — the startup command's
 //! `child.wait()`, and, fatally, alacritty's `EventLoop` reaping the PTY
 //! child. That last one is the terminal, which is the app.
 //!
@@ -30,7 +30,7 @@
 //! sound, holds no shared state, and leaves every other `wait()` caller in the
 //! process working exactly as before.
 
-use std::process::Command;
+use std::process::{Child, Command};
 
 use tracing::warn;
 
@@ -45,7 +45,13 @@ use tracing::warn;
 pub(crate) fn spawn_and_reap(mut command: Command) -> std::io::Result<u32> {
     let child = command.spawn()?;
     let pid = child.id();
+    reap(child);
+    Ok(pid)
+}
 
+/// Wait for `child` on a detached thread, so it leaves no zombie.
+pub(crate) fn reap(child: Child) {
+    let pid = child.id();
     let reaper = std::thread::Builder::new()
         .name(format!("reap-{pid}"))
         .spawn(move || {
@@ -61,8 +67,6 @@ pub(crate) fn spawn_and_reap(mut command: Command) -> std::io::Result<u32> {
         // bug this module exists to fix.
         warn!("could not start reaper thread for pid {pid}: {e} (process will linger)");
     }
-
-    Ok(pid)
 }
 
 #[cfg(all(test, unix))]

@@ -104,8 +104,8 @@ pub struct Step {
 /// Settings that are about this Mac and the person at it, so there is one
 /// value however many workspaces there are: machine name and id, remote
 /// access and sync, keep awake, tab usage counting, the dispatch cap, the
-/// list of agents (the *default* agent is overridable), browser integration
-/// and base infra.
+/// list of agents (the *default* agent is overridable), browser integration,
+/// base infra, and the environment loaded once into the whole process.
 pub const ALLELE_ONLY: &[&str] = &[
     "remote",
     "sync",
@@ -115,6 +115,8 @@ pub const ALLELE_ONLY: &[&str] = &[
     "agents",
     "browser_integration_enabled",
     "base_infra_enabled",
+    "shell_env",
+    "env_files",
 ];
 
 /// Settings about the window itself, appearance and sidebar layout. A
