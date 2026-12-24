@@ -6,7 +6,7 @@
 //! Falls back to keyword extraction when the binary isn't available or fails.
 
 use serde::{Deserialize, Serialize};
-use std::process::Command;
+use std::process::{Command, Output};
 use tracing::info;
 
 use crate::settings::AgentKind;
@@ -209,26 +209,18 @@ fn system_prompt(count: usize) -> String {
     }
 }
 
-fn call_claude(binary: &str, config: &NamingModelConfig, prompt: &str) -> Result<String, String> {
-    let mut cmd = Command::new(binary);
-    push_root(&mut cmd);
-    cmd.arg("-p");
-    cmd.arg("--tools").arg("none");
-    // Without this, `claude` sends the tool definitions of every MCP server the
-    // user has set up, which can be more than the model takes (DEV-1779). It
-    // also has to follow `--tools`, which takes several values: with no model
-    // set, the prompt would otherwise be read as one more tool name.
-    cmd.arg("--strict-mcp-config");
-    if let Some(model) = &config.model {
-        cmd.arg("--model").arg(model);
-    }
-    cmd.arg(prompt);
+const STRICT_MCP: &str = "--strict-mcp-config";
 
+fn call_claude(binary: &str, config: &NamingModelConfig, prompt: &str) -> Result<String, String> {
     info!("naming: spawning claude -p (model={:?})", config.model);
 
-    let output = cmd
-        .output()
-        .map_err(|e| format!("naming: failed to spawn claude: {e}"))?;
+    let mut output = run_claude(binary, config, prompt, true)?;
+    // Where a company manages the MCP servers, `claude` refuses the option and
+    // names it in its error. The call without it may still fit the model.
+    if !output.status.success() && String::from_utf8_lossy(&output.stderr).contains(STRICT_MCP) {
+        info!("naming: claude refused {STRICT_MCP}, trying without it");
+        output = run_claude(binary, config, prompt, false)?;
+    }
 
     if !output.status.success() {
         return Err(failure::describe("claude", &output, prompt));
@@ -242,11 +234,36 @@ fn call_claude(binary: &str, config: &NamingModelConfig, prompt: &str) -> Result
     Ok(stdout)
 }
 
+fn run_claude(
+    binary: &str,
+    config: &NamingModelConfig,
+    prompt: &str,
+    strict_mcp: bool,
+) -> Result<Output, String> {
+    let mut cmd = Command::new(binary);
+    push_root(&mut cmd);
+    // Without this, `claude` sends the tool definitions of every MCP server the
+    // user has set up, which can be more than the model takes (DEV-1779).
+    if strict_mcp {
+        cmd.arg(STRICT_MCP);
+    }
+    cmd.arg("--tools").arg("none");
+    if let Some(model) = &config.model {
+        cmd.arg("--model").arg(model);
+    }
+    // `-p` stands right before the prompt because `--tools` takes several
+    // values, and would read a prompt that follows them as one more.
+    cmd.arg("-p").arg(prompt);
+    cmd.output()
+        .map_err(|e| format!("naming: failed to spawn claude: {e}"))
+}
+
 /// Hand a naming child this instance's data root, the same as every other
 /// child Allele spawns (DEV-950).
 ///
 /// These two are the weakest case for it — one shot, no session, and `claude`
-/// is called `--tools none --strict-mcp-config` so it can reach nothing anyway. `opencode run` has
+/// is called `--tools none`, normally without the user's MCP servers, so it can
+/// reach nothing anyway. `opencode run` has
 /// no such restriction, and is safe only while nothing registers an `allele`
 /// MCP server with opencode. "Safe by an accident we are documenting elsewhere
 /// as temporary" is not a reason to carve an exception, and an exception list
@@ -464,9 +481,38 @@ echo 'Prompt is too long'; exit 1"#,
             let args: Vec<&str> = printed.lines().collect();
             let tools = args.iter().position(|arg| *arg == "--tools").unwrap();
             assert_eq!(args[tools + 1], "none", "{args:?}");
-            assert!(args[tools + 2].starts_with("--"), "{args:?}");
-            assert_eq!(args.last(), Some(&"the-prompt"), "{args:?}");
+            assert!(args[tools + 2].starts_with('-'), "{args:?}");
+            assert!(args.ends_with(&["-p", "the-prompt"]), "{args:?}");
         }
+    }
+
+    /// As the real one does where a company manages the MCP servers.
+    const REFUSES_STRICT: &str = r#"for arg; do [ "$arg" = --strict-mcp-config ] && {
+echo 'You cannot use --strict-mcp-config when an enterprise MCP config is present' >&2; exit 1; }; done"#;
+
+    #[test]
+    fn claude_is_asked_again_when_it_refuses_the_option() {
+        let (_dir, binary) = fake_agent(&format!("{REFUSES_STRICT}\nprintf '%s\\n' \"$@\""));
+        let mut config = default_claude_config();
+        config.model = None;
+        let printed = call_claude(&binary, &config, "the-prompt").unwrap();
+        let args: Vec<&str> = printed.lines().collect();
+        assert_eq!(args, ["--tools", "none", "-p", "the-prompt"]);
+    }
+
+    #[test]
+    fn a_failure_without_the_option_is_the_one_logged() {
+        let script = format!("{REFUSES_STRICT}\necho 'Prompt is too long'; exit 1");
+        let error = name_with(AgentKind::Claude, &script).err().unwrap();
+        assert!(error.ends_with("; stdout: Prompt is too long"), "{error}");
+    }
+
+    #[test]
+    fn claude_is_asked_once_when_something_else_fails() {
+        let (dir, binary) = fake_agent(r#"echo x >> "$(dirname "$0")/calls"; exit 1"#);
+        assert!(call_claude(&binary, &default_claude_config(), "the-prompt").is_err());
+        let calls = std::fs::read_to_string(dir.path().join("calls")).unwrap();
+        assert_eq!(calls, "x\n");
     }
 
     #[test]

@@ -12,6 +12,10 @@ use std::process::Output;
 /// The most characters kept from each stream.
 const MAX_CHARS: usize = 300;
 
+/// The most bytes looked at in each stream, so that endless output cannot keep
+/// Allele busy. No real error comes near it.
+const MAX_BYTES: usize = 64 * 1024;
+
 /// How many words in a row must match the prompt before they are hidden. An
 /// error that shares this many with the task is hidden too: better a vague log
 /// line than one that quotes the task.
@@ -22,7 +26,8 @@ pub(super) fn describe(program: &str, output: &Output, prompt: &str) -> String {
     let mut line = format!("naming: {program} exited with {}", output.status);
     let mut printed = false;
     for (label, bytes) in [("stdout", &output.stdout), ("stderr", &output.stderr)] {
-        let text = clean(&String::from_utf8_lossy(bytes), prompt);
+        let start = &bytes[..bytes.len().min(MAX_BYTES)];
+        let text = clean(&String::from_utf8_lossy(start), prompt);
         if !text.is_empty() {
             line.push_str(&format!("; {label}: {text}"));
             printed = true;
@@ -50,8 +55,8 @@ fn clean(text: &str, prompt: &str) -> String {
     }
 }
 
-/// Without terminal colours and control characters, and with escaped line
-/// breaks as spaces, so that a prompt quoted as JSON still matches.
+/// Without terminal colours and control characters other than line breaks, and
+/// with escaped line breaks as real ones, so that a prompt quoted as JSON still matches.
 fn plain(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
@@ -65,29 +70,33 @@ fn plain(text: &str) -> String {
                     }
                 }
             }
-        } else if c.is_control() {
+        } else if c.is_control() && c != '\n' {
             out.push(' ');
         } else {
             out.push(c);
         }
     }
-    out.replace("\\n", " ")
+    out.replace("\\n", "\n")
         .replace("\\r", " ")
         .replace("\\t", " ")
 }
 
-/// Each word of `text`, in lower case, with its place.
+/// Each word of `text`, in lower case, with its place. Every letter outside
+/// ASCII counts as a word, because Chinese, Japanese and Thai put no spaces
+/// between theirs.
 fn words(text: &str) -> Vec<(Range<usize>, String)> {
     let mut found = Vec::new();
     let mut start = None;
     for (at, c) in text.char_indices().chain([(text.len(), ' ')]) {
-        match (c.is_alphanumeric(), start) {
-            (true, None) => start = Some(at),
-            (false, Some(from)) => {
-                found.push((from..at, text[from..at].to_lowercase()));
-                start = None;
-            }
-            _ => {}
+        if c.is_ascii_alphanumeric() {
+            start.get_or_insert(at);
+            continue;
+        }
+        if let Some(from) = start.take() {
+            found.push((from..at, text[from..at].to_lowercase()));
+        }
+        if c.is_alphanumeric() {
+            found.push((at..at + c.len_utf8(), c.to_lowercase().to_string()));
         }
     }
     found
@@ -127,24 +136,42 @@ fn hide_prompt(text: &str, prompt: &str) -> String {
     out
 }
 
+/// Hides each path from its root on. Folder names can hold spaces and commas,
+/// so a path in quotes ends at the closing quote, and any other one at a colon
+/// followed by a space or at the end of the line. That can hide words after it.
 fn hide_paths(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(start) = ["/Users/", "/Volumes/", "~/"]
-        .iter()
-        .filter_map(|root| rest.find(root))
-        .min()
-    {
-        out.push_str(&rest[..start]);
-        out.push_str("[path]");
-        let path = &rest[start..];
-        let end = path
-            .find(|c: char| c.is_whitespace() || "\"'`,;)".contains(c))
-            .unwrap_or(path.len());
-        rest = &path[end..];
+    let mut before = ' ';
+    let mut at = 0;
+    while let Some(c) = text[at..].chars().next() {
+        let rest = &text[at..];
+        if ["/Users/", "/Volumes/", "~/"]
+            .iter()
+            .any(|root| rest.starts_with(root))
+        {
+            out.push_str("[path]");
+            let line = &rest[..rest.find('\n').unwrap_or(rest.len())];
+            let end = if "\"'`".contains(before) {
+                closing_quote(line, before)
+            } else {
+                line.find(": ")
+            };
+            at += end.unwrap_or(line.len());
+            before = ' ';
+        } else {
+            out.push(c);
+            before = c;
+            at += c.len_utf8();
+        }
     }
-    out.push_str(rest);
     out
+}
+
+/// Where `quote` closes in `line`. One before a letter is an apostrophe.
+fn closing_quote(line: &str, quote: char) -> Option<usize> {
+    line.match_indices(quote)
+        .map(|(at, _)| at)
+        .find(|at| !line[at + 1..].starts_with(char::is_alphanumeric))
 }
 
 /// Hides an email address, or a key: `sk-…`, or 32 and more letters, digits,
@@ -218,15 +245,57 @@ mod tests {
     fn paths_addresses_and_keys_are_hidden() {
         assert_eq!(
             clean(
-                "cannot read \"/Users/sam/Sites/bakery/a.json\" or ~/notes, /Volumes/disk/b",
+                "cannot read \"/Users/sam/Sites/a.json\" or ~/notes: gone\nsee /Volumes/disk/b\nbye",
                 PROMPT
             ),
-            "cannot read \"[path]\" or [path], [path]"
+            "cannot read \"[path]\" or [path]: gone see [path] bye"
         );
         assert_eq!(clean("for <sam@example.com>", PROMPT), "for [email]");
         assert_eq!(clean("key=sk-made-up, no", PROMPT), "key=[key], no");
         let long = "a1".repeat(16);
         assert_eq!(clean(&format!("token:{long}."), PROMPT), "token:[key].");
+    }
+
+    #[test]
+    fn a_path_with_spaces_is_hidden_to_its_end() {
+        let path = "/Users/sam/Sam's Clients/Acme, Inc/a b.json";
+        for (error, logged) in [
+            (format!("open '{path}' failed"), "open '[path]' failed"),
+            (format!("open \"{path}\" failed"), "open \"[path]\" failed"),
+            (format!("{path}: no such file"), "[path]: no such file"),
+            (format!("cannot open {path}\nbye"), "cannot open [path] bye"),
+            (format!("cannot open '{path}"), "cannot open '[path]"),
+        ] {
+            assert_eq!(clean(&error, PROMPT), logged);
+        }
+    }
+
+    #[test]
+    fn a_prompt_without_spaces_is_hidden() {
+        for prompt in [
+            "面包店的订单按街道排序",
+            "パン屋の注文を並べ替える",
+            "เรียงคำสั่งซื้อ",
+        ] {
+            let task = format!("Task description:\n{prompt}");
+            let line = clean(&format!("cannot send {prompt}: refused"), &task);
+            assert_eq!(line, "cannot send [prompt]: refused");
+        }
+    }
+
+    #[test]
+    fn endless_output_is_read_only_in_part() {
+        use std::os::unix::process::ExitStatusExt;
+        let output = Output {
+            status: std::process::ExitStatus::from_raw(256),
+            stdout: [vec![b' '; MAX_BYTES], b"too late".to_vec()].concat(),
+            stderr: "~/a: ".repeat(400_000).into_bytes(),
+        };
+        let started = std::time::Instant::now();
+        let line = describe("claude", &output, PROMPT);
+        assert!(!line.contains("too late"), "{line}");
+        assert!(line.contains("stderr: [path]: [path]"), "{line}");
+        assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
     }
 
     #[test]

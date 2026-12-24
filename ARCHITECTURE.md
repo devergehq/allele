@@ -969,7 +969,7 @@ This is the spawn half of §7.8; neither half is sufficient alone, and
 before DEV-947 only the flag half existed. The naming calls
 (`naming::call_claude`, `call_opencode`) are the weakest case for the
 rule and follow it anyway: one shot, no session, and `claude` runs
-`--tools none --strict-mcp-config`. But `opencode run` carries no such restriction and is
+`--tools none`, normally without the user's MCP servers. But `opencode run` carries no such restriction and is
 safe only while nothing registers an `allele` MCP server with opencode —
 which is the same temporary accident this section says the opencode
 adapter should not rely on. The external editor command is the one
