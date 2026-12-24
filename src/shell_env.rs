@@ -1,23 +1,75 @@
-//! Login-shell PATH resolution (DEV-16, corrected in DEV-424).
+//! The environment Allele hands to everything it starts (DEV-16, DEV-424,
+//! DEV-1538).
 //!
-//! When Allele is launched from Finder/Dock/Spotlight it inherits launchd's
-//! minimal GUI environment, so every embedded `claude` session — and
-//! everything those sessions spawn (hooks, `gh`, `cargo`, `locus`) — can't
-//! find user-installed tools. The fix is the same one VS Code and Zed use:
-//! ask the user's login shell for its PATH once at startup and adopt it
-//! process-wide before anything spawns.
+//! Launched from Finder/Dock/Spotlight, Allele inherits launchd's minimal GUI
+//! environment, so every session, and everything a session spawns, would lack
+//! whatever the user's rc files export. The fix is the one VS Code and Zed
+//! use: ask the user's login shell once at startup and adopt the answer
+//! process-wide before anything spawns. From then on every child inherits it.
 //!
-//! The subtlety is telling the two launch styles apart. launchd's PATH is not
-//! the bare `/usr/bin:/bin:/usr/sbin:/sbin` you might expect — `path_helper`
-//! builds it from `/etc/paths` and `/etc/paths.d/*`, and `/usr/local/bin` is
-//! line 1 of stock `/etc/paths`. So the presence of any particular system
-//! directory says nothing about how we were launched. What distinguishes a
-//! terminal launch is an entry `path_helper` could never have produced: those
-//! can only come from a shell rc.
+//! Layers, each overriding the one before:
+//!
+//! 1. what Allele was started with;
+//! 2. the login shell's environment (`shell_env` in `settings.json`);
+//! 3. the files in `env_files`, in order;
+//! 4. the project's `env` and `path_prepend` (`config::ProjectEnv`);
+//! 5. what the terminal and the agent adapter set (`terminal::pty_terminal`).
+//!
+//! This module owns 1 to 3. They are read once, at launch.
+//!
+//! **Values are secrets.** Nothing here may put one in a log line or an error,
+//! and that includes a panic: `std::env::set_var` prints the value when it
+//! panics, so everything is checked by [`is_settable`] first.
+//!
+//! # Telling the launch styles apart
+//!
+//! launchd's PATH is not the bare `/usr/bin:/bin:/usr/sbin:/sbin` you might
+//! expect — `path_helper` builds it from `/etc/paths` and `/etc/paths.d/*`,
+//! and `/usr/local/bin` is line 1 of stock `/etc/paths`. So the presence of
+//! any particular system directory says nothing about how we were launched. An
+//! entry `path_helper` could never have produced can only come from a shell rc.
+//!
+//! That alone is not enough for the whole environment. An in-app update
+//! reopens Allele through a helper that inherits the *old* process's
+//! environment, enriched PATH included, and `launchctl setenv PATH` does the
+//! same for every GUI app. Neither has a `TERM`, and every terminal sets one,
+//! so a missing `TERM` also means "not from a terminal".
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::ffi::{OsStr, OsString};
+use std::os::fd::AsRawFd;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
-use tracing::{info, warn};
+
+use serde::{Deserialize, Serialize};
+use tracing::{debug, info, warn};
+
+type Env = BTreeMap<OsString, OsString>;
+
+/// How long the login shell may take before Allele starts without it.
+const SHELL_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Most output the login shell may produce. The kernel refuses to start a
+/// process with more than 1 MB of environment, so this is only ever a runaway
+/// rc file.
+const MAX_OUTPUT: usize = 16 * 1024 * 1024;
+
+/// `shell_env` in `settings.json`: how much to take from the login shell.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShellEnvMode {
+    /// Every variable the login shell exports.
+    #[default]
+    Login,
+    /// Only PATH, and only when the inherited one is launchd's (DEV-16).
+    PathOnly,
+    /// Nothing; the login shell is not run.
+    Off,
+}
 
 /// The files `path_helper` reads to assemble a stock macOS PATH.
 const PATH_HELPER_FILE: &str = "/etc/paths";
@@ -84,73 +136,514 @@ fn looks_launchd_bare(path: &str) -> bool {
     is_stock_only(path, &stock_system_dirs())
 }
 
-/// Ask the user's login shell for its PATH, waiting at most `timeout`.
-/// Returns None on spawn failure, timeout, or empty output.
-fn query_login_shell_path(timeout: Duration) -> Option<String> {
-    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_string());
-    let mut child = std::process::Command::new(&shell)
-        // -i so ~/.zshrc-style rc files run, -l for the login profile
-        // chain (path_helper lives there on macOS).
-        .args(["-ilc", r#"command printf "%s" "$PATH""#])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .map_err(|e| warn!("login-shell PATH probe failed to spawn {shell}: {e}"))
-        .ok()?;
+/// Variables that say which Claude Code session a process belongs to.
+const CLAUDE_SESSION_VARS: &[&str] = &[
+    "AI_AGENT",
+    "CLAUDECODE",
+    "CLAUDE_CODE_CHILD_SESSION",
+    "CLAUDE_CODE_ENTRYPOINT",
+    "CLAUDE_CODE_MESSAGING_SOCKET",
+    "CLAUDE_CODE_MESSAGING_TOKEN",
+    "CLAUDE_CODE_SESSION_ID",
+    "CLAUDE_EFFORT",
+    "CLAUDE_PID",
+    "CLAUDE_PROJECT_DIR",
+];
 
-    let deadline = Instant::now() + timeout;
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) if status.success() => break,
-            Ok(Some(status)) => {
-                warn!("login-shell PATH probe exited with {status}");
-                return None;
-            }
-            Ok(None) => {
-                if Instant::now() >= deadline {
-                    warn!("login-shell PATH probe timed out after {timeout:?}; killing");
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return None;
-                }
-                std::thread::sleep(Duration::from_millis(25));
-            }
-            Err(e) => {
-                warn!("login-shell PATH probe wait error: {e}");
-                return None;
-            }
-        }
-    }
+/// Variables that describe one shell or one terminal, not the user's setup.
+/// The probe has neither, so its answers would be wrong everywhere else.
+const TERMINAL_VARS: &[&str] = &[
+    "COLUMNS",
+    "GPG_TTY",
+    "LINES",
+    "OLDPWD",
+    "PWD",
+    "SHLVL",
+    "TERM",
+    "TERM_PROGRAM",
+    "TERM_PROGRAM_VERSION",
+    "TERM_SESSION_ID",
+    "TTY",
+    "_",
+];
 
-    let mut out = String::new();
-    use std::io::Read;
-    child.stdout.take()?.read_to_string(&mut out).ok()?;
-    // Interactive shells can print banners; PATH is the last line.
-    let path = out.lines().last()?.trim().to_string();
-    (!path.is_empty() && path.contains(':')).then_some(path)
+/// True for a variable neither the shell nor an env file may set.
+///
+/// `ALLELE_*` says which instance this is (`paths::HOME_ENV`), and `HOME` is
+/// what every path is compared with after the data root was already chosen, so
+/// a different answer now would leave the app and its children disagreeing.
+fn is_reserved(name: &OsStr) -> bool {
+    name.as_bytes().starts_with(b"ALLELE_")
+        || name == "HOME"
+        || TERMINAL_VARS.iter().any(|v| name == *v)
+        || CLAUDE_SESSION_VARS.iter().any(|v| name == *v)
 }
 
-/// Adopt the login shell's PATH when the inherited environment is
-/// launchd-bare. Must run before anything spawns (PTYs, git checks,
-/// agent detection) so every child inherits the fixed value.
-pub fn fix_launchd_path() {
-    let current = std::env::var("PATH").unwrap_or_default();
-    if !looks_launchd_bare(&current) {
-        return; // terminal launch — leave the environment alone
+/// True when `std::env::set_var` accepts the pair. It panics otherwise, with
+/// the value in the message.
+fn is_settable(name: &OsStr, value: &OsStr) -> bool {
+    let name = name.as_bytes();
+    !name.is_empty()
+        && !name.contains(&b'=')
+        && !name.contains(&0)
+        && !value.as_bytes().contains(&0)
+}
+
+/// The names of an outer Claude Code session's variables in `env`.
+///
+/// Allele started from inside a session (an agent testing a build) inherits
+/// that session's identity, and every agent it opened would claim it. When a
+/// session is there, every `CLAUDE_CODE_*` goes, because the list of what
+/// Claude Code sets grows with its releases. Without one they are the user's
+/// own configuration and stay.
+fn outer_session_vars(env: &Env) -> Vec<OsString> {
+    let nested = ["CLAUDECODE", "CLAUDE_CODE_SESSION_ID"]
+        .iter()
+        .any(|v| env.contains_key(OsStr::new(v)));
+    if !nested {
+        return Vec::new();
     }
-    match query_login_shell_path(Duration::from_secs(3)) {
-        Some(resolved) if resolved != current => {
-            info!(
-                "launchd-bare PATH detected; adopting login-shell PATH \
-                 ({} entries -> {})",
-                current.split(':').count(),
-                resolved.split(':').count(),
-            );
-            std::env::set_var("PATH", resolved);
+    env.keys()
+        .filter(|name| {
+            name.as_bytes().starts_with(b"CLAUDE_CODE_")
+                || CLAUDE_SESSION_VARS.iter().any(|v| *name == v)
+        })
+        .cloned()
+        .collect()
+}
+
+// ── Layer 2: the login shell ──────────────────────────────────────
+
+fn find(haystack: &[u8], needle: &[u8], from: usize) -> Option<usize> {
+    haystack
+        .get(from..)?
+        .windows(needle.len())
+        .position(|w| w == needle)
+        .map(|i| i + from)
+}
+
+/// Run `shell` as an interactive login shell with exactly `env`, and return
+/// the environment it ends up with. Takes at most `timeout`. An error never
+/// carries any of the shell's output.
+fn probe_login_shell(shell: &OsStr, env: &Env, timeout: Duration) -> Result<Env, String> {
+    // rc files print banners, and `env -0` alone cannot be told from one.
+    let mark = format!("allele-env-{}", uuid::Uuid::new_v4());
+    let script =
+        format!("command printf '%s' '{mark}'; /usr/bin/env -0; command printf '%s' '{mark}'");
+    let mut command = Command::new(shell);
+    command
+        // -i so ~/.zshrc-style rc files run, -l for the login profile
+        // chain (path_helper lives there on macOS).
+        .args(["-ilc", &script])
+        .env_clear()
+        .envs(env)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    // SAFETY: setsid is async-signal-safe and touches no memory. A session of
+    // its own keeps an interactive shell away from the terminal Allele may
+    // have been started from, and makes the shell a group leader, so a timeout
+    // can stop what the rc file started too.
+    unsafe {
+        command.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
+    let mut child = command
+        .spawn()
+        .map_err(|e| format!("{} did not start: {e}", shell.to_string_lossy()))?;
+
+    let result = match child.stdout.take() {
+        Some(stdout) => read_marked(stdout, mark.as_bytes(), timeout),
+        None => Err("its output could not be read".to_string()),
+    };
+    if result.is_err() {
+        // SAFETY: the child has not been waited on, so its pid, which is also
+        // its group's id, cannot have been reused.
+        unsafe {
+            libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL);
         }
-        Some(_) => info!("launchd-bare PATH detected but login shell agrees; leaving as-is"),
-        None => warn!("launchd-bare PATH detected but login-shell probe failed; PATH unchanged"),
+    }
+    // Never waited for here: a shell can print everything and then hang in a
+    // logout hook.
+    crate::proc::reap(child);
+
+    let env = parse_env(&result?);
+    if env.get(OsStr::new("PATH")).is_none_or(|p| p.is_empty()) {
+        return Err("it reported no PATH".to_string());
+    }
+    Ok(env)
+}
+
+/// Read `stdout` up to the second `mark` and return what lies between the two.
+///
+/// Stops at the mark, not at the end of the pipe: a background process an rc
+/// file started can hold the pipe open for as long as it lives.
+fn read_marked(
+    mut stdout: std::process::ChildStdout,
+    mark: &[u8],
+    timeout: Duration,
+) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+
+    let deadline = Instant::now() + timeout;
+    let mut out: Vec<u8> = Vec::new();
+    let mut start: Option<usize> = None;
+    let mut chunk = vec![0u8; 64 * 1024];
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(format!("it took longer than {timeout:?}"));
+        }
+        let mut fd = libc::pollfd {
+            fd: stdout.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: one valid pollfd, for the length of the call.
+        let ready = unsafe { libc::poll(&mut fd, 1, left.as_millis().max(1) as libc::c_int) };
+        if ready < 0 {
+            let e = std::io::Error::last_os_error();
+            if e.kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(format!("waiting for it failed: {e}"));
+        }
+        if ready == 0 {
+            continue;
+        }
+        let n = match stdout.read(&mut chunk) {
+            Ok(0) => return Err("it ended before reporting its environment".to_string()),
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(format!("reading from it failed: {e}")),
+        };
+        // A mark can straddle two reads.
+        let rescan = out.len().saturating_sub(mark.len());
+        out.extend_from_slice(&chunk[..n]);
+        if start.is_none() {
+            start = find(&out, mark, rescan).map(|i| i + mark.len());
+        }
+        if let Some(start) = start {
+            if let Some(end) = find(&out, mark, rescan.max(start)) {
+                return Ok(out[start..end].to_vec());
+            }
+        }
+        if out.len() > MAX_OUTPUT {
+            return Err("it printed too much".to_string());
+        }
+    }
+}
+
+/// Parse `env -0` output.
+fn parse_env(bytes: &[u8]) -> Env {
+    bytes
+        .split(|b| *b == 0)
+        .filter_map(|entry| {
+            let eq = entry.iter().position(|b| *b == b'=')?;
+            Some((
+                OsString::from_vec(entry[..eq].to_vec()),
+                OsString::from_vec(entry[eq + 1..].to_vec()),
+            ))
+        })
+        .collect()
+}
+
+/// `path` with every repeated entry dropped but its first. The search order is
+/// unchanged. An rc file that prepends to a PATH which already went through it
+/// (see the module docs on updates) lists its directories twice.
+fn dedupe_path(path: &OsStr) -> OsString {
+    let mut seen = HashSet::new();
+    let entries: Vec<&[u8]> = path
+        .as_bytes()
+        .split(|b| *b == b':')
+        .filter(|entry| seen.insert(*entry))
+        .collect();
+    OsString::from_vec(entries.join(&b':'))
+}
+
+/// What layer 2 changes in `inherited`.
+fn login_shell_layer(mode: ShellEnvMode, inherited: &Env, timeout: Duration) -> Env {
+    let path = inherited.get(OsStr::new("PATH"));
+    let bare_path = looks_launchd_bare(&path.map(|p| p.to_string_lossy()).unwrap_or_default());
+    let wanted = match mode {
+        ShellEnvMode::Off => false,
+        ShellEnvMode::PathOnly => bare_path,
+        ShellEnvMode::Login => bare_path || !inherited.contains_key(OsStr::new("TERM")),
+    };
+    if !wanted {
+        return Env::new();
+    }
+
+    let shell = inherited
+        .get(OsStr::new("SHELL"))
+        .cloned()
+        .unwrap_or_else(|| "/bin/zsh".into());
+    let started = Instant::now();
+    let mut reported = match probe_login_shell(&shell, inherited, timeout) {
+        Ok(env) => env,
+        Err(why) => {
+            warn!(
+                "the login shell's environment was not loaded: {why}. Sessions get only what \
+                 Allele was started with, so tools and keys set in shell startup files will be \
+                 missing. Fix the startup files, or see `shell_env` and `env_files` in \
+                 settings.json, then restart Allele"
+            );
+            return Env::new();
+        }
+    };
+    if mode == ShellEnvMode::PathOnly {
+        reported.retain(|name, _| name == "PATH");
+    } else if let Some(path) = reported.get_mut(OsStr::new("PATH")) {
+        *path = dedupe_path(path);
+    }
+    reported.retain(|name, value| {
+        !is_reserved(name) && is_settable(name, value) && inherited.get(name) != Some(value)
+    });
+    info!(
+        "login shell read in {:?}: {} variables added or changed",
+        started.elapsed(),
+        reported.len()
+    );
+    debug!("from the login shell: {}", names(&reported));
+    reported
+}
+
+fn names(env: &Env) -> String {
+    env.keys()
+        .map(|name| name.to_string_lossy())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+// ── Layer 3: env files ────────────────────────────────────────────
+
+/// Parse an env file: `NAME=value` lines, each optionally after `export`.
+///
+/// Quotes, backslashes and comments work as in a shell, and a quoted value may
+/// span lines. Nothing is run or expanded: a value that needs that is refused
+/// rather than passed on as its literal text. Returns the variables in file
+/// order, and what was refused, by line and never by value.
+fn parse_env_file(text: &str) -> (Vec<(String, String)>, Vec<String>) {
+    let mut vars = Vec::new();
+    let mut problems = Vec::new();
+    let mut rest = text.strip_prefix('\u{feff}').unwrap_or(text);
+    while !rest.is_empty() {
+        let line_no = text[..text.len() - rest.len()].matches('\n').count() + 1;
+        let line = rest.split('\n').next().unwrap_or_default();
+        let after_line = &rest[(line.len() + 1).min(rest.len())..];
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            rest = after_line;
+            continue;
+        }
+        match parse_assignment(rest) {
+            Ok((name, value, after)) => {
+                vars.push((name, value));
+                rest = after;
+            }
+            Err(why) => {
+                problems.push(format!("line {line_no}: {why}"));
+                rest = after_line;
+            }
+        }
+    }
+    (vars, problems)
+}
+
+/// Parse one assignment at the start of `text`, returning what follows it.
+fn parse_assignment(text: &str) -> Result<(String, String, &str), String> {
+    const NOT_ONE: &str = "not a NAME=value line";
+    let line = text.split('\n').next().unwrap_or_default();
+    let eq = line.find('=').ok_or(NOT_ONE)?;
+    let name = line[..eq].trim();
+    let name = name
+        .strip_prefix("export")
+        .filter(|n| n.starts_with([' ', '\t']))
+        .unwrap_or(name)
+        .trim();
+    let valid = name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if !valid {
+        // Not quoted back: a stray `=` can put anything in front of it.
+        return Err(NOT_ONE.to_string());
+    }
+    let fail = |why: &str| Err(format!("{name}: {why}"));
+    const EXPANSION: &str =
+        "shell expansion is not supported; put the value in single quotes to use it as written";
+
+    let body = text[eq + 1..].trim_start_matches([' ', '\t']);
+    if body.starts_with('~') {
+        return fail(EXPANSION);
+    }
+    let expands = |next: Option<&char>| {
+        next.is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '{' | '('))
+    };
+    let mut value = String::new();
+    let mut quote: Option<char> = None;
+    let mut chars = body.chars().peekable();
+    let mut used = 0;
+    while let Some(&c) = chars.peek() {
+        if quote.is_none() && matches!(c, ' ' | '\t' | '\r' | '\n') {
+            break;
+        }
+        chars.next();
+        used += c.len_utf8();
+        match (quote, c) {
+            (Some('\''), '\'') | (Some('"'), '"') => quote = None,
+            (Some('\''), _) => value.push(c),
+            (None, '\'' | '"') => quote = Some(c),
+            (_, '\\') => {
+                let Some(next) = chars.next() else {
+                    return fail("ends in a backslash");
+                };
+                used += next.len_utf8();
+                match (quote, next) {
+                    (_, '\n') => {}
+                    (Some(_), '"' | '\\' | '$' | '`') | (None, _) => value.push(next),
+                    (Some(_), _) => value.extend(['\\', next]),
+                }
+            }
+            (_, '`') => return fail(EXPANSION),
+            (_, '$') if expands(chars.peek()) => return fail(EXPANSION),
+            (None, ';') => return fail("one assignment per line; quote a value containing `;`"),
+            _ => value.push(c),
+        }
+    }
+    if quote.is_some() {
+        return fail("a quote is never closed");
+    }
+    let after = &body[used..];
+    let tail = after.split('\n').next().unwrap_or_default();
+    if !(tail.trim().is_empty() || tail.trim_start().starts_with('#')) {
+        return fail("text after the value; quote a value containing spaces");
+    }
+    let after = &after[(tail.len() + 1).min(after.len())..];
+    Ok((name.to_string(), value, after))
+}
+
+/// `~/…` against the user's real home, else an absolute path as it is.
+fn env_file_path(entry: &str, home: Option<&Path>) -> Result<PathBuf, &'static str> {
+    let entry = entry.trim();
+    if let Some(rest) = entry.strip_prefix("~/") {
+        return home
+            .map(|h| h.join(rest))
+            .ok_or("there is no home directory");
+    }
+    let path = PathBuf::from(entry);
+    if path.is_absolute() {
+        Ok(path)
+    } else {
+        Err("the path must start with / or ~/")
+    }
+}
+
+/// What the files in `entries` set, a later file overriding an earlier one.
+/// A file that cannot be used is logged and skipped.
+fn env_files_layer(entries: &[String], home: Option<&Path>) -> Env {
+    let mut out = Env::new();
+    for (i, entry) in entries.iter().enumerate() {
+        let path = match env_file_path(entry, home) {
+            Ok(path) => path,
+            Err(why) => {
+                // Not quoted back: it may be a NAME=value pasted here by mistake.
+                warn!("env_files entry {} skipped: {why}", i + 1);
+                continue;
+            }
+        };
+        let text = std::fs::metadata(&path)
+            .map_err(|e| e.to_string())
+            .and_then(|meta| {
+                // Opening a named pipe waits for a writer, possibly forever.
+                if !meta.is_file() {
+                    return Err("not a regular file".to_string());
+                }
+                std::fs::read_to_string(&path).map_err(|e| e.to_string())
+            });
+        let text = match text {
+            Ok(text) => text,
+            Err(why) => {
+                warn!("env file {entry} skipped: {why}");
+                continue;
+            }
+        };
+        let (vars, problems) = parse_env_file(&text);
+        for problem in problems {
+            warn!("env file {entry}, {problem}");
+        }
+        let mut taken = Env::new();
+        for (name, value) in vars {
+            let (name, value) = (OsString::from(name), OsString::from(value));
+            if is_reserved(&name) || !is_settable(&name, &value) {
+                warn!(
+                    "env file {entry}: {} cannot be set from a file; ignored",
+                    name.to_string_lossy()
+                );
+                continue;
+            }
+            taken.insert(name, value);
+        }
+        info!("env file {entry}: {} variables", taken.len());
+        debug!("from env file {entry}: {}", names(&taken));
+        out.append(&mut taken);
+    }
+    out
+}
+
+// ── Applying it ───────────────────────────────────────────────────
+
+/// What layers 2 and 3 change in `inherited`.
+fn resolve(
+    inherited: &Env,
+    mode: ShellEnvMode,
+    env_files: &[String],
+    home: Option<&Path>,
+    timeout: Duration,
+) -> Env {
+    let mut changes = login_shell_layer(mode, inherited, timeout);
+    changes.append(&mut env_files_layer(env_files, home));
+    changes
+}
+
+static LAUNCH_ENV: OnceLock<Env> = OnceLock::new();
+
+/// Load the environment into this process. Call once from `main`, before
+/// anything spawns (PTYs, git checks, agent detection) and before any window
+/// opens: it can take as long as [`SHELL_TIMEOUT`].
+pub fn load(mode: ShellEnvMode, env_files: &[String]) {
+    let mut inherited: Env = std::env::vars_os().collect();
+    let outer = outer_session_vars(&inherited);
+    if !outer.is_empty() {
+        info!(
+            "started from inside a Claude Code session; dropping {} of its variables",
+            outer.len()
+        );
+    }
+    for name in outer {
+        std::env::remove_var(&name);
+        inherited.remove(&name);
+    }
+
+    let changes = resolve(
+        &inherited,
+        mode,
+        env_files,
+        dirs::home_dir().as_deref(),
+        SHELL_TIMEOUT,
+    );
+    let _ = LAUNCH_ENV.set(inherited);
+    for (name, value) in changes {
+        std::env::set_var(name, value);
+    }
+}
+
+/// Give `command`, which reopens Allele, the environment this process was
+/// launched with. The reopened app reads layers 2 and 3 afresh; handing it
+/// this process's would keep variables the user has since removed.
+pub(crate) fn as_launched(command: &mut Command) {
+    if let Some(env) = LAUNCH_ENV.get() {
+        command.env_clear().envs(env);
     }
 }
 
@@ -228,12 +721,444 @@ mod tests {
         assert!(looks_launchd_bare(&path));
     }
 
+    // ── The login shell, run for real against made-up homes ───────────
+
+    /// Long enough for a loaded machine; the timeout tests pass their own.
+    const PATIENT: Duration = Duration::from_secs(30);
+    const STOCK_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
+
+    fn env(pairs: &[(&str, &str)]) -> Env {
+        pairs.iter().map(|(k, v)| (k.into(), v.into())).collect()
+    }
+
+    fn get<'a>(env: &'a Env, name: &str) -> Option<&'a str> {
+        env.get(OsStr::new(name)).and_then(|v| v.to_str())
+    }
+
+    /// A home whose `rc` file holds `text`, and what launchd would hand an app
+    /// started by its owner.
+    fn home(shell: &str, rc: &str, text: &str) -> (tempfile::TempDir, Env) {
+        let dir = tempfile::tempdir().expect("temp home");
+        std::fs::write(dir.path().join(rc), text).expect("write rc file");
+        let inherited = env(&[
+            ("HOME", dir.path().to_str().expect("utf-8 temp path")),
+            ("PATH", STOCK_PATH),
+            ("SHELL", shell),
+        ]);
+        (dir, inherited)
+    }
+
+    fn zsh_home(zshrc: &str) -> (tempfile::TempDir, Env) {
+        home("/bin/zsh", ".zshrc", zshrc)
+    }
+
+    fn login(inherited: &Env) -> Env {
+        login_shell_layer(ShellEnvMode::Login, inherited, PATIENT)
+    }
+
     #[test]
-    fn probe_returns_a_plausible_path() {
-        // Runs the real login shell; generous timeout for CI-ish envs.
-        if let Some(p) = query_login_shell_path(Duration::from_secs(5)) {
-            assert!(p.contains(':'));
-            assert!(p.split(':').any(|e| e == "/usr/bin"));
+    fn everything_the_rc_file_exports_is_loaded() {
+        let (_home, inherited) = zsh_home(
+            "echo a banner\n\
+             export MADE_UP_TOKEN='two\nlines = here'\n\
+             export PATH=\"/made/up/bin:$PATH\"\n\
+             NOT_EXPORTED=1\n",
+        );
+        let got = login(&inherited);
+        assert_eq!(get(&got, "MADE_UP_TOKEN"), Some("two\nlines = here"));
+        assert!(get(&got, "PATH").is_some_and(|p| p.starts_with("/made/up/bin:")));
+        assert_eq!(get(&got, "NOT_EXPORTED"), None);
+    }
+
+    #[test]
+    fn bash_is_read_too() {
+        let (_home, inherited) = home("/bin/bash", ".bash_profile", "export MADE_UP=yes\n");
+        assert_eq!(get(&login(&inherited), "MADE_UP"), Some("yes"));
+    }
+
+    #[test]
+    fn an_environment_larger_than_a_pipe_buffer_is_read() {
+        let (_home, inherited) =
+            zsh_home("export BIG=\"$(/usr/bin/head -c 200000 /dev/zero | /usr/bin/tr '\\0' x)\"\n");
+        assert_eq!(get(&login(&inherited), "BIG").map(str::len), Some(200_000));
+    }
+
+    #[test]
+    fn a_background_process_holding_the_pipe_does_not_hold_up_the_launch() {
+        let (_home, inherited) = zsh_home("/bin/sleep 20 &!\nexport MADE_UP=yes\n");
+        let started = Instant::now();
+        assert_eq!(get(&login(&inherited), "MADE_UP"), Some("yes"));
+        assert!(started.elapsed() < Duration::from_secs(15));
+    }
+
+    #[test]
+    fn a_hung_rc_file_costs_the_timeout_and_is_stopped() {
+        let (home, inherited) =
+            zsh_home("export MADE_UP=yes\necho $$ > \"$HOME/pid\"\n/bin/sleep 60\n");
+        let started = Instant::now();
+        let got = login_shell_layer(ShellEnvMode::Login, &inherited, Duration::from_secs(3));
+        assert!(started.elapsed() < Duration::from_secs(10));
+        assert!(got.is_empty(), "a half-read environment is not used");
+
+        let pid: libc::pid_t = std::fs::read_to_string(home.path().join("pid"))
+            .expect("the rc file ran")
+            .trim()
+            .parse()
+            .expect("a pid");
+        // Signal 0 to the group: gone only once the shell and its `sleep` are.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while unsafe { libc::kill(-pid, 0) } == 0 {
+            assert!(Instant::now() < deadline, "the hung shell was left running");
+            std::thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    #[test]
+    fn a_shell_that_fails_or_does_not_exist_changes_nothing() {
+        let (_home, inherited) = zsh_home("exit 1\n");
+        assert!(login(&inherited).is_empty());
+        let (_home, inherited) = home("/nonexistent/shell", ".zshrc", "");
+        assert!(login(&inherited).is_empty());
+    }
+
+    #[test]
+    fn what_belongs_to_allele_a_session_or_a_terminal_is_not_taken() {
+        let (_home, inherited) = zsh_home(
+            "export ALLELE_HOME=/elsewhere CLAUDE_CODE_SESSION_ID=x CLAUDECODE=1 \
+             TERM=dumb GPG_TTY=x CLAUDE_CODE_USE_BEDROCK=1\n\
+             export HOME=/elsewhere\n",
+        );
+        let got = login(&inherited);
+        // The user's own Claude Code configuration is theirs to export.
+        assert_eq!(get(&got, "CLAUDE_CODE_USE_BEDROCK"), Some("1"));
+        let reserved: Vec<_> = got.keys().filter(|name| is_reserved(name)).collect();
+        assert!(reserved.is_empty(), "{reserved:?}");
+    }
+
+    #[test]
+    fn off_and_path_only_take_no_more_than_they_say() {
+        let rc = "touch \"$HOME/ran\"\nexport MADE_UP=yes PATH=\"/made/up/bin:$PATH\"\n";
+        let (home, mut inherited) = zsh_home(rc);
+        let ran = home.path().join("ran");
+        let layer = |mode, env: &Env| login_shell_layer(mode, env, PATIENT);
+
+        assert!(layer(ShellEnvMode::Off, &inherited).is_empty());
+        assert!(!ran.exists(), "off must not run the shell");
+
+        let got = layer(ShellEnvMode::PathOnly, &inherited);
+        assert_eq!(names(&got), "PATH");
+        std::fs::remove_file(&ran).expect("the shell ran");
+
+        // DEV-16 looks at nothing but PATH.
+        inherited.insert("PATH".into(), "/made/up/bin:/usr/bin:/bin".into());
+        assert!(layer(ShellEnvMode::PathOnly, &inherited).is_empty());
+        assert!(!ran.exists());
+    }
+
+    #[test]
+    fn a_terminal_launch_is_left_alone_and_an_update_relaunch_is_not() {
+        let (home, mut inherited) =
+            zsh_home("touch \"$HOME/ran\"\nexport MADE_UP=new PATH=\"/made/up/bin:$PATH\"\n");
+        inherited.insert("PATH".into(), "/made/up/bin:/usr/bin:/bin".into());
+        inherited.insert("MADE_UP".into(), "old".into());
+
+        // Reopened by the updater: a shell's PATH, but no terminal.
+        let got = login(&inherited);
+        assert_eq!(get(&got, "MADE_UP"), Some("new"));
+        let path = get(&got, "PATH")
+            .or(get(&inherited, "PATH"))
+            .unwrap_or_default();
+        assert_eq!(path.matches("/made/up/bin").count(), 1, "{path}");
+        std::fs::remove_file(home.path().join("ran")).expect("the shell ran");
+
+        inherited.insert("TERM".into(), "xterm-256color".into());
+        assert!(login(&inherited).is_empty());
+        assert!(!home.path().join("ran").exists());
+    }
+
+    #[test]
+    fn dedupe_keeps_the_first_of_each_entry_in_order() {
+        assert_eq!(dedupe_path(OsStr::new("/a:/b:/a:/c:/b")), "/a:/b:/c");
+    }
+
+    #[test]
+    fn an_outer_session_is_dropped_and_a_users_own_settings_are_not() {
+        let own = env(&[("CLAUDE_CODE_USE_BEDROCK", "1"), ("PATH", "/bin")]);
+        assert!(outer_session_vars(&own).is_empty());
+
+        let nested = env(&[
+            ("CLAUDECODE", "1"),
+            ("CLAUDE_CODE_SESSION_ID", "x"),
+            ("CLAUDE_CODE_SOMETHING_NEW", "x"),
+            ("CLAUDE_PROJECT_DIR", "/x"),
+            ("CLAUDE_CONFIG_DIR", "/x"),
+            ("PATH", "/bin"),
+        ]);
+        assert_eq!(
+            outer_session_vars(&nested),
+            [
+                "CLAUDECODE",
+                "CLAUDE_CODE_SESSION_ID",
+                "CLAUDE_CODE_SOMETHING_NEW",
+                "CLAUDE_PROJECT_DIR"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_pair_that_would_panic_is_never_set() {
+        for (name, value) in [("", "x"), ("A=B", "x"), ("A\0", "x"), ("A", "x\0")] {
+            assert!(!is_settable(OsStr::new(name), OsStr::new(value)));
+        }
+        assert!(is_settable(OsStr::new("A"), OsStr::new("")));
+    }
+
+    // ── Env files ─────────────────────────────────────────────────────
+
+    #[test]
+    fn env_file_values_read_as_a_shell_would_read_them() {
+        let text = concat!(
+            "# a comment\n",
+            "\n",
+            "A=plain\r\n",
+            "export B='single $HOME `x` \\n'  # comment\n",
+            "\texport\tC=\"double \\\"quoted\\\" \\$HOME \\n\"\n",
+            "D=http://example.test/?a=1&b=#c\n",
+            "E=\n",
+            "F='two\n",
+            "lines'\n",
+            "G=a\\ b'c'\"d\"\n",
+            "H=cost$\n",
+            "I = spaced\n",
+            "A=again",
+        );
+        let (vars, problems) = parse_env_file(text);
+        assert_eq!(problems, Vec::<String>::new());
+        let vars: Vec<(&str, &str)> = vars.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        assert_eq!(
+            vars,
+            [
+                ("A", "plain"),
+                ("B", "single $HOME `x` \\n"),
+                ("C", "double \"quoted\" $HOME \\n"),
+                ("D", "http://example.test/?a=1&b=#c"),
+                ("E", ""),
+                ("F", "two\nlines"),
+                ("G", "a bcd"),
+                ("H", "cost$"),
+                ("I", "spaced"),
+                ("A", "again"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_line_that_cannot_be_honoured_is_refused_by_number_and_costs_only_itself() {
+        for bad in [
+            "BAD=$SECRET",
+            "BAD=\"x${SECRET}\"",
+            "BAD=$(SECRET)",
+            "BAD=`SECRET`",
+            "BAD=~/SECRET",
+            "BAD=two SECRET",
+            "BAD=SECRET; export C=2",
+            "BAD='SECRET",
+            "BAD=SECRET\\",
+            "source SECRET",
+            "SECRET-x=1",
+            "export SECRET",
+        ] {
+            let (vars, problems) = parse_env_file(&format!("A=1\n{bad}\nZ=2\n"));
+            // A trailing backslash joins the next line, as in a shell.
+            if !bad.ends_with('\\') {
+                assert_eq!(vars.len(), 2, "{bad}");
+                assert_eq!(problems.len(), 1, "{bad}");
+                assert!(problems[0].starts_with("line 2: "), "{bad}: {problems:?}");
+            }
+            assert!(!problems.concat().contains("SECRET"), "{problems:?}");
+        }
+    }
+
+    #[test]
+    fn env_files_apply_in_order_over_the_shell_and_a_bad_one_is_skipped() {
+        let (home, inherited) = zsh_home("export FROM_SHELL=shell FIRST=shell BOTH=shell\n");
+        let write = |name: &str, text: &str| {
+            std::fs::write(home.path().join(name), text).expect("write env file");
+        };
+        write("one.env", "export FIRST=one\nexport BOTH=one\n");
+        write(
+            "two.env",
+            "BOTH=two\nHOME=/elsewhere\nALLELE_HOME=/elsewhere\n",
+        );
+        // Opening a pipe nobody writes to would wait forever.
+        let pipe = home.path().join("pipe.env");
+        let made = Command::new("/usr/bin/mkfifo").arg(&pipe).status();
+        assert!(made.is_ok_and(|s| s.success()));
+
+        let files = [
+            "~/one.env",
+            "~/missing.env",
+            "relative.env",
+            pipe.to_str().expect("utf-8 temp path"),
+            "~/two.env",
+        ]
+        .map(str::to_string);
+        let got = resolve(
+            &inherited,
+            ShellEnvMode::Login,
+            &files,
+            Some(home.path()),
+            PATIENT,
+        );
+        assert_eq!(get(&got, "FROM_SHELL"), Some("shell"));
+        assert_eq!(get(&got, "FIRST"), Some("one"));
+        assert_eq!(get(&got, "BOTH"), Some("two"));
+        assert_eq!(get(&got, "HOME"), None);
+        assert_eq!(get(&got, "ALLELE_HOME"), None);
+    }
+
+    #[test]
+    fn no_value_reaches_the_log() {
+        #[derive(Clone, Default)]
+        struct Sink(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for Sink {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().expect("sink").extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let sink = Sink::default();
+        let writer = sink.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::TRACE)
+            .with_writer(move || writer.clone())
+            .finish();
+
+        let (home, inherited) = zsh_home("echo SECRET\nexport FROM_SHELL=SECRET\n");
+        let (_failing, failing) = zsh_home("echo SECRET\nexport FROM_SHELL=SECRET\nexit 1\n");
+        std::fs::write(
+            home.path().join("keys.env"),
+            "FROM_FILE=SECRET\nBAD=$SECRET\nSECRET\nHOME=SECRET\n",
+        )
+        .expect("write env file");
+        let files = ["~/keys.env".to_string(), "PASTED=SECRET".to_string()];
+        tracing::subscriber::with_default(subscriber, || {
+            for env in [&inherited, &failing] {
+                resolve(env, ShellEnvMode::Login, &files, Some(home.path()), PATIENT);
+            }
+        });
+
+        let log = String::from_utf8(sink.0.lock().expect("sink").clone()).expect("utf-8 log");
+        // The log was captured, and says which variables were taken.
+        assert!(
+            log.contains("FROM_SHELL") && log.contains("FROM_FILE"),
+            "{log}"
+        );
+        assert!(log.contains("was not loaded"), "{log}");
+        assert!(!log.contains("SECRET"), "{log}");
+    }
+
+    // ── The whole of it, in a process of its own ──────────────────────
+
+    const CHILD_ENV: &str = "TEST_SHELL_ENV_CHILD";
+
+    /// `load` changes this process's environment, which every other test
+    /// shares, so it runs in a copy of the test binary started the way
+    /// launchd would start the app.
+    #[test]
+    fn loaded_variables_reach_terminals_and_scripts() {
+        let (home, inherited) = zsh_home(
+            "export FROM_SHELL=shell BOTH=shell PROJECT=shell PATH=\"/made/up/bin:$PATH\"\n",
+        );
+        std::fs::write(home.path().join("keys.env"), "BOTH=file\nPROJECT=file\n")
+            .expect("write env file");
+        let out = Command::new(std::env::current_exe().expect("test binary path"))
+            .args([
+                "shell_env::tests::load_in_isolation",
+                "--exact",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env_clear()
+            .envs(&inherited)
+            .env(CHILD_ENV, "1")
+            .env("CLAUDECODE", "1")
+            .env("CLAUDE_CODE_SESSION_ID", "outer")
+            .output()
+            .expect("re-run the test binary");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && stdout.contains("1 passed"),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    #[test]
+    #[ignore = "run in its own process by loaded_variables_reach_terminals_and_scripts"]
+    fn load_in_isolation() {
+        use crate::terminal::pty_terminal::{PtyTerminal, ShellCommand, TermSize};
+
+        if std::env::var_os(CHILD_ENV).is_none() {
+            return;
+        }
+        load(ShellEnvMode::Login, &["~/keys.env".to_string()]);
+
+        let home = dirs::home_dir().expect("the made-up home");
+        let project = crate::config::ProjectEnv {
+            vars: [("PROJECT".to_string(), "project".to_string())].into(),
+            path_prepend: vec!["/project/bin".to_string()],
+        };
+        let path = std::env::var("PATH").ok();
+        let extra = project.materialise(None, &home, path.as_deref());
+        let script = "printf '%s|' \"$FROM_SHELL\" \"$BOTH\" \"$PROJECT\" \
+                      \"${CLAUDECODE-none}\" \"${CLAUDE_CODE_SESSION_ID-none}\" \"$PATH\"";
+        let expected = "shell|file|project|none|none|/project/bin:/made/up/bin:";
+
+        // `startup` and `shutdown` run this way.
+        let out = Command::new("sh")
+            .args(["-c", script])
+            .envs(extra.clone())
+            .output()
+            .expect("run sh");
+        let got = String::from_utf8_lossy(&out.stdout);
+        assert!(got.starts_with(expected), "{got}");
+
+        // The agent and every drawer terminal run this way.
+        let file = home.join("from-terminal");
+        let _terminal = PtyTerminal::spawn(
+            TermSize::default(),
+            Some(ShellCommand::with_args_env(
+                "/bin/sh",
+                vec![
+                    "-c".to_string(),
+                    format!("({script}) > '{0}.tmp'; mv '{0}.tmp' '{0}'", file.display()),
+                ],
+                Vec::new(),
+            )),
+            Some(home.clone()),
+            extra,
+        )
+        .expect("open a terminal");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !file.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let got = std::fs::read_to_string(&file).expect("the terminal ran");
+        assert!(got.starts_with(expected), "{got}");
+
+        // The helper that reopens Allele after an update gets neither layer.
+        let mut reopen = Command::new("/usr/bin/env");
+        as_launched(&mut reopen);
+        let out = reopen.output().expect("run env");
+        let got = String::from_utf8_lossy(&out.stdout);
+        assert!(got.contains(STOCK_PATH), "{got}");
+        assert!(
+            !got.contains("FROM_SHELL") && !got.contains("CLAUDECODE"),
+            "{got}"
+        );
     }
 }

@@ -264,6 +264,9 @@ pub(crate) fn later_only(old: &Settings, new: &Settings) -> Vec<String> {
                 .to_string(),
         );
     }
+    if old.shell_env != new.shell_env || old.env_files != new.env_files {
+        notes.push("shell_env and env_files are read at launch; restart Allele".to_string());
+    }
     notes
 }
 

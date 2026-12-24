@@ -148,6 +148,7 @@ symlinked into `~/.allele` for cross-machine parity.
 - **Git operations:** Subprocess calls to `git` (no libgit2 dependency).
 - **Persistence:** JSON state file at `~/.allele/state.json` (serde, atomic writes).
 - **Settings:** `~/.config/allele/settings.json` for user preferences.
+- **Environment:** your login shell's, read once at launch, plus any `env_files` ([details](docs/projects-and-sessions.md#where-the-rest-of-the-environment-comes-from-shell_env-env_files)).
 - **Async runtime:** tokio.
 
 See `docs/architecture.md` for the full technical deep-dive.

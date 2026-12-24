@@ -69,6 +69,7 @@ src/
 ├── actions.rs              # PendingAction + 8 family enums (command pattern)
 ├── errors.rs               # AlleleError + Result<T> alias
 ├── commands.rs             # the named command table: keymap, palette, menus
+├── shell_env.rs            # login shell's environment + env_files, loaded once at launch
 ├── keymap.rs               # table defaults + ~/.allele/keymap.json overrides
 ├── agent_guide.rs          # generated ~/.allele/AGENTS.md, written at launch
 │

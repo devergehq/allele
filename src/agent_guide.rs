@@ -135,6 +135,16 @@ pub(crate) const SETTINGS: &[SettingDoc] = &[
         "integer",
         "Days an archived session is kept. After this its `refs/allele/archive/<id>` ref, its Archives row and its `~/.allele/trash` entry are deleted together; trash entries with no archive go at the same age. Checked at launch and hourly, and at once when changed. Default 14; values below 1 mean 1. Also in Settings → Sessions.",
     ),
+    doc(
+        "shell_env",
+        "\"login\" | \"path_only\" | \"off\"",
+        "What Allele loads from the login shell (`$SHELL -ilc`) when it was not started from a terminal, for every process it starts: every exported variable, only `PATH`, or nothing. Read once at launch; restart to apply.",
+    ),
+    doc(
+        "env_files",
+        "string[]",
+        "Files of `NAME=value` lines (`export` allowed) loaded over the shell's environment, in order; a project's `env` still wins. Paths start with `/` or `~/`. Quoting works as in a shell, but nothing is run or expanded. A missing file is logged and skipped. Keep secrets in these files, never in `settings.json`. Read once at launch; restart to apply.",
+    ),
     // Integrations
     doc(
         "browser_integration_enabled",

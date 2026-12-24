@@ -6,6 +6,7 @@ use tracing::warn;
 use crate::config::TerminalCfg;
 use crate::dispatch::admission::DispatchLimits;
 use crate::naming::NamingConfig;
+use crate::shell_env::ShellEnvMode;
 
 /// Which built-in adapter drives an agent's command building. `Generic`
 /// is used for custom user-added entries that just run a binary with the
@@ -443,6 +444,47 @@ pub struct Settings {
     /// it lives in the Keychain (`remote::identity`).
     #[serde(default)]
     pub remote: RemoteSettings,
+
+    /// How much of the login shell's environment Allele loads at launch
+    /// (DEV-1538). Read once; see [`crate::shell_env`].
+    #[serde(default)]
+    pub shell_env: ShellEnvMode,
+
+    /// Env files loaded over it at launch, in order (DEV-1538). Paths only, so
+    /// no secret is ever written to this file.
+    #[serde(default)]
+    pub env_files: Vec<String>,
+}
+
+/// `shell_env` and `env_files`, read ahead of [`Settings::load`], which probes
+/// for agent binaries and so needs the environment these two decide.
+///
+/// Says nothing about a file or a value it cannot use: `Settings::load` reads
+/// the same file moments later, applies the same defaults and reports it.
+pub fn shell_env_settings() -> (ShellEnvMode, Vec<String>) {
+    Settings::path()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .map(|contents| shell_env_settings_in(&contents))
+        .unwrap_or_default()
+}
+
+fn shell_env_settings_in(contents: &str) -> (ShellEnvMode, Vec<String>) {
+    let json: serde_json::Value = serde_json::from_str(contents).unwrap_or_default();
+    let mode = json
+        .get("shell_env")
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_default();
+    let files = json
+        .get("env_files")
+        .and_then(|v| v.as_array())
+        .map(|files| {
+            files
+                .iter()
+                .filter_map(|f| f.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    (mode, files)
 }
 
 /// Multi-machine settings, edited under *Settings → Machines*. Both fields are
@@ -727,6 +769,8 @@ impl Default for Settings {
             sync: SyncSettings::default(),
             dispatch: DispatchLimits::default(),
             remote: RemoteSettings::default(),
+            shell_env: ShellEnvMode::default(),
+            env_files: Vec::new(),
         }
     }
 }
@@ -1771,5 +1815,29 @@ mod tests {
         assert!(problem.is_none());
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_early_read_of_the_shell_env_settings_agrees_with_the_loader() {
+        for json in [
+            r#"{}"#,
+            r#"{"shell_env":"login"}"#,
+            r#"{"shell_env":"path_only","env_files":["~/a.env","/b.env"]}"#,
+            r#"{"shell_env":"off"}"#,
+            r#"{"shell_env":"everything","env_files":["/a.env",7,"/b.env"]}"#,
+            r#"{"env_files":"/a.env"}"#,
+        ] {
+            let value = serde_json::from_str(json).unwrap_or_default();
+            let (loaded, _) = repair(value).unwrap_or_else(|()| panic!("{json}"));
+            assert_eq!(
+                shell_env_settings_in(json),
+                (loaded.shell_env, loaded.env_files),
+                "{json}"
+            );
+        }
+        assert_eq!(
+            shell_env_settings_in("not json"),
+            (ShellEnvMode::Login, Vec::new())
+        );
     }
 }

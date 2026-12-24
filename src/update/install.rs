@@ -129,7 +129,9 @@ pub(crate) fn spawn_helper(req: &SwapRequest) -> std::io::Result<()> {
         )));
     }
     std::fs::write(&req.script, HELPER_SCRIPT)?;
-    Command::new("/bin/sh")
+    let mut command = Command::new("/bin/sh");
+    crate::shell_env::as_launched(&mut command);
+    command
         .arg(&req.script)
         .arg(req.pid.to_string())
         .arg(&req.target)
@@ -166,7 +168,9 @@ done
 /// Reopen `bundle` after process `pid` exits, detached, so an update attempt
 /// that cannot install never leaves Allele closed.
 pub(crate) fn spawn_relaunch(pid: u32, bundle: &Path) -> std::io::Result<()> {
-    Command::new("/bin/sh")
+    let mut command = Command::new("/bin/sh");
+    crate::shell_env::as_launched(&mut command);
+    command
         .arg("-c")
         .arg(RELAUNCH_SCRIPT)
         .arg("allele-relaunch")
