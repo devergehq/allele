@@ -143,7 +143,7 @@ pub(crate) const SETTINGS: &[SettingDoc] = &[
     doc(
         "env_files",
         "string[]",
-        "Files of `NAME=value` lines (`export` allowed) loaded over the shell's environment, in order; a project's `env` still wins. Paths start with `/` or `~/`. Quoting works as in a shell, but nothing is run or expanded. A missing file is logged and skipped. Keep secrets in these files, never in `settings.json`. Read once at launch; restart to apply.",
+        "Files of `NAME=value` lines (`export` allowed) loaded over the shell's environment, in order; a project's `env` still wins. Paths start with `/` or `~/`. Quoting works as in a shell, but nothing is run or expanded, and reading stops at a line that needs it. A missing file is logged and skipped. Keep secrets in these files, never in `settings.json`. Read once at launch; restart to apply.",
     ),
     // Integrations
     doc(

@@ -42,7 +42,7 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::OnceLock;
+use std::sync::{mpsc, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -50,8 +50,9 @@ use tracing::{debug, info, warn};
 
 type Env = BTreeMap<OsString, OsString>;
 
-/// How long the login shell may take before Allele starts without it.
-const SHELL_TIMEOUT: Duration = Duration::from_secs(3);
+/// How long the login shell and the env files, read side by side, may take
+/// before Allele starts without them.
+const LOAD_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Most output the login shell may produce. The kernel refuses to start a
 /// process with more than 1 MB of environment, so this is only ever a runaway
@@ -196,6 +197,10 @@ fn is_settable(name: &OsStr, value: &OsStr) -> bool {
 /// session is there, every `CLAUDE_CODE_*` goes, because the list of what
 /// Claude Code sets grows with its releases. Without one they are the user's
 /// own configuration and stay.
+///
+/// `TERM` goes with them. It is that session's, and one agent's environment is
+/// not the user's: without it Allele reads the login shell, now and when an
+/// update reopens it.
 fn outer_session_vars(env: &Env) -> Vec<OsString> {
     let nested = ["CLAUDECODE", "CLAUDE_CODE_SESSION_ID"]
         .iter()
@@ -205,7 +210,8 @@ fn outer_session_vars(env: &Env) -> Vec<OsString> {
     }
     env.keys()
         .filter(|name| {
-            name.as_bytes().starts_with(b"CLAUDE_CODE_")
+            *name == "TERM"
+                || name.as_bytes().starts_with(b"CLAUDE_CODE_")
                 || CLAUDE_SESSION_VARS.iter().any(|v| *name == v)
         })
         .cloned()
@@ -367,10 +373,13 @@ fn dedupe_path(path: &OsStr) -> OsString {
 fn login_shell_layer(mode: ShellEnvMode, inherited: &Env, timeout: Duration) -> Env {
     let path = inherited.get(OsStr::new("PATH"));
     let bare_path = looks_launchd_bare(&path.map(|p| p.to_string_lossy()).unwrap_or_default());
-    let wanted = match mode {
-        ShellEnvMode::Off => false,
-        ShellEnvMode::PathOnly => bare_path,
-        ShellEnvMode::Login => bare_path || !inherited.contains_key(OsStr::new("TERM")),
+    let from_terminal = inherited.contains_key(OsStr::new("TERM"));
+    // A terminal start keeps what the user set there. Only a PATH no shell has
+    // touched is replaced, as DEV-16 always did.
+    let (wanted, path_only) = match mode {
+        ShellEnvMode::Off => (false, false),
+        ShellEnvMode::Login if !from_terminal => (true, false),
+        ShellEnvMode::Login | ShellEnvMode::PathOnly => (bare_path, true),
     };
     if !wanted {
         info!(
@@ -401,7 +410,7 @@ fn login_shell_layer(mode: ShellEnvMode, inherited: &Env, timeout: Duration) -> 
             return Env::new();
         }
     };
-    if mode == ShellEnvMode::PathOnly {
+    if path_only {
         reported.retain(|name, _| name == "PATH");
     } else if let Some(path) = reported.get_mut(OsStr::new("PATH")) {
         *path = dedupe_path(path);
@@ -431,29 +440,43 @@ fn names(env: &Env) -> String {
 ///
 /// Quotes, backslashes and comments work as in a shell, and a quoted value may
 /// span lines. Nothing is run or expanded: a value that needs that is refused
-/// rather than passed on as its literal text. Returns the variables in file
-/// order, and what was refused, by line and never by value.
-fn parse_env_file(text: &str) -> (Vec<(String, String)>, Vec<String>) {
-    let mut vars = Vec::new();
+/// rather than passed on as its literal text.
+///
+/// Reading stops at the first line that is refused. What follows may be the
+/// rest of a multi-line secret, and a line of base64 ending in `=` reads as a
+/// variable named after it. For the same reason a problem is reported by line
+/// number, never by name.
+fn parse_env_file(text: &str) -> (Env, Vec<String>) {
+    let mut vars = Env::new();
     let mut problems = Vec::new();
     let mut rest = text.strip_prefix('\u{feff}').unwrap_or(text);
     while !rest.is_empty() {
         let line_no = text[..text.len() - rest.len()].matches('\n').count() + 1;
         let line = rest.split('\n').next().unwrap_or_default();
-        let after_line = &rest[(line.len() + 1).min(rest.len())..];
         let trimmed = line.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') {
-            rest = after_line;
+            rest = &rest[(line.len() + 1).min(rest.len())..];
             continue;
         }
         match parse_assignment(rest) {
             Ok((name, value, after)) => {
-                vars.push((name, value));
                 rest = after;
+                let (name, value) = (OsString::from(name), OsString::from(value));
+                if is_reserved(&name) {
+                    problems.push(format!(
+                        "line {line_no}: this variable cannot be set from a file; ignored"
+                    ));
+                } else if is_settable(&name, &value) {
+                    vars.insert(name, value);
+                } else {
+                    problems.push(format!("line {line_no}: the value holds a NUL; ignored"));
+                }
             }
             Err(why) => {
-                problems.push(format!("line {line_no}: {why}"));
-                rest = after_line;
+                problems.push(format!(
+                    "line {line_no}: {why}. This line and everything after it were not read"
+                ));
+                break;
             }
         }
     }
@@ -461,7 +484,7 @@ fn parse_env_file(text: &str) -> (Vec<(String, String)>, Vec<String>) {
 }
 
 /// Parse one assignment at the start of `text`, returning what follows it.
-fn parse_assignment(text: &str) -> Result<(String, String, &str), String> {
+fn parse_assignment(text: &str) -> Result<(String, String, &str), &'static str> {
     const NOT_ONE: &str = "not a NAME=value line";
     let line = text.split('\n').next().unwrap_or_default();
     let eq = line.find('=').ok_or(NOT_ONE)?;
@@ -474,16 +497,14 @@ fn parse_assignment(text: &str) -> Result<(String, String, &str), String> {
     let valid = name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
         && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
     if !valid {
-        // Not quoted back: a stray `=` can put anything in front of it.
-        return Err(NOT_ONE.to_string());
+        return Err(NOT_ONE);
     }
-    let fail = |why: &str| Err(format!("{name}: {why}"));
     const EXPANSION: &str =
         "shell expansion is not supported; put the value in single quotes to use it as written";
 
     let body = text[eq + 1..].trim_start_matches([' ', '\t']);
     if body.starts_with('~') {
-        return fail(EXPANSION);
+        return Err(EXPANSION);
     }
     let expands = |next: Option<&char>| {
         next.is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '{' | '('))
@@ -504,7 +525,7 @@ fn parse_assignment(text: &str) -> Result<(String, String, &str), String> {
             (None, '\'' | '"') => quote = Some(c),
             (_, '\\') => {
                 let Some(next) = chars.next() else {
-                    return fail("ends in a backslash");
+                    return Err("ends in a backslash");
                 };
                 used += next.len_utf8();
                 match (quote, next) {
@@ -513,19 +534,19 @@ fn parse_assignment(text: &str) -> Result<(String, String, &str), String> {
                     (Some(_), _) => value.extend(['\\', next]),
                 }
             }
-            (_, '`') => return fail(EXPANSION),
-            (_, '$') if expands(chars.peek()) => return fail(EXPANSION),
-            (None, ';') => return fail("one assignment per line; quote a value containing `;`"),
+            (_, '`') => return Err(EXPANSION),
+            (_, '$') if expands(chars.peek()) => return Err(EXPANSION),
+            (None, ';') => return Err("one assignment per line; quote a value containing `;`"),
             _ => value.push(c),
         }
     }
     if quote.is_some() {
-        return fail("a quote is never closed");
+        return Err("a quote is never closed");
     }
     let after = &body[used..];
     let tail = after.split('\n').next().unwrap_or_default();
     if !(tail.trim().is_empty() || tail.trim_start().starts_with('#')) {
-        return fail("text after the value; quote a value containing spaces");
+        return Err("text after the value; quote a value containing spaces");
     }
     let after = &after[(tail.len() + 1).min(after.len())..];
     Ok((name.to_string(), value, after))
@@ -547,10 +568,36 @@ fn env_file_path(entry: &str, home: Option<&Path>) -> Result<PathBuf, &'static s
     }
 }
 
-/// What the files in `entries` set, a later file overriding an earlier one.
-/// A file that cannot be used is logged and skipped.
-fn env_files_layer(entries: &[String], home: Option<&Path>) -> Env {
-    let mut out = Env::new();
+/// Largest env file read. Far more than a process could be started with.
+const MAX_ENV_FILE: u64 = 1024 * 1024;
+
+fn read_env_file(path: &Path) -> Result<String, String> {
+    let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
+    // Opening a named pipe waits for a writer, possibly forever.
+    if !meta.is_file() {
+        return Err("not a regular file".to_string());
+    }
+    if meta.len() > MAX_ENV_FILE {
+        return Err("larger than 1 MB".to_string());
+    }
+    std::fs::read_to_string(path).map_err(|e| e.to_string())
+}
+
+/// An env file being read on a thread of its own.
+struct PendingFile {
+    entry: String,
+    text: mpsc::Receiver<Result<String, String>>,
+}
+
+/// Start reading the files in `entries`. A network drive that does not answer,
+/// or a file a cloud service has yet to download, can block a read for as long
+/// as it likes, so none happens on the calling thread.
+fn start_env_files(
+    entries: &[String],
+    home: Option<&Path>,
+    read: fn(&Path) -> Result<String, String>,
+) -> Vec<PendingFile> {
+    let mut pending = Vec::new();
     for (i, entry) in entries.iter().enumerate() {
         let path = match env_file_path(entry, home) {
             Ok(path) => path,
@@ -560,15 +607,33 @@ fn env_files_layer(entries: &[String], home: Option<&Path>) -> Env {
                 continue;
             }
         };
-        let text = std::fs::metadata(&path)
-            .map_err(|e| e.to_string())
-            .and_then(|meta| {
-                // Opening a named pipe waits for a writer, possibly forever.
-                if !meta.is_file() {
-                    return Err("not a regular file".to_string());
-                }
-                std::fs::read_to_string(&path).map_err(|e| e.to_string())
+        let (tx, text) = mpsc::channel();
+        let started = std::thread::Builder::new()
+            .name("env-file".to_string())
+            .spawn(move || {
+                let _ = tx.send(read(&path));
             });
+        if let Err(e) = started {
+            warn!("env file {entry} skipped: {e}");
+            continue;
+        }
+        pending.push(PendingFile {
+            entry: entry.clone(),
+            text,
+        });
+    }
+    pending
+}
+
+/// What the `pending` files set, a later one overriding an earlier one. A file
+/// that cannot be used, or is not read by `deadline`, is logged and skipped.
+fn env_files_layer(pending: Vec<PendingFile>, deadline: Instant) -> Env {
+    let mut out = Env::new();
+    for PendingFile { entry, text } in pending {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let text = text
+            .recv_timeout(left)
+            .unwrap_or_else(|_| Err("it could not be read in time".to_string()));
         let text = match text {
             Ok(text) => text,
             Err(why) => {
@@ -576,25 +641,12 @@ fn env_files_layer(entries: &[String], home: Option<&Path>) -> Env {
                 continue;
             }
         };
-        let (vars, problems) = parse_env_file(&text);
+        let (mut vars, problems) = parse_env_file(&text);
         for problem in problems {
             warn!("env file {entry}, {problem}");
         }
-        let mut taken = Env::new();
-        for (name, value) in vars {
-            let (name, value) = (OsString::from(name), OsString::from(value));
-            if is_reserved(&name) || !is_settable(&name, &value) {
-                warn!(
-                    "env file {entry}: {} cannot be set from a file; ignored",
-                    name.to_string_lossy()
-                );
-                continue;
-            }
-            taken.insert(name, value);
-        }
-        info!("env file {entry}: {} variables", taken.len());
-        debug!("from env file {entry}: {}", names(&taken));
-        out.append(&mut taken);
+        info!("env file {entry}: {} variables", vars.len());
+        out.append(&mut vars);
     }
     out
 }
@@ -609,8 +661,12 @@ fn resolve(
     home: Option<&Path>,
     timeout: Duration,
 ) -> Env {
+    let deadline = Instant::now() + timeout;
+    // Started before the shell, so a shell that uses up the time does not cost
+    // the files too: they are the way round a slow one.
+    let files = start_env_files(env_files, home, read_env_file);
     let mut changes = login_shell_layer(mode, inherited, timeout);
-    changes.append(&mut env_files_layer(env_files, home));
+    changes.append(&mut env_files_layer(files, deadline));
     changes
 }
 
@@ -618,7 +674,7 @@ static LAUNCH_ENV: OnceLock<Env> = OnceLock::new();
 
 /// Load the environment into this process. Call once from `main`, before
 /// anything spawns (PTYs, git checks, agent detection) and before any window
-/// opens: it can take as long as [`SHELL_TIMEOUT`].
+/// opens: it can take as long as [`LOAD_TIMEOUT`].
 pub fn load(mode: ShellEnvMode, env_files: &[String]) {
     let mut inherited: Env = std::env::vars_os().collect();
     let outer = outer_session_vars(&inherited);
@@ -638,7 +694,7 @@ pub fn load(mode: ShellEnvMode, env_files: &[String]) {
         mode,
         env_files,
         dirs::home_dir().as_deref(),
-        SHELL_TIMEOUT,
+        LOAD_TIMEOUT,
     );
     let _ = LAUNCH_ENV.set(inherited);
     for (name, value) in changes {
@@ -734,6 +790,7 @@ mod tests {
     /// Long enough for a loaded machine; the timeout tests pass their own.
     const PATIENT: Duration = Duration::from_secs(30);
     const STOCK_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
+    const AGENT_PATH: &str = "/agent/bin:/usr/bin:/bin";
     /// Set by [`run_alone`]'s caller for a test that must not run by hand.
     const CHILD_ENV: &str = "TEST_SHELL_ENV_CHILD";
 
@@ -909,6 +966,10 @@ mod tests {
         inherited.insert("TERM".into(), "xterm-256color".into());
         assert!(login(&inherited).is_empty());
         assert!(!home.path().join("ran").exists());
+
+        // A terminal whose shell added nothing to PATH: that alone is filled in.
+        inherited.insert("PATH".into(), STOCK_PATH.into());
+        assert_eq!(names(&login(&inherited)), "PATH");
     }
 
     #[test]
@@ -928,6 +989,7 @@ mod tests {
             ("CLAUDE_PROJECT_DIR", "/x"),
             ("CLAUDE_CONFIG_DIR", "/x"),
             ("PATH", "/bin"),
+            ("TERM", "xterm"),
         ]);
         assert_eq!(
             outer_session_vars(&nested),
@@ -935,7 +997,8 @@ mod tests {
                 "CLAUDECODE",
                 "CLAUDE_CODE_SESSION_ID",
                 "CLAUDE_CODE_SOMETHING_NEW",
-                "CLAUDE_PROJECT_DIR"
+                "CLAUDE_PROJECT_DIR",
+                "TERM"
             ]
         );
     }
@@ -969,11 +1032,10 @@ mod tests {
         );
         let (vars, problems) = parse_env_file(text);
         assert_eq!(problems, Vec::<String>::new());
-        let vars: Vec<(&str, &str)> = vars.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
         assert_eq!(
             vars,
-            [
-                ("A", "plain"),
+            env(&[
+                ("A", "again"),
                 ("B", "single $HOME `x` \\n"),
                 ("C", "double \"quoted\" $HOME \\n"),
                 ("D", "http://example.test/?a=1&b=#c"),
@@ -982,13 +1044,12 @@ mod tests {
                 ("G", "a bcd"),
                 ("H", "cost$"),
                 ("I", "spaced"),
-                ("A", "again"),
-            ]
+            ])
         );
     }
 
     #[test]
-    fn a_line_that_cannot_be_honoured_is_refused_by_number_and_costs_only_itself() {
+    fn a_line_that_cannot_be_honoured_is_refused_by_number_and_ends_the_file() {
         for bad in [
             "BAD=$SECRET",
             "BAD=\"x${SECRET}\"",
@@ -1006,12 +1067,53 @@ mod tests {
             let (vars, problems) = parse_env_file(&format!("A=1\n{bad}\nZ=2\n"));
             // A trailing backslash joins the next line, as in a shell.
             if !bad.ends_with('\\') {
-                assert_eq!(vars.len(), 2, "{bad}");
+                assert_eq!(names(&vars), "A", "{bad}");
                 assert_eq!(problems.len(), 1, "{bad}");
                 assert!(problems[0].starts_with("line 2: "), "{bad}: {problems:?}");
             }
             assert!(!problems.concat().contains("SECRET"), "{problems:?}");
         }
+    }
+
+    #[test]
+    fn no_line_of_a_badly_quoted_key_becomes_a_variable() {
+        const KEY: &str = "-----BEGIN MADE UP KEY-----\nSECRET/x\nzzSECRETzz==\n-----END-----\n";
+        const SHORT: &str = "-----BEGIN MADE UP KEY-----\nzzSECRETzz= $x\n-----END-----\n";
+        for key in [KEY, SHORT] {
+            for quote in ["", "'", "\""] {
+                let (vars, problems) = parse_env_file(&format!("A=1\nKEY={quote}{key}"));
+                assert_eq!(names(&vars), "A", "{quote}");
+                assert_eq!(problems.len(), 1, "{quote}: {problems:?}");
+                assert!(!problems[0].contains("SECRET"), "{quote}: {problems:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_env_file_that_does_not_answer_costs_the_timeout_and_only_itself() {
+        fn read(path: &Path) -> Result<String, String> {
+            if path.ends_with("stuck") {
+                std::thread::sleep(Duration::from_secs(20));
+            }
+            Ok("A=1\n".to_string())
+        }
+        let started = Instant::now();
+        let files = start_env_files(&["/stuck".to_string(), "/fine".to_string()], None, read);
+        // The slow shell of the real thing: the time is up before the files
+        // are asked for, and the one that was read still counts.
+        std::thread::sleep(Duration::from_secs(1));
+        assert_eq!(names(&env_files_layer(files, Instant::now())), "A");
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn a_huge_env_file_or_one_that_is_not_a_file_is_skipped() {
+        assert!(read_env_file(Path::new("/dev/null")).is_err());
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("huge.env");
+        let file = std::fs::File::create(&path).expect("create");
+        file.set_len(MAX_ENV_FILE + 1).expect("grow");
+        assert!(read_env_file(&path).is_err());
     }
 
     #[test]
@@ -1084,7 +1186,7 @@ mod tests {
         let (_failing, failing) = zsh_home("echo SECRET\nexport FROM_SHELL=SECRET\nexit 1\n");
         std::fs::write(
             home.path().join("keys.env"),
-            "FROM_FILE=SECRET\nBAD=$SECRET\nSECRET\nHOME=SECRET\n",
+            "HOME=SECRET\nFROM_FILE=SECRET\nzzSECRETzz==\nBAD=$SECRET\nSECRET\n",
         )
         .expect("write env file");
         let files = ["~/keys.env".to_string(), "PASTED=SECRET".to_string()];
@@ -1097,7 +1199,7 @@ mod tests {
         let log = String::from_utf8(sink.0.lock().expect("sink").clone()).expect("utf-8 log");
         // The log was captured, and says which variables were taken.
         assert!(
-            log.contains("FROM_SHELL") && log.contains("FROM_FILE"),
+            log.contains("FROM_SHELL") && log.contains("line 4"),
             "{log}"
         );
         assert!(log.contains("was not loaded"), "{log}");
@@ -1118,6 +1220,9 @@ mod tests {
             .expect("write env file");
         let mut env = inherited;
         env.insert(CHILD_ENV.into(), "1".into());
+        // Opened by an agent: its shell's PATH and terminal, not the user's.
+        env.insert("PATH".into(), AGENT_PATH.into());
+        env.insert("TERM".into(), "xterm-256color".into());
         env.insert("CLAUDECODE".into(), "1".into());
         env.insert("CLAUDE_CODE_SESSION_ID".into(), "outer".into());
         env.insert(crate::update::TEST_ZIP_ENV.into(), "x".into());
@@ -1182,7 +1287,7 @@ mod tests {
         as_launched(&mut reopen);
         let out = reopen.output().expect("run env");
         let got = String::from_utf8_lossy(&out.stdout);
-        assert!(got.contains(STOCK_PATH), "{got}");
+        assert!(got.contains(AGENT_PATH), "{got}");
         assert!(
             !got.contains("FROM_SHELL") && !got.contains("CLAUDECODE"),
             "{got}"
@@ -1208,11 +1313,12 @@ mod tests {
                 .get_envs()
                 .filter_map(|(k, v)| Some((k.to_owned(), v?.to_owned())))
                 .collect();
-            assert_eq!(get(&given, "PATH"), Some(STOCK_PATH));
+            assert_eq!(get(&given, "PATH"), Some(AGENT_PATH));
             for name in [
                 "FROM_SHELL",
                 "BOTH",
                 "CLAUDECODE",
+                "TERM",
                 crate::update::TEST_ZIP_ENV,
             ] {
                 assert_eq!(get(&given, name), None, "{name}");

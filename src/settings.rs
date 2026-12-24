@@ -452,8 +452,15 @@ pub struct Settings {
 
     /// Env files loaded over it at launch, in order (DEV-1538). Paths only, so
     /// no secret is ever written to this file.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "env_file_paths")]
     pub env_files: Vec<String>,
+}
+
+/// Read `env_files` without serde's own error, which quotes what it found. The
+/// likely mistake is a `NAME=value` pasted here, and load errors are logged.
+fn env_file_paths<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    Vec::deserialize(d)
+        .map_err(|_| serde::de::Error::custom("env_files must be a list of file paths"))
 }
 
 /// `shell_env` and `env_files`, read ahead of [`Settings::load`], which probes
@@ -1839,5 +1846,25 @@ mod tests {
             shell_env_settings_in("not json"),
             (ShellEnvMode::Login, Vec::new())
         );
+    }
+
+    #[test]
+    fn a_secret_pasted_into_env_files_is_not_repeated_in_the_error() {
+        for json in [
+            r#"{"env_files":"TOKEN=SECRET"}"#,
+            r#"{"env_files":{"TOKEN":"SECRET"}}"#,
+            r#"{"env_files":[["TOKEN=SECRET"]]}"#,
+        ] {
+            let strict = serde_json::from_str::<Settings>(json)
+                .err()
+                .unwrap_or_else(|| panic!("{json} parsed"))
+                .to_string();
+            let value = serde_json::from_str(json).unwrap_or_default();
+            let (_, dropped) = repair(value).unwrap_or_else(|()| panic!("{json}"));
+            for text in [strict, dropped.concat()] {
+                assert!(text.contains("list of file paths"), "{text}");
+                assert!(!text.contains("SECRET"), "{text}");
+            }
+        }
     }
 }

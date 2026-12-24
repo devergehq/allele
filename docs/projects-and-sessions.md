@@ -191,16 +191,24 @@ agent's own variables.
 - **Both are read once, at launch.** After changing a startup file, an env file
   or either setting, restart Allele.
 - **Started from a terminal**, Allele already has your shell's environment, so
-  layer 2 is skipped. Env files still load.
-- **The shell gets 3 seconds.** If it hangs or fails, Allele starts without
-  layer 2 and logs why. No window opens until it answers or the time is up.
+  layer 2 is skipped. If the terminal's `PATH` is still macOS's own, `PATH`
+  alone is taken from the login shell. Env files still load.
+- **Started by an agent**, from inside a Claude Code session, Allele reads the
+  login shell as it does from the Dock.
+- **Loading takes at most 3 seconds.** The shell and the env files are read side
+  by side. Whatever hangs or fails is left out and logged. No window opens until
+  loading ends.
 - **An env file holds `NAME=value` lines**, with or without `export`. Quotes,
-  backslashes and `#` comments work as in a shell. Nothing is run or expanded:
-  a line that needs that (`$OTHER`, `$(command)`, `~/`) is skipped and logged by
-  line number. Use single quotes for a value with a literal `$NAME`.
-- **An env file that is missing** or not a regular file is logged and skipped.
-- **Values are never logged** or written to settings. Variable names are logged
-  only with `ALLELE_LOG=debug`. Keep secrets in env files, not in
+  backslashes and `#` comments work as in a shell. Nothing is run or expanded.
+  Use single quotes for a value with a literal `$NAME` and for one that spans
+  lines.
+- **Reading stops at a line Allele cannot use**, such as one that needs
+  `$OTHER`, `$(command)` or `~/`, or a quote that is never closed. The log gives
+  its line number. The variables before it are kept.
+- **An env file that is missing**, larger than 1 MB or not a regular file is
+  logged and skipped.
+- **Values are never logged** or written to settings. Names from the login shell
+  are logged only with `ALLELE_LOG=debug`, and names from env files never. Keep secrets in env files, not in
   `settings.json`, which holds only their paths.
 - **Never taken from the shell or an env file:** `HOME`, `ALLELE_*`, variables
   about one terminal or shell (`TERM`, `PWD`, `SHLVL`, `GPG_TTY`, …) and those
