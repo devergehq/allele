@@ -11,6 +11,8 @@ use tracing::info;
 
 use crate::settings::AgentKind;
 
+mod failure;
+
 // ---------------------------------------------------------------------------
 // Configuration types
 // ---------------------------------------------------------------------------
@@ -212,6 +214,11 @@ fn call_claude(binary: &str, config: &NamingModelConfig, prompt: &str) -> Result
     push_root(&mut cmd);
     cmd.arg("-p");
     cmd.arg("--tools").arg("none");
+    // Without this, `claude` sends the tool definitions of every MCP server the
+    // user has set up, which can be more than the model takes (DEV-1779). It
+    // also has to follow `--tools`, which takes several values: with no model
+    // set, the prompt would otherwise be read as one more tool name.
+    cmd.arg("--strict-mcp-config");
     if let Some(model) = &config.model {
         cmd.arg("--model").arg(model);
     }
@@ -224,11 +231,7 @@ fn call_claude(binary: &str, config: &NamingModelConfig, prompt: &str) -> Result
         .map_err(|e| format!("naming: failed to spawn claude: {e}"))?;
 
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!(
-            "naming: claude exited with {}: {stderr}",
-            output.status
-        ));
+        return Err(failure::describe("claude", &output, prompt));
     }
 
     let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
@@ -243,7 +246,7 @@ fn call_claude(binary: &str, config: &NamingModelConfig, prompt: &str) -> Result
 /// child Allele spawns (DEV-950).
 ///
 /// These two are the weakest case for it — one shot, no session, and `claude`
-/// is called `--tools none` so it can reach nothing anyway. `opencode run` has
+/// is called `--tools none --strict-mcp-config` so it can reach nothing anyway. `opencode run` has
 /// no such restriction, and is safe only while nothing registers an `allele`
 /// MCP server with opencode. "Safe by an accident we are documenting elsewhere
 /// as temporary" is not a reason to carve an exception, and an exception list
@@ -270,11 +273,7 @@ fn call_opencode(binary: &str, config: &NamingModelConfig, prompt: &str) -> Resu
         .map_err(|e| format!("naming: failed to spawn opencode: {e}"))?;
 
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!(
-            "naming: opencode exited with {}: {stderr}",
-            output.status
-        ));
+        return Err(failure::describe("opencode", &output, prompt));
     }
 
     let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
@@ -416,6 +415,109 @@ mod tests {
             branch_name_from_slug("fix-auth", "5dc47535"),
             "fix-auth-5dc47535"
         );
+    }
+
+    /// A stand-in for an agent's program: a shell script that never reaches a
+    /// real one.
+    fn fake_agent(script: &str) -> (tempfile::TempDir, String) {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("agent");
+        std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = path.to_string_lossy().into_owned();
+        (dir, path)
+    }
+
+    fn name_with(kind: AgentKind, script: &str) -> Result<NamingResult, String> {
+        let (_dir, binary) = fake_agent(script);
+        generate(
+            &NamingConfig::default(),
+            &NamingRequest {
+                prompt_text: "Sort the bakery's late orders by street",
+                agent_kind: kind,
+                agent_binary: &binary,
+                short_id: "5dc47535",
+                suggestions_count: 1,
+            },
+        )
+    }
+
+    #[test]
+    fn claude_is_called_without_the_users_mcp_servers() {
+        // As the real one does when the user's MCP tools don't fit the model.
+        let result = name_with(
+            AgentKind::Claude,
+            r#"for arg; do [ "$arg" = --strict-mcp-config ] && { echo sort-late-orders; exit 0; }; done
+echo 'Prompt is too long'; exit 1"#,
+        );
+        assert_eq!(result.unwrap().branch_name, "sort-late-orders-5dc47535");
+    }
+
+    #[test]
+    fn the_prompt_is_never_a_value_of_tools() {
+        let (_dir, binary) = fake_agent(r#"printf '%s\n' "$@""#);
+        for model in [None, Some("some-model".to_string())] {
+            let mut config = default_claude_config();
+            config.model = model;
+            let printed = call_claude(&binary, &config, "the-prompt").unwrap();
+            let args: Vec<&str> = printed.lines().collect();
+            let tools = args.iter().position(|arg| *arg == "--tools").unwrap();
+            assert_eq!(args[tools + 1], "none", "{args:?}");
+            assert!(args[tools + 2].starts_with("--"), "{args:?}");
+            assert_eq!(args.last(), Some(&"the-prompt"), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn a_failure_says_what_was_printed_on_both_streams() {
+        for (kind, program) in [
+            (AgentKind::Claude, "claude"),
+            (AgentKind::Opencode, "opencode"),
+        ] {
+            let error = name_with(
+                kind,
+                "echo 'Prompt is too long'; echo 'a warning' >&2; exit 1",
+            )
+            .err()
+            .unwrap();
+            assert_eq!(
+                error,
+                format!(
+                    "naming: {program} exited with exit status: 1; \
+                     stdout: Prompt is too long; stderr: a warning"
+                )
+            );
+            let silent = name_with(kind, "exit 3").err().unwrap();
+            assert!(silent.ends_with("; it printed nothing"), "{silent}");
+        }
+    }
+
+    #[test]
+    fn a_failure_never_quotes_the_task() {
+        for kind in [AgentKind::Claude, AgentKind::Opencode] {
+            let error = name_with(
+                kind,
+                r#"for arg; do last=$arg; done
+echo "cannot send: $last"; echo "refused: $last" >&2; exit 1"#,
+            )
+            .err()
+            .unwrap();
+            assert!(error.contains("cannot send: "), "{error}");
+            assert!(error.contains("refused: "), "{error}");
+            for word in ["bakery", "orders", "street"] {
+                assert!(!error.contains(word), "{word} in {error}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_warning_does_not_make_naming_fail() {
+        let result = name_with(
+            AgentKind::Claude,
+            "echo 'sign in again soon' >&2; echo sort-late-orders",
+        );
+        assert_eq!(result.unwrap().branch_name, "sort-late-orders-5dc47535");
     }
 
     #[test]
