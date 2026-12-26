@@ -66,8 +66,16 @@ pub(crate) const MENUS: &[(&str, &[Option<&str>])] = &[
         ],
     ),
     ("Sessions", &[Some("allele.away")]),
+    // Empty here because macOS fills it: one item per open window, kept up to
+    // date as windows open, close and change title. The Dock icon's menu
+    // lists its windows from this menu (DEV-1807).
+    (WINDOW_MENU, &[]),
     ("Debug", &[Some("allele.capture_ui")]),
 ];
+
+/// GPUI hands the menu with exactly this name to macOS as the app's windows
+/// menu. Under any other name, neither it nor the Dock lists the windows.
+const WINDOW_MENU: &str = "Window";
 
 /// The menu item for one entry of [`MENUS`], or `None` for a name missing
 /// from the command table (a test keeps that from shipping).
@@ -220,5 +228,11 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Without a menu of this exact name, the Dock lists no windows.
+    #[test]
+    fn the_menu_bar_has_the_window_menu_macos_fills() {
+        assert!(MENUS.iter().any(|(menu, _)| *menu == "Window"));
     }
 }

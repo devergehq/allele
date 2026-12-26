@@ -13,6 +13,9 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+### Added
+- **The Dock icon's menu lists Allele's windows (DEV-1807).** Right-click the icon and pick a window to bring it to the front. A new **Window** menu in the menu bar has the same list.
+
 ### Fixed
 - **New sessions get a proper name again when you have many MCP servers set up (DEV-1779).** To name a session, Allele asks Claude Code for a few words about its first prompt. That request also carried the tools of every MCP server you use, which could be more than the model takes. Naming then failed every time, and the session was called after words picked from its prompt. The request now leaves your MCP servers out.
 - **Naming works with no model set (DEV-1779).** With `naming.claude.model` set to `null`, Claude Code took the request for the name of a tool and stopped.
