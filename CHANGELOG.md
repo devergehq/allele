@@ -13,6 +13,8 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+## [0.15.0] - 2026-12-26
+
 ### Added
 - **The Dock icon's menu lists Allele's windows (DEV-1807).** Right-click the icon and pick a window to bring it to the front. A new **Window** menu in the menu bar has the same list.
 
@@ -801,7 +803,8 @@ merge batch. Core proof-of-concept complete and runnable.
   browser with merge/delete actions.
 - Per-session drawer terminal panel and auto-naming of sessions from the first prompt.
 
-[Unreleased]: https://github.com/devergehq/allele/compare/v0.14.1...HEAD
+[Unreleased]: https://github.com/devergehq/allele/compare/v0.15.0...HEAD
+[0.15.0]: https://github.com/devergehq/allele/compare/v0.14.1...v0.15.0
 [0.14.1]: https://github.com/devergehq/allele/compare/v0.14.0...v0.14.1
 [0.14.0]: https://github.com/devergehq/allele/compare/v0.13.4...v0.14.0
 [0.13.4]: https://github.com/devergehq/allele/compare/v0.13.2...v0.13.4
