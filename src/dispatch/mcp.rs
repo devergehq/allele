@@ -227,8 +227,8 @@ pub(crate) fn tool_definitions() -> Value {
                  started it, and submit it. Waits until the session starts on it. Allele puts \
                  a line above your prompt that names your session and says it is not from the \
                  user, so do not add one. Refuses rather than types when the session is \
-                 working, still starting, was typed into moments ago, or holds text its user \
-                 has not sent yet (session_busy: try again later), when only a person can \
+                 working, still starting, was typed into moments ago, holds text its user \
+                 has not sent yet, or does not show its input box (session_busy: try again later), when only a person can \
                  clear it — awaiting_input of any kind, a menu, a startup dialog, or an \
                  earlier prompt that never started (session_awaiting_person: fall back), or \
                  when it has no agent process (session_not_live). Allele never queues a \
@@ -342,6 +342,14 @@ pub(crate) fn tool_definitions() -> Value {
 }
 
 fn call_tool(params: &Value) -> Result<Value, String> {
+    call_tool_through(params, &round_trip)
+}
+
+/// [`call_tool`], with `send` carrying each request to Allele.
+fn call_tool_through(
+    params: &Value,
+    send: &dyn Fn(&Value) -> Result<Value, String>,
+) -> Result<Value, String> {
     let name = params
         .get("name")
         .and_then(Value::as_str)
@@ -373,7 +381,7 @@ fn call_tool(params: &Value) -> Result<Value, String> {
             json!({
                 "op": "sessions_prompt",
                 "session_id": args.get("session_id").and_then(Value::as_str).unwrap_or_default(),
-                "prompt": format!("{}\n\n{prompt}", sender_line_from_env()),
+                "prompt": format!("{}\n\n{prompt}", sender_line_from_env(send)),
             })
         }
         "allele_sessions_discard" => json!({
@@ -432,7 +440,7 @@ fn call_tool(params: &Value) -> Result<Value, String> {
         other => return Err(format!("unknown tool: {other}")),
     };
 
-    tool_result(&round_trip(&request)?)
+    tool_result(&send(&request)?)
 }
 
 /// A control-socket answer, as MCP wants a tool's.
@@ -462,9 +470,9 @@ const SENDER_NAME_MAX: usize = 60;
 /// themselves who is talking. The caller's id comes from this process's
 /// environment, as for create, and its name from Allele: nothing in the
 /// request can change either.
-fn sender_line_from_env() -> String {
+fn sender_line_from_env(send: &dyn Fn(&Value) -> Result<Value, String>) -> String {
     let id = std::env::var("CLAUDE_CODE_SESSION_ID").ok();
-    let sessions = round_trip(&json!({ "op": "sessions_list" })).unwrap_or_default();
+    let sessions = send(&json!({ "op": "sessions_list" })).unwrap_or_default();
     match find_sender(
         &sessions,
         super::address::from_env().as_deref(),
@@ -662,6 +670,31 @@ mod tests {
             assert!(line.contains("it is not from the user"), "{line}");
             assert!(!line.contains('\n'), "{line}");
         }
+    }
+
+    /// The tool itself, up to what goes over the socket (criterion 6 of
+    /// DEV-1805): the sender line on top, and the caller's prompt untouched.
+    #[test]
+    fn the_prompt_tool_sends_the_sender_line_above_the_prompt() {
+        let sent = std::cell::RefCell::new(Vec::new());
+        let send = |request: &Value| {
+            sent.borrow_mut().push(request.clone());
+            Ok(json!({ "result": "sessions", "sessions": [] }))
+        };
+        let params = json!({
+            "name": "allele_sessions_prompt",
+            "arguments": { "session_id": "s", "prompt": "line one\nline two" },
+        });
+        call_tool_through(&params, &send).expect("an answer");
+        let sent = sent.into_inner();
+        let request = sent.last().expect("a request");
+        assert_eq!(request["op"], "sessions_prompt");
+        assert_eq!(request["session_id"], "s");
+        let prompt = request["prompt"].as_str().expect("a prompt");
+        let (line, rest) = prompt.split_once("\n\n").expect("a line above");
+        assert!(line.starts_with("[allele] This message is from"), "{line}");
+        assert!(line.contains("it is not from the user"), "{line}");
+        assert_eq!(rest, "line one\nline two");
     }
 
     /// After `/clear` the environment names a conversation no session has; the

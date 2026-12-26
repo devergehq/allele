@@ -90,3 +90,38 @@ fn esc_folds_without_typing_and_the_first_key_types_and_folds(cx: &mut TestAppCo
     );
     assert_eq!(folds(&events), 2);
 }
+
+/// DEV-1805: a pasted draft is as unsent as a typed one, and no other key need
+/// have been pressed.
+#[gpui::test]
+fn a_paste_counts_as_typing(cx: &mut TestAppContext) {
+    let (view, cx) = cx.add_window_view(move |window, cx| {
+        TerminalView::new(
+            window,
+            cx,
+            Some(ShellCommand::with_args_env(
+                "/bin/sleep",
+                vec!["30".into()],
+                Vec::new(),
+            )),
+            None,
+            13.0,
+            Vec::new(),
+            InitialFocus::Take,
+        )
+    });
+    cx.run_until_parked();
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("half a thought".into()));
+    let before = written(&view, cx);
+    assert_eq!(typed(&view, cx), None, "nothing typed yet");
+    cx.simulate_keystrokes("cmd-v");
+    cx.run_until_parked();
+    assert!(
+        written(&view, cx) > before,
+        "the paste did not reach the PTY"
+    );
+    assert!(
+        typed(&view, cx).is_some_and(|t| !t.enter),
+        "the paste was not recorded"
+    );
+}
