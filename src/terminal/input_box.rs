@@ -16,7 +16,11 @@
 //!   and it is in the third column while nothing is typed;
 //!   A dialog above it, `/model`, the transcript and the background task list
 //!   all hide the cursor or move it out, and some leave an empty box on screen;
-//! - a draft of more lines than the screen has pushes the upper rule off it.
+//! - with `"tui": "fullscreen"`, a draft taller than about half the window
+//!   scrolls inside the box: the upper rule reads `─── ↑ 5 more ───`, the lower
+//!   one can read `─── ↓ 3 more ───`, and the `❯` may be out of view;
+//! - without it the box grows instead, until a draft as tall as the window
+//!   pushes the upper rule off the screen.
 //!
 //! That last one, a dialog drawn instead of the box, and other agents' boxes
 //! all read as [`InputBox::NotFound`], which therefore never means "empty".
@@ -54,17 +58,28 @@ pub fn read<T>(term: &Term<T>) -> InputBox {
     // A rule can carry a label further along, so only its start is checked.
     // Conversation text never starts a line with one: it is indented.
     let is_rule = |line: i32| (0..=TEXT_START).all(|c| grid[Line(line)][Column(c)].c == '─');
+    let has_prompt = |line: i32| matches!(first(line), '❯' | '!');
+    let is_scrolled = |rule: i32| {
+        let text: String = (0..columns)
+            .map(|c| grid[Line(rule)][Column(c)].c)
+            .collect();
+        says_more_above(&text)
+    };
 
     // Bottom up: the live box is below anything quoted in the conversation.
     let Some(top) = (1..lines)
         .rev()
-        .find(|&l| matches!(first(l), '❯' | '!') && is_rule(l - 1))
+        .find(|&l| is_rule(l - 1) && (has_prompt(l) || is_scrolled(l - 1)))
     else {
         return InputBox::NotFound;
     };
     let Some(end) = (top + 1..lines).find(|&l| is_rule(l)) else {
         return InputBox::NotFound;
     };
+    // Only text scrolls, whatever the rows still in view hold.
+    if is_scrolled(top - 1) {
+        return InputBox::Draft;
+    }
 
     let has_text = (top..end).any(|l| {
         (TEXT_START..columns).any(|c| {
@@ -84,6 +99,16 @@ pub fn read<T>(term: &Term<T>) -> InputBox {
     } else {
         InputBox::Empty
     }
+}
+
+/// Whether a rule carries Claude's `↑ 5 more`: rows of the box above the ones
+/// in view.
+fn says_more_above(rule: &str) -> bool {
+    rule.split_once('↑').is_some_and(|(_, after)| {
+        let after = after.trim_start();
+        let count = after.trim_start_matches(|c: char| c.is_ascii_digit());
+        count.len() < after.len() && count.trim_start().starts_with("more")
+    })
 }
 
 /// Claude Code's screens, for tests here and in `dispatch::manage`.
@@ -173,12 +198,39 @@ mod tests {
         assert_eq!(shows("❯ earlier message\r\n⏺ ok"), InputBox::NotFound);
     }
 
-    /// A long draft fills the screen, and only the lower rule is left on it.
+    /// The classic screen lets the box grow past the window, which leaves only
+    /// its lower rule in view.
     #[test]
-    fn a_draft_taller_than_the_screen_is_not_found_rather_than_empty() {
+    fn a_draft_that_outgrew_the_window_is_not_found_rather_than_empty() {
         let rows = "  line\r\n".repeat(14);
         let screen = format!("❯ line\r\n{rows}{}\r\n  auto mode on", "─".repeat(80));
         assert_eq!(shows(&screen), InputBox::NotFound);
+    }
+
+    /// The fullscreen one scrolls it inside the box, and the `❯` is out of view.
+    #[test]
+    fn a_draft_scrolled_inside_the_box_is_a_draft() {
+        let rule = "─".repeat(60);
+        let scrolled = |label: &str, rows: &str| {
+            shows(&format!(
+                "⏺ ok\r\n───{label}{rule}\r\n{rows}\r\n{rule}\r\n  auto mode on"
+            ))
+        };
+        assert_eq!(
+            scrolled(" ↑ 5 more ", "  line 6\r\n  line 7"),
+            InputBox::Draft
+        );
+        assert_eq!(scrolled(" ↑ 12 more ", "  "), InputBox::Draft, "blank rows");
+        // The cursor at the top of the draft: the rest is below.
+        assert_eq!(
+            shows(&format!(
+                "{rule}\r\n❯ line 1\r\n  line 2\r\n─── ↓ 5 more {rule}"
+            )),
+            InputBox::Draft
+        );
+        // Another label on a rule says nothing about a draft.
+        assert_eq!(scrolled(" Bash command ", "  ls"), InputBox::NotFound);
+        assert_eq!(scrolled(" ↑ more ", "  ls"), InputBox::NotFound);
     }
 
     #[test]
