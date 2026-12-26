@@ -13,6 +13,9 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+### Added
+- **The Dock icon's menu lists Allele's windows (DEV-1807).** Right-click the icon and pick a window to bring it to the front. A new **Window** menu in the menu bar has the same list.
+
 ## [0.14.1] - 2026-12-26
 
 ### Changed
