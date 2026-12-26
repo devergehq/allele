@@ -218,3 +218,12 @@ impl super::PowerManagement for UnsupportedPower {
         false
     }
 }
+
+/// No idle counter off macOS, so nobody is assumed to be looking.
+pub(crate) struct NoPresence;
+
+impl super::Presence for NoPresence {
+    fn idle_for(&self) -> Option<std::time::Duration> {
+        None
+    }
+}

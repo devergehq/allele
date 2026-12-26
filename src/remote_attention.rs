@@ -20,14 +20,16 @@
 
 use tokio::sync::broadcast::error::RecvError;
 
+use crate::alerts::{self, Event};
 use crate::app_state::AppState;
 use crate::hooks;
 use crate::notifications::{waiting_body_for, Notice, Target};
 use crate::remote::follow::HostTransition;
 use crate::remote::peers::is_format_char;
 use crate::remote::PeerId;
+use crate::remote_tab::TabKey;
 use crate::session::AttentionKind;
-use crate::settings;
+use crate::settings::AlertSettings;
 use crate::status_feed::client::Reachability;
 use crate::status_feed::model::FeedAttention;
 use crate::status_feed::{RemoteHostState, SessionEntry};
@@ -58,18 +60,10 @@ pub(crate) struct RemoteRow {
 /// What a remote transition should do here.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct Effects {
-    /// Play the awaiting-input sound.
-    pub sound: bool,
+    /// Play this sound file.
+    pub sound: Option<String>,
     /// Show this notification.
     pub notice: Option<Notice>,
-}
-
-/// The local settings that gate a remote notification — the same two that
-/// gate a local session entering `AwaitingInput` (`hook_events.rs`).
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Gates {
-    pub notifications_enabled: bool,
-    pub sound_on_awaiting_input: bool,
 }
 
 /// `raw` made safe to draw: control and format characters (newlines, bidi
@@ -162,13 +156,14 @@ pub(crate) fn rows(
 
 /// What to do about one live transition. Only a session *entering*
 /// `AwaitingInput` does anything, and then only what the local settings allow.
-/// `entry` is the session as the feed now holds it (for its label and
-/// project); a transition for a session we can no longer see does nothing.
+/// `entry` is the session as the feed now holds it (for its label, project and
+/// who started it), and `looking` whether its tab is being looked at; a transition for a session we can no longer see does nothing.
 pub(crate) fn decide(
     t: &HostTransition,
     host: &str,
     entry: Option<&SessionEntry>,
-    gates: Gates,
+    settings: &AlertSettings,
+    looking: bool,
 ) -> Effects {
     if !t.transition.enters_awaiting_input() {
         return Effects::default();
@@ -176,7 +171,14 @@ pub(crate) fn decide(
     let Some(entry) = entry else {
         return Effects::default();
     };
-    let notice = gates.notifications_enabled.then(|| {
+    let kind = kind_of(entry.attention);
+    let response = alerts::respond(
+        settings,
+        Event::waiting_for(Some(kind)),
+        entry.dispatched,
+        looking,
+    );
+    let notice = response.notify.then(|| {
         Notice::session(
             &entry.label,
             &format!(
@@ -184,7 +186,7 @@ pub(crate) fn decide(
                 display_text(host),
                 display_text(&entry.project_name)
             ),
-            waiting_body_for(kind_of(entry.attention)).to_string(),
+            waiting_body_for(kind).to_string(),
             Target::Remote {
                 peer: t.peer,
                 session_id: entry.id.clone(),
@@ -192,7 +194,7 @@ pub(crate) fn decide(
         )
     });
     Effects {
-        sound: gates.sound_on_awaiting_input,
+        sound: response.sound,
         notice,
     }
 }
@@ -224,18 +226,15 @@ impl AppState {
         };
         let state = self.remote.hosts().get(t.peer);
         let entry = state.as_ref().and_then(|s| s.session(&t.transition.id));
-        let gates = Gates {
-            notifications_enabled: self.user_settings.notifications_enabled,
-            sound_on_awaiting_input: self.user_settings.sound_on_awaiting_input,
-        };
-        let effects = decide(t, &host, entry, gates);
-        if effects.sound {
-            let sound_path = self
-                .user_settings
-                .awaiting_input_sound_path
-                .clone()
-                .unwrap_or_else(|| settings::DEFAULT_AWAITING_INPUT_SOUND.to_string());
-            hooks::play_sound(&sound_path);
+        let looking = self.is_looking_at_remote(&TabKey {
+            peer: t.peer,
+            session_id: t.transition.id.clone(),
+        });
+        // No workspace here holds it, so Allele's own settings apply.
+        let settings = AlertSettings::from_settings(&self.user_settings);
+        let effects = decide(t, &host, entry, &settings, looking);
+        if let Some(sound) = &effects.sound {
+            hooks::play_sound(sound);
         }
         if let Some(notice) = effects.notice {
             notice.post(&*self.platform.notifier);
@@ -306,6 +305,7 @@ mod tests {
             group: None,
             status,
             attention: (status == FeedStatus::AwaitingInput).then_some(FeedAttention::Permission),
+            dispatched: false,
             last_activity_ms: 1,
         }
     }
@@ -327,10 +327,12 @@ mod tests {
         }
     }
 
-    const ALL_ON: Gates = Gates {
-        notifications_enabled: true,
-        sound_on_awaiting_input: true,
-    };
+    fn all_on() -> AlertSettings {
+        AlertSettings {
+            notifications_enabled: true,
+            ..AlertSettings::default()
+        }
+    }
 
     #[test]
     fn a_waiting_remote_session_is_a_row_labelled_with_its_host() {
@@ -423,9 +425,10 @@ mod tests {
             &into_waiting(peer(), "a", Some(FeedStatus::Running)),
             "Desktop",
             Some(&e),
-            ALL_ON,
+            &all_on(),
+            false,
         );
-        assert!(fx.sound);
+        assert!(fx.sound.is_some());
         let notice = fx.notice.expect("a notice");
         assert_eq!(notice.title, "fix-dispatch");
         assert_eq!(notice.subtitle, "Desktop · allele");
@@ -435,7 +438,13 @@ mod tests {
     #[test]
     fn a_new_session_that_arrives_waiting_notifies() {
         let e = entry("a", "new", FeedStatus::AwaitingInput);
-        let fx = decide(&into_waiting(peer(), "a", None), "D", Some(&e), ALL_ON);
+        let fx = decide(
+            &into_waiting(peer(), "a", None),
+            "D",
+            Some(&e),
+            &all_on(),
+            false,
+        );
         assert!(fx.notice.is_some());
     }
 
@@ -446,7 +455,8 @@ mod tests {
             &into_waiting(peer(), "a", Some(FeedStatus::AwaitingInput)),
             "D",
             Some(&e),
-            ALL_ON,
+            &all_on(),
+            false,
         );
         assert_eq!(fx, Effects::default());
     }
@@ -462,7 +472,10 @@ mod tests {
                 to: FeedStatus::Running,
             },
         };
-        assert_eq!(decide(&t, "D", Some(&e), ALL_ON), Effects::default());
+        assert_eq!(
+            decide(&t, "D", Some(&e), &all_on(), false),
+            Effects::default()
+        );
     }
 
     #[test]
@@ -474,31 +487,57 @@ mod tests {
             &t,
             "D",
             Some(&e),
-            Gates {
+            &AlertSettings {
                 notifications_enabled: false,
-                sound_on_awaiting_input: true,
+                ..all_on()
             },
+            false,
         );
         assert!(quiet.notice.is_none(), "notifications off → no banner");
-        assert!(quiet.sound, "the sound has its own switch");
+        assert!(quiet.sound.is_some(), "the sound has its own switch");
 
         let silent = decide(
             &t,
             "D",
             Some(&e),
-            Gates {
-                notifications_enabled: true,
+            &AlertSettings {
                 sound_on_awaiting_input: false,
+                ..all_on()
             },
+            false,
         );
         assert!(silent.notice.is_some());
-        assert!(!silent.sound, "sound off → no chime");
+        assert!(silent.sound.is_none(), "sound off → no chime");
+    }
+
+    #[test]
+    fn a_session_dispatched_on_the_other_mac_is_heard_only_when_stuck() {
+        let mut e = entry("a", "worker", FeedStatus::AwaitingInput);
+        e.dispatched = true;
+        let t = into_waiting(peer(), "a", Some(FeedStatus::Running));
+        assert!(decide(&t, "D", Some(&e), &all_on(), false).notice.is_some());
+        e.attention = Some(FeedAttention::Idle);
+        assert_eq!(
+            decide(&t, "D", Some(&e), &all_on(), false),
+            Effects::default()
+        );
+        e.dispatched = false;
+        assert!(decide(&t, "D", Some(&e), &all_on(), false).notice.is_some());
+    }
+
+    /// A Mac on an older Allele leaves the field out.
+    #[test]
+    fn an_older_host_reads_as_started_by_a_person() {
+        let mut json = serde_json::to_value(entry("a", "x", FeedStatus::Idle)).unwrap();
+        json.as_object_mut().unwrap().remove("dispatched");
+        let e: SessionEntry = serde_json::from_value(json).expect("still reads");
+        assert!(!e.dispatched);
     }
 
     #[test]
     fn a_transition_for_an_unknown_session_does_nothing() {
         let t = into_waiting(peer(), "gone", Some(FeedStatus::Running));
-        assert_eq!(decide(&t, "D", None, ALL_ON), Effects::default());
+        assert_eq!(decide(&t, "D", None, &all_on(), false), Effects::default());
     }
 
     #[test]
@@ -524,7 +563,8 @@ mod tests {
             &into_waiting(p, "a", Some(FeedStatus::Running)),
             "Desktop",
             Some(&e),
-            ALL_ON,
+            &all_on(),
+            false,
         );
         assert_eq!(
             fx.notice.expect("a notice").target,
@@ -539,7 +579,13 @@ mod tests {
     fn a_remote_session_with_nothing_to_do_is_not_called_blocked() {
         let mut e = entry("a", "one", FeedStatus::AwaitingInput);
         e.attention = Some(FeedAttention::Idle);
-        let fx = decide(&into_waiting(peer(), "a", None), "D", Some(&e), ALL_ON);
+        let fx = decide(
+            &into_waiting(peer(), "a", None),
+            "D",
+            Some(&e),
+            &all_on(),
+            false,
+        );
         assert_eq!(
             fx.notice.expect("a notice").body,
             "Waiting for your next prompt"

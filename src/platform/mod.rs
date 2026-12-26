@@ -10,6 +10,8 @@
 //!   secret is never quietly written to a file instead (DEV-1159).
 //! - [`PowerManagement`] — an IOKit power assertion that keeps the machine
 //!   out of idle sleep (macOS) vs a logged no-op (DEV-1156).
+//! - [`Presence`] — how long since the keyboard or mouse was used (macOS) vs
+//!   "unknown" (DEV-1817).
 //!
 //! Adapters DELEGATE to existing `crate::clone`, `crate::browser`,
 //! `crate::hooks` modules rather than duplicating logic. This is
@@ -27,6 +29,8 @@ pub(crate) mod apple;
 pub(crate) mod apple_notifier;
 #[cfg(target_os = "macos")]
 pub(crate) mod apple_power;
+#[cfg(target_os = "macos")]
+pub(crate) mod apple_presence;
 pub(crate) mod unsupported;
 
 /// APFS-style directory clone. macOS uses `clonefile(2)` for
@@ -183,6 +187,13 @@ pub(crate) trait Notifier: Send + Sync {
     fn post(&self, notification: Notification);
 }
 
+/// Whether anyone is using this machine (DEV-1817).
+pub(crate) trait Presence: Send + Sync {
+    /// Time since the last key press, click or mouse move in any app, or
+    /// `None` if the OS does not say.
+    fn idle_for(&self) -> Option<std::time::Duration>;
+}
+
 /// Bundle of trait objects representing the current platform's
 /// adapters. Stored once globally via [`Platform::install_global`];
 /// subsystems get cheap `Arc` clones to pass into background tasks.
@@ -195,6 +206,7 @@ pub(crate) struct Platform {
     pub(crate) secrets: Arc<dyn SecretStore>,
     pub(crate) power: Arc<dyn PowerManagement>,
     pub(crate) notifier: Arc<dyn Notifier>,
+    pub(crate) presence: Arc<dyn Presence>,
 }
 
 impl Platform {
@@ -211,6 +223,7 @@ impl Platform {
                 secrets: Arc::new(apple::AppleKeychain),
                 power: Arc::new(apple_power::ApplePower::default()),
                 notifier: Arc::new(apple_notifier::AppleNotifier::default()),
+                presence: Arc::new(apple_presence::ApplePresence),
             }
         }
         #[cfg(not(target_os = "macos"))]
@@ -222,6 +235,7 @@ impl Platform {
                 secrets: Arc::new(unsupported::NoSecretStore),
                 power: Arc::new(unsupported::UnsupportedPower::default()),
                 notifier: Arc::new(unsupported::NoNotifier),
+                presence: Arc::new(unsupported::NoPresence),
             }
         }
     }
@@ -251,6 +265,7 @@ impl Platform {
             secrets: Arc::clone(&self.secrets),
             power: Arc::clone(&self.power),
             notifier: Arc::clone(&self.notifier),
+            presence: Arc::clone(&self.presence),
         }
     }
 }

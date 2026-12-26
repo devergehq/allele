@@ -10,12 +10,13 @@ use std::path::PathBuf;
 use gpui::*;
 use tracing::{info, warn};
 
+use crate::alerts::{self, Event};
 use crate::app_state::AppState;
 use crate::naming::{self, NamingMode, NamingRequest};
 use crate::notifications::{waiting_body, Notice, Target, REPLY_READY};
 use crate::session::{AttentionContext, PreToolUseContext};
 use crate::settings::AgentKind;
-use crate::{git, hooks, session, settings};
+use crate::{git, hooks, session};
 
 impl AppState {
     /// Re-associate a hook event whose Claude session id matches no known
@@ -403,10 +404,13 @@ impl AppState {
             workspace: self.workspace.as_ref().map(|w| w.file.clone()),
         };
         let waiting_body = session.attention_context.as_ref().map(waiting_body);
-        let project_name = self
+        let attention_kind = session.attention_context.as_ref().map(|c| c.kind);
+        let dispatched = session.origin.is_dispatched();
+        let alerted_id = session.id.clone();
+        let (project_id, project_name) = self
             .projects
             .get(p_idx)
-            .map(|p| p.name.clone())
+            .map(|p| (p.id.clone(), p.name.clone()))
             .unwrap_or_default();
 
         // Capture attention context for the RichView permission block.
@@ -435,38 +439,28 @@ impl AppState {
         // Fire sound + notification affordances — ONLY on transitions INTO
         // an attention state, never on transitions out of one. Not for a ★
         // coming back after a relaunch (DEV-1449): nothing new happened.
-        match new_status {
-            _ if back_finished => {}
-            SessionStatus::AwaitingInput => {
-                if self.user_settings.sound_on_awaiting_input {
-                    let sound_path = self
-                        .user_settings
-                        .awaiting_input_sound_path
-                        .clone()
-                        .unwrap_or_else(|| settings::DEFAULT_AWAITING_INPUT_SOUND.to_string());
-                    hooks::play_sound(&sound_path);
-                }
-                if self.user_settings.notifications_enabled {
-                    let body = waiting_body.unwrap_or_else(|| "Waiting for you".to_string());
-                    Notice::session(&session_label, &project_name, body, target)
-                        .post(&*self.platform.notifier);
-                }
+        // Which of them, `alerts` decides (DEV-1817).
+        if let Some(event) = Event::entering(new_status, attention_kind).filter(|_| !back_finished)
+        {
+            let response = alerts::respond(
+                &self.alert_settings_for(&project_id),
+                event,
+                dispatched,
+                self.is_looking_at(&alerted_id),
+            );
+            if let Some(sound) = &response.sound {
+                hooks::play_sound(sound);
             }
-            SessionStatus::ResponseReady => {
-                if self.user_settings.sound_on_response_ready {
-                    let sound_path = self
-                        .user_settings
-                        .response_ready_sound_path
-                        .clone()
-                        .unwrap_or_else(|| settings::DEFAULT_RESPONSE_READY_SOUND.to_string());
-                    hooks::play_sound(&sound_path);
-                }
-                if self.user_settings.notifications_enabled {
-                    Notice::session(&session_label, &project_name, REPLY_READY.into(), target)
-                        .post(&*self.platform.notifier);
-                }
+            if response.notify {
+                let body = match event {
+                    Event::ReplyReady => REPLY_READY.to_string(),
+                    Event::NeedsAnswer | Event::Waiting => {
+                        waiting_body.unwrap_or_else(|| "Waiting for you".to_string())
+                    }
+                };
+                Notice::session(&session_label, &project_name, body, target)
+                    .post(&*self.platform.notifier);
             }
-            _ => {}
         }
 
         cx.notify();

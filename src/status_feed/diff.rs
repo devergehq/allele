@@ -70,6 +70,7 @@ pub(crate) mod tests {
             group: None,
             status,
             attention: None,
+            dispatched: false,
             last_activity_ms: 1,
         }
     }

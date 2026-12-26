@@ -193,6 +193,7 @@ mod tests {
             group: None,
             status,
             attention: (status == FeedStatus::AwaitingInput).then_some(FeedAttention::Question),
+            dispatched: false,
             last_activity_ms: 0,
         }
     }

@@ -2055,6 +2055,9 @@ mod tests {
                     sound_on_awaiting_input: false,
                     sound_on_response_ready: true,
                     notifications_enabled: true,
+                    own_sessions: crate::settings::AlertLevel::NeedsAnswer,
+                    dispatched_sessions: crate::settings::AlertLevel::Nothing,
+                    skip_visible_session: false,
                     awaiting_input_sound_path: Some("/System/Library/Sounds/Ping.aiff".into()),
                     response_ready_sound_path: Some("/System/Library/Sounds/Pop.aiff".into()),
                 }),
@@ -2062,6 +2065,9 @@ mod tests {
                     !s.sound_on_awaiting_input
                         && s.sound_on_response_ready
                         && s.notifications_enabled
+                        && s.alert_own_sessions == crate::settings::AlertLevel::NeedsAnswer
+                        && s.alert_dispatched_sessions == crate::settings::AlertLevel::Nothing
+                        && !s.alert_skip_visible_session
                         && s.awaiting_input_sound_path.as_deref()
                             == Some("/System/Library/Sounds/Ping.aiff")
                         && s.response_ready_sound_path.as_deref()
