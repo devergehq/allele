@@ -13,6 +13,8 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+## [0.17.0] - 2026-12-26
+
 ### Changed
 - **Agents can send a prompt to any session, including the ones you started (DEV-1805).** `sessions_prompt`, and its MCP tool `allele_sessions_prompt`, used to refuse a session a person started. Interrupting or discarding one is still refused. A prompt from the MCP tool starts with a line that names the session it came from and says it is not from you, so it now takes at most 3,700 characters.
 
@@ -821,7 +823,8 @@ merge batch. Core proof-of-concept complete and runnable.
   browser with merge/delete actions.
 - Per-session drawer terminal panel and auto-naming of sessions from the first prompt.
 
-[Unreleased]: https://github.com/devergehq/allele/compare/v0.16.0...HEAD
+[Unreleased]: https://github.com/devergehq/allele/compare/v0.17.0...HEAD
+[0.17.0]: https://github.com/devergehq/allele/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/devergehq/allele/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/devergehq/allele/compare/v0.14.1...v0.15.0
 [0.14.1]: https://github.com/devergehq/allele/compare/v0.14.0...v0.14.1
