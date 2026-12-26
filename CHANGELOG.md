@@ -13,6 +13,8 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+## [0.16.0] - 2026-12-26
+
 ### Added
 - **Choose which sessions alert you (DEV-1817).** Settings → Alerts has a choice for sessions you started and another for sessions started by another session: Everything, Needs an answer (a permission, a question or a plan) or Nothing. Sounds and notifications both follow it, and a workspace or project can have its own.
 
@@ -813,7 +815,8 @@ merge batch. Core proof-of-concept complete and runnable.
   browser with merge/delete actions.
 - Per-session drawer terminal panel and auto-naming of sessions from the first prompt.
 
-[Unreleased]: https://github.com/devergehq/allele/compare/v0.15.0...HEAD
+[Unreleased]: https://github.com/devergehq/allele/compare/v0.16.0...HEAD
+[0.16.0]: https://github.com/devergehq/allele/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/devergehq/allele/compare/v0.14.1...v0.15.0
 [0.14.1]: https://github.com/devergehq/allele/compare/v0.14.0...v0.14.1
 [0.14.0]: https://github.com/devergehq/allele/compare/v0.13.4...v0.14.0
