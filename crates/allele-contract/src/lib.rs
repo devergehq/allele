@@ -67,6 +67,7 @@ pub enum Request {
 /// |---|---|
 /// | working, still starting up, or moments after Allele or a person typed into it | [`ErrorCode::SessionBusy`] |
 /// | holding text a person typed and has not sent | [`ErrorCode::SessionBusy`] |
+/// | Claude Code, without its input box on screen: `/model`, say, or a dialog Allele has not heard of yet | [`ErrorCode::SessionBusy`] |
 /// | `awaiting_input` of any kind, a menu, unheard from past start-up, or an earlier prompt that never started | [`ErrorCode::SessionAwaitingPerson`] |
 /// | suspended, done, or no agent input editor to paste into | [`ErrorCode::SessionNotLive`] |
 ///
@@ -249,7 +250,18 @@ pub struct HelloResult {
     /// The capabilities this connection holds.
     pub granted: Vec<Capability>,
     pub dispatch_limits: DispatchLimits,
+    /// What `sessions_prompt` checks beyond the session's state before it
+    /// types, by name. An Allele from before DEV-1805 leaves the field out.
+    /// A name is never removed, or given another meaning, while a client may
+    /// still take it to mean the check is there.
+    ///
+    /// - [`GUARD_UNSENT_TEXT`]: it refuses with [`ErrorCode::SessionBusy`]
+    ///   while the session holds text its user has not sent.
+    pub prompt_guards: Vec<String>,
 }
+
+/// The name in [`HelloResult::prompt_guards`] for the check on unsent text.
+pub const GUARD_UNSENT_TEXT: &str = "unsent_text";
 
 /// Read-only dispatch limits, from the user's `settings.json`.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -292,7 +304,8 @@ pub enum ErrorCode {
     BadRequest,
     Internal,
     /// `sessions_prompt`: the session is working, still starting up, was typed
-    /// into moments ago, or holds text its user has not sent. Try again later.
+    /// into moments ago, holds text its user has not sent, or does not show
+    /// its input box. Try again later.
     SessionBusy,
     /// `sessions_prompt`: only a person can clear what the session is waiting
     /// on — `awaiting_input` of any kind (a permission prompt, a menu, or an

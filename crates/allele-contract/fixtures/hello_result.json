@@ -11,5 +11,8 @@
     "max_depth": 1,
     "max_sessions": 20,
     "live_dispatched": 1
-  }
+  },
+  "prompt_guards": [
+    "unsent_text"
+  ]
 }
