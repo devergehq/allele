@@ -512,6 +512,11 @@ golden JSON fixtures that must round-trip (DEV-1254). `state.json` and
   (`a_client_without_hello_gets_the_legacy_bytes` pins them). This is why the
   ext ops are not variants of `protocol::Request`: one more variant changes the
   "expected one of" text in every legacy parse error.
+- **`hello` says what a prompt is checked for (DEV-1805).** Its answer carries
+  `prompt_guards`, today `["unsent_text"]`: `sessions_prompt` refuses while a
+  session holds text its user has not sent. An older Allele leaves the field
+  out, so a client can hold its prompts back from one. Never remove a name, or
+  change what it means, while its check is missing.
 - **The stream diffs, it is not told.** The foreground hands `dispatch::hub` a
   complete view, and the hub diffs it against the last one, so no status path
   has to remember to announce itself. A view is only built while someone is
@@ -542,11 +547,19 @@ golden JSON fixtures that must round-trip (DEV-1254). `state.json` and
   Code's box between its two rules: undimmed text or shell mode is a draft
   (`session_busy`), and an empty box without the cursor means a menu or dialog
   has the keyboard (`session_awaiting_person`), including the ones no hook
-  reports. Where no box is recognised (another agent, a dialog drawn instead
-  of it, or a draft taller than the screen), anything typed counts as unsent
-  until an Enter is followed at once by a new turn. `PtyTerminal::write_typed`
+  reports. A long draft scrolls inside the box, whose upper rule then reads
+  `↑ 5 more`; without Claude Code's fullscreen setting it can push that rule
+  off the screen instead. A Claude session with no box on screen takes nothing
+  (`session_busy`), because a permission prompt is drawn in its place before
+  its hook is read. If a later Claude Code draws the box differently, that
+  refuses every prompt, and the log says `finds no Claude Code input box`.
+  Another agent's box is never recognised: there, anything typed counts as
+  unsent until an Enter is followed at once by a new turn. `PtyTerminal::write_typed`
   records typing, from this Mac and from a paired one; a new way for a person
   to type must use it.
+- **The paste and its Enter are one write for Claude Code (DEV-1805).** A key or
+  a dialog cannot come between them. Other agents keep the gap in
+  `pty::deliver`, because one write was not tested with them.
 - **Who is talking is the client's to say (DEV-1805).** `allele_sessions_prompt`
   puts a line above the prompt naming the calling session and saying it is not
   from the user. The app adds nothing, so other clients write their own.
