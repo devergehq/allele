@@ -1420,7 +1420,10 @@ pub fn open_settings_window(
             }
             true
         });
-        cx.new(move |cx| SettingsWindowState::new(cx, app))
+        cx.new(move |cx| {
+            AlertsSection::watch_permission(window, cx);
+            SettingsWindowState::new(cx, app)
+        })
     })
 }
 

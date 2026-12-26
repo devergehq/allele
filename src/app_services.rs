@@ -94,6 +94,8 @@ pub(crate) fn start(cx: &mut App, settings: &Settings, hooks_settings_path: Opti
         next_feed_part: Cell::new(0),
     });
 
+    crate::notifications::start(cx, settings.notifications_enabled);
+
     // Auto-start the base infrastructure (Traefik + network) if enabled.
     // Fire-and-forget on the background executor; failures are logged (the
     // user sees status when they open Settings).

@@ -719,6 +719,8 @@ impl<'ast> Visit<'ast> for PanicSiteFinder {
 /// window, opening a workspace (DEV-1506) — never a request.
 const WINDOW_RAISE_ALLOWLIST: &[&str] = &[
     "src/main.rs",
+    // A click on one of Allele's notifications (DEV-1191).
+    "src/notifications.rs",
     "src/startup/actions.rs",
     "src/startup/window.rs",
     "src/welcome.rs",

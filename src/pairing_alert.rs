@@ -11,17 +11,14 @@
 //! It only reads [`crate::remote::RemoteService::status`]; nothing under
 //! `src/remote/` knows it exists.
 //!
-//! The notification goes through `osascript`, which macOS attributes to Script
-//! Editor, so clicking the notification cannot bring Allele forward. The banner
-//! is the click target. Routing the notification click itself needs a real
-//! `UNUserNotificationCenter` integration.
+//! Clicking the notification opens the same card as the banner (DEV-1191).
 
 use std::time::Duration;
 
 use gpui::*;
 
 use crate::app_state::AppState;
-use crate::hooks;
+use crate::notifications::{Notice, Target};
 use crate::remote::pairing::{HostView, RequestId};
 use crate::theme::theme;
 
@@ -91,15 +88,17 @@ impl PairingAlert {
     }
 }
 
-/// The notification's title and body for a new request.
-pub(crate) fn notification_text(machine_name: &str) -> (String, String) {
-    (
-        "Pairing request".to_string(),
-        format!(
+/// The notification for a new request.
+pub(crate) fn notice(machine_name: &str) -> Notice {
+    Notice {
+        title: "Pairing request".to_string(),
+        subtitle: String::new(),
+        body: format!(
             "\u{201c}{machine_name}\u{201d} wants to pair with this Mac. \
-             Open Allele to compare the number and approve it."
+             Click to compare the number and approve it."
         ),
-    )
+        target: Target::Pairing,
+    }
 }
 
 /// The banner's message.
@@ -127,8 +126,7 @@ pub(crate) fn spawn_watcher(cx: &mut gpui::App) {
                     Change::None => {}
                     Change::Raised(request) => {
                         if i == 0 && state.user_settings.notifications_enabled {
-                            let (title, body) = notification_text(&request.machine_name);
-                            hooks::show_notification(&title, &body);
+                            notice(&request.machine_name).post(&*state.platform.notifier);
                         }
                         cx.notify();
                     }
@@ -194,7 +192,7 @@ pub(crate) fn render_banner(state: &AppState, cx: &mut Context<AppState>) -> Opt
 
 #[cfg(test)]
 mod tests {
-    use super::{banner_text, notification_text, Change, PairingAlert, PendingApproval};
+    use super::{banner_text, notice, Change, PairingAlert, PendingApproval, Target};
     use crate::remote::pairing::{HostView, Outcome, PairingRequest, RequestId};
     use crate::remote::LocalIdentity;
     use std::time::Duration;
@@ -300,9 +298,14 @@ mod tests {
 
     #[test]
     fn the_notification_and_banner_name_the_client() {
-        let (title, body) = notification_text("Studio");
-        assert_eq!(title, "Pairing request");
-        assert!(body.contains("\u{201c}Studio\u{201d}"), "{body}");
+        let notice = notice("Studio");
+        assert_eq!(notice.title, "Pairing request");
+        assert!(
+            notice.body.contains("\u{201c}Studio\u{201d}"),
+            "{}",
+            notice.body
+        );
+        assert_eq!(notice.target, Target::Pairing);
         assert!(banner_text("Studio").contains("\u{201c}Studio\u{201d}"));
     }
 }

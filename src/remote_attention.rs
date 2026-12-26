@@ -15,13 +15,14 @@
 //!
 //! Everything a remote host sends — machine name, session label, project
 //! name — is chosen by the other machine. It is stripped of control and
-//! format characters before display, and the notification text still goes
-//! through `hooks::applescript_escape` on its way to osascript.
+//! format characters before display. A notification is handed to macOS as
+//! plain strings, so there is nothing for them to escape from.
 
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::app_state::AppState;
 use crate::hooks;
+use crate::notifications::{waiting_body_for, Notice, Target};
 use crate::remote::follow::HostTransition;
 use crate::remote::peers::is_format_char;
 use crate::remote::PeerId;
@@ -59,8 +60,8 @@ pub(crate) struct RemoteRow {
 pub(crate) struct Effects {
     /// Play the awaiting-input sound.
     pub sound: bool,
-    /// Show this notification (title, body).
-    pub notice: Option<(String, String)>,
+    /// Show this notification.
+    pub notice: Option<Notice>,
 }
 
 /// The local settings that gate a remote notification — the same two that
@@ -73,7 +74,7 @@ pub(crate) struct Gates {
 
 /// `raw` made safe to draw: control and format characters (newlines, bidi
 /// overrides, zero-width spaces) removed, whitespace runs collapsed, length
-/// capped. Not an escape — osascript escaping happens separately.
+/// capped.
 pub(crate) fn display_text(raw: &str) -> String {
     let mut out = String::new();
     let mut pending_space = false;
@@ -176,16 +177,18 @@ pub(crate) fn decide(
         return Effects::default();
     };
     let notice = gates.notifications_enabled.then(|| {
-        (
-            format!(
-                "{}{HOST_SEP}{} — needs input",
+        Notice::session(
+            &entry.label,
+            &format!(
+                "{}{HOST_SEP}{}",
                 display_text(host),
                 display_text(&entry.project_name)
             ),
-            format!(
-                "{} is blocked and waiting for you",
-                display_text(&entry.label)
-            ),
+            waiting_body_for(kind_of(entry.attention)).to_string(),
+            Target::Remote {
+                peer: t.peer,
+                session_id: entry.id.clone(),
+            },
         )
     });
     Effects {
@@ -234,8 +237,8 @@ impl AppState {
                 .unwrap_or_else(|| settings::DEFAULT_AWAITING_INPUT_SOUND.to_string());
             hooks::play_sound(&sound_path);
         }
-        if let Some((title, body)) = effects.notice {
-            hooks::show_notification(&title, &body);
+        if let Some(notice) = effects.notice {
+            notice.post(&*self.platform.notifier);
         }
     }
 }
@@ -289,8 +292,6 @@ mod tests {
     use crate::status_feed::model::{FeedStatus, StatusSnapshot};
     use crate::status_feed::Transition;
     use std::time::SystemTime;
-
-    const HOSTILE: &str = "x\\\" & do shell script \"touch /tmp/pwned\" & \"\\";
 
     fn peer() -> PeerId {
         crate::remote::LocalIdentity::ephemeral().id()
@@ -425,9 +426,10 @@ mod tests {
             ALL_ON,
         );
         assert!(fx.sound);
-        let (title, body) = fx.notice.expect("a notice");
-        assert_eq!(title, "Desktop · allele — needs input");
-        assert_eq!(body, "fix-dispatch is blocked and waiting for you");
+        let notice = fx.notice.expect("a notice");
+        assert_eq!(notice.title, "fix-dispatch");
+        assert_eq!(notice.subtitle, "Desktop · allele");
+        assert_eq!(notice.body, "Needs your permission");
     }
 
     #[test]
@@ -514,60 +516,33 @@ mod tests {
         assert!(cut.chars().count() <= MAX_DISPLAY_CHARS + 1, "{cut}");
     }
 
-    /// The string literals in an AppleScript source line, unescaped, plus
-    /// whatever lies outside them. A literal that ends early shows up as
-    /// extra code outside the literals — which is what an injection is.
-    fn applescript_literals(src: &str) -> (Vec<String>, String) {
-        let mut literals = Vec::new();
-        let mut outside = String::new();
-        let mut chars = src.chars();
-        while let Some(c) = chars.next() {
-            if c != '"' {
-                outside.push(c);
-                continue;
-            }
-            let mut lit = String::new();
-            loop {
-                match chars.next() {
-                    Some('"') => break,
-                    Some('\\') => match chars.next() {
-                        Some('n') => lit.push('\n'),
-                        Some('r') => lit.push('\r'),
-                        Some(other) => lit.push(other),
-                        None => panic!("dangling escape in {src:?}"),
-                    },
-                    Some(other) => lit.push(other),
-                    None => panic!("unterminated literal in {src:?}"),
-                }
-            }
-            literals.push(lit);
-            outside.push('@');
-        }
-        (literals, outside)
-    }
-
     #[test]
-    fn a_hostile_remote_label_and_host_name_reach_osascript_escaped() {
-        // Quotes and backslashes in every peer-chosen field: the host's
-        // machine name, the session label and the project name.
-        let mut e = entry("a", HOSTILE, FeedStatus::AwaitingInput);
-        e.project_name = HOSTILE.into();
+    fn a_clicked_remote_notification_names_the_session_on_its_mac() {
+        let p = peer();
+        let e = entry("a", "fix-dispatch", FeedStatus::AwaitingInput);
         let fx = decide(
-            &into_waiting(peer(), "a", Some(FeedStatus::Running)),
-            HOSTILE,
+            &into_waiting(p, "a", Some(FeedStatus::Running)),
+            "Desktop",
             Some(&e),
             ALL_ON,
         );
-        let (title, body) = fx.notice.expect("a notice");
-        assert!(body.contains(HOSTILE), "the label is shown, not mangled");
-        assert!(title.contains(HOSTILE), "so is the host name");
-
-        let script = hooks::notification_script(&title, &body);
-        let (literals, outside) = applescript_literals(&script);
         assert_eq!(
-            outside, "display notification @ with title @",
-            "nothing escaped its string literal: {script}"
+            fx.notice.expect("a notice").target,
+            Target::Remote {
+                peer: p,
+                session_id: "a".into()
+            }
         );
-        assert_eq!(literals, vec![body, title], "both round-trip exactly");
+    }
+
+    #[test]
+    fn a_remote_session_with_nothing_to_do_is_not_called_blocked() {
+        let mut e = entry("a", "one", FeedStatus::AwaitingInput);
+        e.attention = Some(FeedAttention::Idle);
+        let fx = decide(&into_waiting(peer(), "a", None), "D", Some(&e), ALL_ON);
+        assert_eq!(
+            fx.notice.expect("a notice").body,
+            "Waiting for your next prompt"
+        );
     }
 }

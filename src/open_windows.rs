@@ -202,6 +202,16 @@ pub(crate) fn owner(cx: &mut App, session_id: &str) -> Option<WeakEntity<AppStat
     find(cx, |state| state.holds_session(session_id))
 }
 
+/// [`owner`], as the window itself: to bring it forward.
+pub(crate) fn owner_window(cx: &mut App, session_id: &str) -> Option<WindowHandle<AppState>> {
+    let owner = owner(cx, session_id)?.entity_id();
+    OpenWindows::get(cx)
+        .by_recency()
+        .into_iter()
+        .find(|s| s.state.entity_id() == owner)
+        .map(|s| s.handle)
+}
+
 /// Every *other* open workspace window's state, for code running inside one
 /// window's update that needs to see the rest (the dispatch cap, a
 /// dispatcher's depth, who holds a session). Reading the window being updated
