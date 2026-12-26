@@ -8,7 +8,8 @@ use flume::{Receiver, Sender};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::sync::Mutex;
+use std::time::{Duration, SystemTime};
 use tracing::warn;
 
 /// Grace window between SIGTERM and SIGKILL when tearing down a PTY's
@@ -119,6 +120,8 @@ pub struct PtyTerminal {
     /// Bytes sent through `write`; see `bytes_written`.
     #[cfg_attr(not(test), allow(dead_code))]
     bytes_written: std::sync::atomic::AtomicUsize,
+    /// When a person last typed here, from any keyboard; see `write_typed`.
+    typed: Arc<Mutex<Option<Typed>>>,
     /// Title set by terminal apps via OSC sequences.
     pub title: Option<String>,
     /// Pid of the process alacritty forked, captured at spawn. `None` on
@@ -281,6 +284,22 @@ pub fn open_ptmx_count() -> Option<usize> {
 /// (`DiffProducer::with_history_limit`).
 pub const SCROLLBACK_LINES: usize = 10_000;
 
+/// The last thing a person typed into a terminal (DEV-1805).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Typed {
+    pub at: SystemTime,
+    /// It was Enter. After any other key, a turn that starts was started by
+    /// something else, and what they typed may still be in the input box.
+    pub enter: bool,
+}
+
+fn stamp(typed: &Mutex<Option<Typed>>, enter: bool) {
+    *typed.lock().unwrap_or_else(|e| e.into_inner()) = Some(Typed {
+        at: SystemTime::now(),
+        enter,
+    });
+}
+
 impl PtyTerminal {
     /// Create a terminal running a specific command in a specific directory
     /// `extra_env` is applied on top of the inherited environment before the
@@ -369,6 +388,7 @@ impl PtyTerminal {
             exited: false,
             bell_pending: false,
             bytes_written: std::sync::atomic::AtomicUsize::new(0),
+            typed: Arc::default(),
             title: None,
             child_pid,
             master,
@@ -405,8 +425,12 @@ impl PtyTerminal {
     /// The remote side checks `control` before every write.
     pub fn mirror_handle(&self) -> crate::terminal::mirror::SharedTerm<JsonEventListener> {
         let pty = self.pty_tx.0.clone();
+        let typed = Arc::clone(&self.typed);
         crate::terminal::mirror::SharedTerm::new(&self.term, Some(SCROLLBACK_LINES)).with_input(
-            Box::new(move |bytes: &[u8]| pty.send(Msg::Input(bytes.to_vec().into())).is_ok()),
+            Box::new(move |bytes: &[u8]| {
+                stamp(&typed, bytes == b"\r");
+                pty.send(Msg::Input(bytes.to_vec().into())).is_ok()
+            }),
         )
     }
 
@@ -415,6 +439,25 @@ impl PtyTerminal {
         self.bytes_written
             .fetch_add(input.len(), std::sync::atomic::Ordering::Relaxed);
         let _ = self.pty_tx.0.send(Msg::Input(input.to_vec().into()));
+    }
+
+    /// Write what a person typed or pasted. The same as [`Self::write`], and
+    /// remembers when, so `sessions_prompt` does not type into their draft
+    /// (DEV-1805). Mouse reports and what Allele types itself are not this.
+    pub fn write_typed(&self, input: &[u8]) {
+        stamp(&self.typed, input == b"\r");
+        self.write(input);
+    }
+
+    /// A person's text is on its way in by another path, which presses Enter
+    /// itself (the scratch pad).
+    pub fn note_sent(&self) {
+        stamp(&self.typed, true);
+    }
+
+    /// What a person last typed into this terminal, here or from a paired Mac.
+    pub fn typed(&self) -> Option<Typed> {
+        *self.typed.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Total bytes this view has sent through `write`. Lets tests prove an

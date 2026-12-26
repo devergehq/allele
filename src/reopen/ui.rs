@@ -551,7 +551,6 @@ impl AppState {
                 let response = crate::dispatch::manage::prompt_session(
                     id.clone(),
                     carry_on::PROMPT.to_string(),
-                    crate::dispatch::manage::Prompter::Allele,
                     &this,
                     cx,
                 )
@@ -1822,8 +1821,7 @@ mod tests {
             );
         });
 
-        // Both sends reached the session itself. Neither was refused as not
-        // dispatched, the answer an agent's prompt gets for "run". (With no
+        // Both sends reached the session itself, whoever started it. (With no
         // PTY here the send stops at the terminal gate instead.)
         cx.run_until_parked();
         fx.update(cx, |state, _w, _cx| {

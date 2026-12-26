@@ -524,9 +524,11 @@ golden JSON fixtures that must round-trip (DEV-1254). `state.json` and
 - **Capabilities contain accidents and are not security.** Until manifests
   exist, every client is granted `observe` and `prompt` at most, and
   `allele-mcp` is also granted `dispatch`.
-- **`sessions_prompt` types; it never answers (DEV-1382).** It is a legacy op
-  as well, gated on ext/1 by `prompt`. `dispatch::manage::gate` decides before
-  anything is written, reading the catch-up strip's `wants_from_session`. It
+- **`sessions_prompt` types; it never answers (DEV-1382).** It reaches any
+  session, whoever started it (DEV-1805); interrupt and discard still refuse
+  one a person started. It is a legacy op as well, gated on ext/1 by `prompt`.
+  `dispatch::manage::gate` decides before anything is written, reading the
+  catch-up strip's `wants_from_session`. It
   refuses with `session_busy` only what clears by itself: a running session,
   one not yet heard from within the boot budget, or one typed into within the
   confirmation window (`decisions.last_sent`, shared with the decision sweep,
@@ -535,6 +537,19 @@ golden JSON fixtures that must round-trip (DEV-1254). `state.json` and
   process or no bracketed paste is `session_not_live`. Delivery is `pty::deliver` with no Enter
   retries, because a retry that lands after the turn starts could grant the
   permission prompt the turn raised.
+- **A person's unsent text is read off the screen (DEV-1805).** Keystrokes do
+  not show that a draft was deleted, so `terminal::input_box` finds Claude
+  Code's box between its two rules: undimmed text or shell mode is a draft
+  (`session_busy`), and an empty box without the cursor means a menu or dialog
+  has the keyboard (`session_awaiting_person`), including the ones no hook
+  reports. Where no box is recognised (another agent, a dialog drawn instead
+  of it, or a draft taller than the screen), anything typed counts as unsent
+  until an Enter is followed at once by a new turn. `PtyTerminal::write_typed`
+  records typing, from this Mac and from a paired one; a new way for a person
+  to type must use it.
+- **Who is talking is the client's to say (DEV-1805).** `allele_sessions_prompt`
+  puts a line above the prompt naming the calling session and saying it is not
+  from the user. The app adds nothing, so other clients write their own.
 
 ### 4.11 One `AppState` per window; one `AppServices` per process
 

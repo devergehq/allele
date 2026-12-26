@@ -92,7 +92,7 @@ pub(crate) fn is_hello(line: &str) -> bool {
 ///
 /// `prompt` goes to anyone who asks (DEV-1382). The legacy tier already serves
 /// `sessions_interrupt` to any connection without a `hello`, `client.id` is a
-/// claim, and the op refuses a session a person started or has to answer
+/// claim, and the op refuses a session a person has text in or has to answer
 /// first. A list of ids allowed to prompt would add ceremony and no
 /// protection.
 fn grantable(client_id: &str) -> &'static [Capability] {

@@ -1978,7 +1978,7 @@ impl Render for TerminalView {
                                                 .contains(
                                                 alacritty_terminal::term::TermMode::BRACKETED_PASTE,
                                             );
-                                            terminal.write(&clipboard_paste_bytes(
+                                            terminal.write_typed(&clipboard_paste_bytes(
                                                 &text,
                                                 use_bracketed,
                                             ));
@@ -1998,7 +1998,7 @@ impl Render for TerminalView {
                                 }
                                 // No selection — send Ctrl+C to terminal
                                 if let Some(ref terminal) = this.terminal {
-                                    terminal.write(&[0x03]);
+                                    terminal.write_typed(&[0x03]);
                                 }
                             }
                             AppAction::OpenSearch => {
@@ -2043,7 +2043,7 @@ impl Render for TerminalView {
                             AppAction::OpenScratchPad => cx.emit(TerminalEvent::OpenScratchPad),
                             AppAction::SendBytes(bytes) => {
                                 if let Some(ref terminal) = this.terminal {
-                                    terminal.write(bytes);
+                                    terminal.write_typed(bytes);
                                 }
                             }
                         }
@@ -2076,7 +2076,7 @@ impl Render for TerminalView {
                     // Resolve keystroke → bytes via keymap policy engine
                     let key_char = event.keystroke.key_char.as_deref();
                     if let Some(bytes) = this.keymap.resolve(key, mods, key_char) {
-                        terminal.write(&bytes);
+                        terminal.write_typed(&bytes);
                         // The first key typed goes in and folds the strip.
                         if this.catch_up_open {
                             this.catch_up_open = false;

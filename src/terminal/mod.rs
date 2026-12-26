@@ -1,6 +1,7 @@
 mod diff_peek;
 mod grid_element;
 pub mod grid_source;
+pub mod input_box;
 pub mod keymap;
 pub mod mirror;
 pub mod path_decor;

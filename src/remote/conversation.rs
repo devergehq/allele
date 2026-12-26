@@ -48,10 +48,8 @@
 //! **Sending a prompt** runs the host's `sessions_prompt` code: the same
 //! checks (nothing is typed over a waiting prompt or a running turn), the
 //! same paste, the same wait to see the session start on it, so a prompt
-//! arrives once. It comes on this stream rather than as `sessions_prompt`
-//! because that operation is for agents and refuses sessions a person
-//! started; a person on a Mac with `control` may prompt any session, as
-//! typing into its screen from there already could (DEV-1166).
+//! arrives once. A Mac with `control` may prompt any session, as typing into
+//! its screen from there already could (DEV-1166).
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;

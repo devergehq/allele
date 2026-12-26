@@ -13,6 +13,12 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+### Changed
+- **Agents can send a prompt to any session, including the ones you started (DEV-1805).** `sessions_prompt`, and its MCP tool `allele_sessions_prompt`, used to refuse a session a person started. Interrupting or discarding one is still refused. A prompt from the MCP tool starts with a line that names the session it came from and says it is not from you, so it now takes at most 3,700 characters.
+
+### Fixed
+- **A prompt from an agent never lands in your half-written message (DEV-1805).** While a session holds text you have not sent, or you typed in it a moment ago, the answer is `session_busy` and nothing is typed. The same goes for a prompt sent from a paired Mac. A menu or dialog you have open in Claude Code, such as `/model`, is no longer answered by a prompt's Enter either.
+
 ## [0.15.0] - 2026-12-26
 
 ### Added

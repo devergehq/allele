@@ -784,6 +784,9 @@ pub struct Session {
     /// epoch, and a restart is a new epoch. It does not prove a message was
     /// read: text delivered mid-turn lands inside the current turn.
     pub turn: u64,
+    /// When the last of those turns started. An Enter pressed before it is what
+    /// sent the text; anything typed after may still be unsent (DEV-1805).
+    pub turn_started_at: Option<SystemTime>,
     /// When `Some(t)`, the session is currently in a runtime-counting status
     /// and the live stretch began at `t`. `None` while frozen (Suspended/Done).
     /// Transient — rehydrated sessions come back Suspended, so this resets to
@@ -872,6 +875,7 @@ impl Session {
             operation_error: None,
             operation_result: None,
             turn: 0,
+            turn_started_at: None,
         }
     }
 
@@ -945,6 +949,7 @@ impl Session {
             operation_error: None,
             operation_result: None,
             turn: 0,
+            turn_started_at: None,
         }
     }
 
@@ -1073,6 +1078,7 @@ impl Session {
             )
         {
             self.turn += 1;
+            self.turn_started_at = Some(SystemTime::now());
         }
         // A session that stops is no longer "back and waiting" (DEV-1449).
         if matches!(new, SessionStatus::Suspended | SessionStatus::Done) {

@@ -18,6 +18,13 @@ fn written(view: &Entity<TerminalView>, cx: &mut VisualTestContext) -> usize {
     })
 }
 
+fn typed(
+    view: &Entity<TerminalView>,
+    cx: &mut VisualTestContext,
+) -> Option<crate::terminal::pty_terminal::Typed> {
+    view.update(cx, |tv, _| tv.pty().and_then(|t| t.typed()))
+}
+
 fn folds(events: &Rc<RefCell<Vec<TerminalEvent>>>) -> usize {
     events
         .borrow()
@@ -65,8 +72,11 @@ fn esc_folds_without_typing_and_the_first_key_types_and_folds(cx: &mut TestAppCo
     // The first key with the strip open: written, and folded.
     view.update(cx, |tv, _| tv.catch_up_open = true);
     let before = written(&view, cx);
+    assert_eq!(typed(&view, cx), None, "nothing typed yet");
     cx.simulate_keystrokes("r");
     cx.run_until_parked();
+    // DEV-1805: what holds `sessions_prompt` off a half-written message.
+    assert!(typed(&view, cx).is_some(), "the key was not recorded");
     assert!(written(&view, cx) > before, "the key did not reach the PTY");
     assert_eq!(folds(&events), 2);
 

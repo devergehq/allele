@@ -1,0 +1,192 @@
+//! What is in an agent's input box right now, read off the screen (DEV-1805).
+//!
+//! `sessions_prompt` must not type into a session holding text a person has
+//! not sent: the paste would land behind their draft and Enter would send
+//! both. Keystrokes alone cannot say whether a draft is still there, because
+//! they do not show that it was deleted, recalled from history or restored by
+//! an interrupt. The screen does.
+//!
+//! Claude Code draws its box as a `❯` in the first column between two rules,
+//! with the text from the third column on. Measured on 2.1.358:
+//!
+//! - typed text and `[Pasted text #1]` are drawn normally; the placeholder and
+//!   the suggested next prompt are dim;
+//! - `!` replaces the `❯` in shell mode, even with nothing typed yet;
+//! - the cursor is visible and in the box only while the box has the keyboard,
+//!   and it is in the third column while nothing is typed;
+//!   A dialog above it, `/model`, the transcript and the background task list
+//!   all hide the cursor or move it out, and some leave an empty box on screen;
+//! - a draft of more lines than the screen has pushes the upper rule off it.
+//!
+//! That last one, a dialog drawn instead of the box, and other agents' boxes
+//! all read as [`InputBox::NotFound`], which therefore never means "empty".
+
+use alacritty_terminal::grid::Dimensions;
+use alacritty_terminal::index::{Column, Line};
+use alacritty_terminal::term::cell::Flags;
+use alacritty_terminal::term::{Term, TermMode};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputBox {
+    /// On screen, has the keyboard, holds nothing.
+    Empty,
+    /// Holds text nobody has sent, if only spaces, or is in shell mode, where a
+    /// paste would run as a command.
+    Draft,
+    /// On screen and empty, but something else has the keyboard: a dialog or a
+    /// list, where Enter picks an option.
+    Elsewhere,
+    /// No box this module recognises.
+    NotFound,
+}
+
+/// Columns the `❯` and the space after it take.
+const TEXT_START: usize = 2;
+
+/// Read the box off `term`'s live screen, wherever the view is scrolled to.
+pub fn read<T>(term: &Term<T>) -> InputBox {
+    let grid = term.grid();
+    let (lines, columns) = (grid.screen_lines() as i32, grid.columns());
+    if columns <= TEXT_START {
+        return InputBox::NotFound;
+    }
+    let first = |line: i32| grid[Line(line)][Column(0)].c;
+    // A rule can carry a label further along, so only its start is checked.
+    // Conversation text never starts a line with one: it is indented.
+    let is_rule = |line: i32| (0..=TEXT_START).all(|c| grid[Line(line)][Column(c)].c == '─');
+
+    // Bottom up: the live box is below anything quoted in the conversation.
+    let Some(top) = (1..lines)
+        .rev()
+        .find(|&l| matches!(first(l), '❯' | '!') && is_rule(l - 1))
+    else {
+        return InputBox::NotFound;
+    };
+    let Some(end) = (top + 1..lines).find(|&l| is_rule(l)) else {
+        return InputBox::NotFound;
+    };
+
+    let has_text = (top..end).any(|l| {
+        (TEXT_START..columns).any(|c| {
+            let cell = &grid[Line(l)][Column(c)];
+            !cell.c.is_whitespace() && cell.c != '\0' && !cell.flags.contains(Flags::DIM)
+        })
+    });
+    if has_text || first(top) == '!' || end - top > 1 {
+        return InputBox::Draft;
+    }
+    let cursor = grid.cursor.point;
+    if !term.mode().contains(TermMode::SHOW_CURSOR) || cursor.line.0 != top {
+        InputBox::Elsewhere
+    } else if cursor.column.0 != TEXT_START {
+        // Spaces look like nothing, but they moved the cursor.
+        InputBox::Draft
+    } else {
+        InputBox::Empty
+    }
+}
+
+/// Claude Code's screens, for tests here and in `dispatch::manage`.
+#[cfg(test)]
+pub(crate) mod screens {
+    /// The bottom of the screen, `rows` between the two rules, cursor at
+    /// `column` of the first of them.
+    pub(crate) fn with_box(rows: &[&str], column: usize) -> String {
+        let rule = "─".repeat(80);
+        format!(
+            "\x1b[2J\x1b[H⏺ ok\r\n\x1b[38;5;244m{rule}\x1b[39m\r\n{}\r\n\
+             \x1b[38;5;244m{rule}\x1b[39m\r\n  auto mode on (shift+tab to cycle)\
+             \x1b[?25h\x1b[3;{}H",
+            rows.join("\r\n"),
+            column + 1
+        )
+    }
+
+    pub(crate) const PLACEHOLDER: &str = "❯ \x1b[2mTry \"fix the tests\"\x1b[0m";
+}
+
+#[cfg(test)]
+mod tests {
+    use super::screens::{with_box, PLACEHOLDER};
+    use super::{read, InputBox};
+    use alacritty_terminal::event::VoidListener;
+    use alacritty_terminal::grid::Scroll;
+    use alacritty_terminal::term::test::TermSize;
+    use alacritty_terminal::term::{Config, Term};
+    use alacritty_terminal::vte::ansi::{Processor, StdSyncHandler};
+
+    fn term(bytes: &str) -> Term<VoidListener> {
+        let mut term = Term::new(Config::default(), &TermSize::new(80, 12), VoidListener);
+        Processor::<StdSyncHandler>::new().advance(&mut term, bytes.as_bytes());
+        term
+    }
+
+    fn shows(bytes: &str) -> InputBox {
+        read(&term(bytes))
+    }
+
+    #[test]
+    fn a_bare_prompt_or_a_dim_placeholder_is_empty() {
+        assert_eq!(shows(&with_box(&["❯ "], 2)), InputBox::Empty);
+        assert_eq!(shows(&with_box(&[PLACEHOLDER], 2)), InputBox::Empty);
+    }
+
+    #[test]
+    fn typed_and_pasted_text_is_a_draft() {
+        assert_eq!(shows(&with_box(&["❯ half a tho"], 12)), InputBox::Draft);
+        assert_eq!(
+            shows(&with_box(&["❯ [Pasted text #1 +11 lines]"], 28)),
+            InputBox::Draft
+        );
+        // Text only on the second line, and a second line with nothing on it.
+        assert_eq!(shows(&with_box(&["❯ ", "  two"], 2)), InputBox::Draft);
+        assert_eq!(shows(&with_box(&["❯ ", "  "], 2)), InputBox::Draft);
+    }
+
+    #[test]
+    fn typed_spaces_are_a_draft() {
+        assert_eq!(shows(&with_box(&["❯    "], 5)), InputBox::Draft);
+    }
+
+    /// A paste into shell mode would run as a command, so it is never empty.
+    #[test]
+    fn shell_mode_is_a_draft_even_with_nothing_typed() {
+        assert_eq!(
+            shows(&with_box(&["! \x1b[2mTry \"fix\"\x1b[0m"], 2)),
+            InputBox::Draft
+        );
+    }
+
+    /// Claude Code can open a dialog above an empty box and send no hook.
+    #[test]
+    fn an_empty_box_without_the_keyboard_is_elsewhere() {
+        let empty = with_box(&["❯ "], 2);
+        assert_eq!(shows(&format!("{empty}\x1b[?25l")), InputBox::Elsewhere);
+        assert_eq!(shows(&format!("{empty}\x1b[1;3H")), InputBox::Elsewhere);
+    }
+
+    #[test]
+    fn a_screen_without_the_box_is_not_found() {
+        assert_eq!(shows(""), InputBox::NotFound);
+        assert_eq!(shows("  ❯ 1. Yes\r\n    2. No"), InputBox::NotFound);
+        // A sent message in the conversation has no rule above it.
+        assert_eq!(shows("❯ earlier message\r\n⏺ ok"), InputBox::NotFound);
+    }
+
+    /// A long draft fills the screen, and only the lower rule is left on it.
+    #[test]
+    fn a_draft_taller_than_the_screen_is_not_found_rather_than_empty() {
+        let rows = "  line\r\n".repeat(14);
+        let screen = format!("❯ line\r\n{rows}{}\r\n  auto mode on", "─".repeat(80));
+        assert_eq!(shows(&screen), InputBox::NotFound);
+    }
+
+    #[test]
+    fn scrolling_back_does_not_change_the_answer() {
+        let history = "line\r\n".repeat(40);
+        let mut term = term(&format!("{history}{}", with_box(&["❯ draft"], 7)));
+        term.scroll_display(Scroll::Top);
+        assert_ne!(term.grid().display_offset(), 0);
+        assert_eq!(read(&term), InputBox::Draft);
+    }
+}
