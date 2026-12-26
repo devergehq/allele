@@ -13,6 +13,8 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+## [0.14.1] - 2026-12-26
+
 ### Changed
 - **Notifications say which session wants what (DEV-1191).** The session's name is the title, with its project under it, then what it wants: "Needs permission for Bash: Run the tests", "Has a question for you", "Has a plan for you to review", "Waiting for your next prompt" or "Reply ready". An idle session is no longer called blocked.
 
@@ -796,7 +798,8 @@ merge batch. Core proof-of-concept complete and runnable.
   browser with merge/delete actions.
 - Per-session drawer terminal panel and auto-naming of sessions from the first prompt.
 
-[Unreleased]: https://github.com/devergehq/allele/compare/v0.14.0...HEAD
+[Unreleased]: https://github.com/devergehq/allele/compare/v0.14.1...HEAD
+[0.14.1]: https://github.com/devergehq/allele/compare/v0.14.0...v0.14.1
 [0.14.0]: https://github.com/devergehq/allele/compare/v0.13.4...v0.14.0
 [0.13.4]: https://github.com/devergehq/allele/compare/v0.13.2...v0.13.4
 [0.13.3]: https://github.com/devergehq/allele/compare/v0.13.2...840c87a
