@@ -1,21 +1,21 @@
 //! Settings → Alerts (frame S3, DEV-1511): how Allele gets your attention.
 //!
-//! Five settings that lived only in `settings.json` until this pane: the two
-//! sounds, the file each plays, and macOS notifications. The same gates apply
-//! to sessions on paired Macs (`remote_attention`), so they are per-Mac and a
-//! workspace cannot change them.
+//! Which sessions may interrupt and for what (DEV-1817), the two sounds and
+//! the file each plays, and macOS notifications. A workspace or project can
+//! change any of them for its own sessions. Sessions on paired Macs follow
+//! Allele's. [`crate::alerts`] is where they take effect.
 
 use std::path::Path;
 
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 
-use super::row::{button, on_off, switch, SettingRow, Source};
+use super::row::{button, choice, on_off, switch, SettingRow, Source};
 use super::search::SettingSpec;
 use super::SettingsWindowState;
 use crate::icon::{icon, name as icons};
 use crate::platform::NotificationPermission;
-use crate::settings::AlertSettings;
+use crate::settings::{AlertLevel, AlertSettings};
 use crate::theme::{theme, with_alpha, TEXT_SM, TEXT_XS};
 use crate::{AppState, SettingsAction};
 
@@ -25,6 +25,38 @@ const SYSTEM_SOUNDS: &str = "/System/Library/Sounds";
 const NOTIFICATION_SETTINGS_URL: &str =
     "x-apple.systempreferences:com.apple.Notifications-Settings.extension";
 
+const OWN_SESSIONS: SettingSpec = SettingSpec {
+    id: "alert-own-sessions",
+    group: "What to tell you about",
+    label: "Sessions I started",
+    help: "Needs an answer: a permission, a question or a plan to review. Everything adds \
+           finished replies.",
+    key: Some("alert_own_sessions"),
+    keywords: &["notify", "mine", "events", "which"],
+};
+const DISPATCHED_SESSIONS: SettingSpec = SettingSpec {
+    id: "alert-dispatched-sessions",
+    group: "What to tell you about",
+    label: "Sessions started by another session",
+    help: "Their replies go to the session that started them.",
+    key: Some("alert_dispatched_sessions"),
+    keywords: &[
+        "notify",
+        "dispatched",
+        "dispatch",
+        "agents",
+        "workers",
+        "noise",
+    ],
+};
+const SKIP_VISIBLE: SettingSpec = SettingSpec {
+    id: "alert-skip-visible",
+    group: "What to tell you about",
+    label: "Skip the session I'm looking at",
+    help: "Only while you are using the Mac. A minute after you stop, it alerts you again.",
+    key: Some("alert_skip_visible_session"),
+    keywords: &["active", "front", "focused", "visible"],
+};
 const AWAITING_SOUND: SettingSpec = SettingSpec {
     id: "awaiting-input-row",
     group: "When a session is waiting for you",
@@ -45,7 +77,7 @@ const NOTIFICATIONS: SettingSpec = SettingSpec {
     id: "notifications-enabled",
     group: "Notifications",
     label: "Show macOS notifications",
-    help: "For both events above. macOS asks for permission the first time.",
+    help: "For the sessions and events chosen above. macOS asks for permission the first time.",
     key: Some("notifications_enabled"),
     keywords: &["banner", "alert"],
 };
@@ -60,6 +92,9 @@ const NOTIFICATION_SETTINGS: SettingSpec = SettingSpec {
 
 /// Every Alerts row, in pane order (DEV-1513).
 pub(super) const SETTINGS: &[SettingSpec] = &[
+    OWN_SESSIONS,
+    DISPATCHED_SESSIONS,
+    SKIP_VISIBLE,
     AWAITING_SOUND,
     READY_SOUND,
     NOTIFICATIONS,
@@ -94,6 +129,35 @@ impl Alert {
             Alert::ResponseReady => "response-ready",
         }
     }
+}
+
+/// A row choosing the [`AlertLevel`] that `field` picks out.
+fn level_row(
+    spec: &'static SettingSpec,
+    field: fn(&mut AlertSettings) -> &mut AlertLevel,
+    section: &AlertsSection,
+    cx: &mut Context<SettingsWindowState>,
+) -> SettingRow {
+    let chosen = *field(&mut section.alerts.clone());
+    let default = *field(&mut section.defaults.clone());
+    let this = cx.weak_entity();
+    SettingRow::of(spec)
+        .new_here()
+        // Under the text: beside it, the bar runs into "Overrides ...".
+        .body(div().flex().child(choice(
+            spec.id,
+            &AlertLevel::ALL.map(|l| (l, l.label())),
+            chosen,
+            move |level, _, cx| {
+                this.update(cx, |this, cx| {
+                    this.alerts.update(&this.app, cx, |a| *field(a) = level)
+                })
+                .ok();
+            },
+        )))
+        .on_reset(cx.listener(move |this, _, _, cx| {
+            this.alerts.update(&this.app, cx, |a| *field(a) = default)
+        }))
 }
 
 pub(super) struct AlertsSection {
@@ -149,8 +213,9 @@ impl AlertsSection {
         self.sources().iter().filter(|s| s.is_changed()).count()
     }
 
-    /// Awaiting input, response ready, notifications.
-    fn sources(&self) -> [Source; 3] {
+    /// Awaiting input, response ready, notifications, own sessions, dispatched
+    /// sessions, skip visible.
+    fn sources(&self) -> [Source; 6] {
         let (a, d) = (&self.alerts, &self.defaults);
         [
             sound_source(
@@ -166,6 +231,11 @@ impl AlertsSection {
                 d.response_ready_sound(),
             ),
             Source::of_bool(a.notifications_enabled, d.notifications_enabled),
+            Source::of(&a.own_sessions, &d.own_sessions, |l| l.label().into()),
+            Source::of(&a.dispatched_sessions, &d.dispatched_sessions, |l| {
+                l.label().into()
+            }),
+            Source::of_bool(a.skip_visible_session, d.skip_visible_session),
         ]
     }
 
@@ -186,8 +256,35 @@ impl AlertsSection {
         id: &str,
         cx: &mut Context<SettingsWindowState>,
     ) -> Option<SettingRow> {
-        let [awaiting, ready, notify] = self.sources();
+        let [awaiting, ready, notify, own, dispatched, skip] = self.sources();
         let row = match id {
+            id if id == OWN_SESSIONS.id => {
+                level_row(&OWN_SESSIONS, |a| &mut a.own_sessions, self, cx).source(own)
+            }
+            id if id == DISPATCHED_SESSIONS.id => level_row(
+                &DISPATCHED_SESSIONS,
+                |a| &mut a.dispatched_sessions,
+                self,
+                cx,
+            )
+            .source(dispatched),
+            id if id == SKIP_VISIBLE.id => SettingRow::of(&SKIP_VISIBLE)
+                .new_here()
+                .control(switch(
+                    "alert-skip-visible",
+                    self.alerts.skip_visible_session,
+                    cx.listener(|this, _, _, cx| {
+                        this.alerts.update(&this.app, cx, |a| {
+                            a.skip_visible_session = !a.skip_visible_session
+                        })
+                    }),
+                ))
+                .source(skip)
+                .on_reset(cx.listener(|this, _, _, cx| {
+                    let default = this.alerts.defaults.skip_visible_session;
+                    this.alerts
+                        .update(&this.app, cx, |a| a.skip_visible_session = default)
+                })),
             id if id == AWAITING_SOUND.id => {
                 self.sound_row(Alert::AwaitingInput, &AWAITING_SOUND, awaiting, cx)
             }
@@ -236,8 +333,8 @@ impl AlertsSection {
         let pane = super::row::pane(
             "alerts-pane",
             "Alerts",
-            "How Allele gets your attention when a session needs you. Applies to \
-             sessions on paired Macs too.",
+            "How Allele gets your attention when a session needs you. Sessions on \
+             paired Macs follow the settings under Allele.",
             super::settings_file_link(cx),
         );
         super::row::spec_groups(pane, SETTINGS, |spec| self.setting(spec.id, cx))

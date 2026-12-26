@@ -198,6 +198,9 @@ fn the_project_page_lists_its_own_settings(cx: &mut TestAppContext) {
         "row-default-remote",
         "row-pull-before-creating",
         "row-default-agent",
+        "row-alert-own-sessions",
+        "row-alert-dispatched-sessions",
+        "row-notifications-enabled",
         "row-project-startup",
         "row-project-terminals",
         "row-project-env",
@@ -338,4 +341,34 @@ fn a_project_that_goes_takes_its_page_with_it(cx: &mut TestAppContext) {
         vcx.update(|_, cx| (view.read(cx).scope.scope(), view.read(cx).selected));
     assert_eq!(scope, Scope::Allele);
     assert_eq!(selected, Section::Projects);
+}
+
+/// DEV-1817: which sessions alert you is chosen per workspace, and the row
+/// says what it overrides.
+#[gpui::test]
+fn dispatched_sessions_can_be_silenced_for_one_workspace(cx: &mut TestAppContext) {
+    let (fixture, view, vcx, file) = open_in_workspace(cx);
+    vcx.update(|_, cx| view.update(cx, |this, cx| this.select(Section::Alerts, cx)));
+    vcx.run_until_parked();
+
+    // Everything, Needs an answer, Nothing.
+    click(vcx, "alert-dispatched-sessions-2");
+
+    let (saved, allele) = fixture.update(vcx, |s, _, _| {
+        let open = s.workspace.as_ref().map(|w| w.workspace.settings.clone());
+        (open, s.user_settings.alert_dispatched_sessions)
+    });
+    let saved = saved.expect("a workspace window");
+    assert_eq!(saved.len(), 1, "only the key that changed: {saved:?}");
+    assert_eq!(saved["alert_dispatched_sessions"].as_str(), Some("nothing"));
+    assert_eq!(allele, crate::settings::AlertLevel::NeedsAnswer);
+    let chip = state(&view, vcx, "alert_dispatched_sessions", false).map(|s| s.chip_text());
+    assert_eq!(chip.as_deref(), Some("Overrides Allele: Needs an answer"));
+
+    click(vcx, "alert-dispatched-sessions-reset");
+    let left = fixture.update(vcx, |s, _, _| {
+        s.workspace.as_ref().map(|w| w.workspace.settings.len())
+    });
+    assert_eq!(left, Some(0));
+    std::fs::remove_dir_all(file.parent().unwrap_or(&file)).ok();
 }

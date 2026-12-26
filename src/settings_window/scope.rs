@@ -655,6 +655,10 @@ pub(crate) fn describe(key: &str, value: Option<&Value>) -> String {
         ("font_size", Value::Number(n)) => format!("{n} pt"),
         ("naming.mode", v) => serde_json::from_value::<crate::naming::NamingMode>(v.clone())
             .map_or_else(|_| v.to_string(), |m| m.label().to_string()),
+        ("alert_own_sessions" | "alert_dispatched_sessions", v) => {
+            serde_json::from_value::<crate::settings::AlertLevel>(v.clone())
+                .map_or_else(|_| v.to_string(), |l| l.label().to_string())
+        }
         (_, Value::Number(n)) => n.to_string(),
         (_, Value::String(s)) if s.chars().count() > 28 => {
             let cut: String = s.chars().take(27).collect();
@@ -726,6 +730,18 @@ pub(crate) fn action_leaves(action: &SettingsAction) -> Vec<(String, Value)> {
             (
                 "notifications_enabled".into(),
                 alerts.notifications_enabled.into(),
+            ),
+            (
+                "alert_own_sessions".into(),
+                serde_json::to_value(alerts.own_sessions).unwrap_or_default(),
+            ),
+            (
+                "alert_dispatched_sessions".into(),
+                serde_json::to_value(alerts.dispatched_sessions).unwrap_or_default(),
+            ),
+            (
+                "alert_skip_visible_session".into(),
+                alerts.skip_visible_session.into(),
             ),
             (
                 "awaiting_input_sound_path".into(),

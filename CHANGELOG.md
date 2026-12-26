@@ -13,11 +13,17 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+### Added
+- **Choose which sessions alert you (DEV-1817).** Settings → Alerts has a choice for sessions you started and another for sessions started by another session: Everything, Needs an answer (a permission, a question or a plan) or Nothing. Sounds and notifications both follow it, and a workspace or project can have its own.
+
 ### Changed
 - **Agents can send a prompt to any session, including the ones you started (DEV-1805).** `sessions_prompt`, and its MCP tool `allele_sessions_prompt`, used to refuse a session a person started. Interrupting or discarding one is still refused. A prompt from the MCP tool starts with a line that names the session it came from and says it is not from you, so it now takes at most 3,700 characters.
+- **Sessions started by another session alert you only when they need an answer (DEV-1817).** Choose Everything to hear their finished replies again.
+- **No alert for the session you are looking at (DEV-1817),** while its window is in front and you are using the Mac. It can be turned off in Settings → Alerts.
 
 ### Fixed
 - **A prompt from an agent never lands in your half-written message (DEV-1805).** While a session holds text you have not sent, or you typed in it a moment ago, the answer is `session_busy` and nothing is typed. The same goes for a prompt sent from a paired Mac. A menu, dialog or permission prompt that is open in Claude Code is no longer answered by a prompt's Enter either.
+- **Sound and notification settings changed for a workspace or project now take effect (DEV-1817).** Settings saved them, but only Allele's own values were used.
 
 ## [0.15.0] - 2026-12-26
 

@@ -2,6 +2,7 @@ mod accessibility;
 mod actions;
 mod agent_guide;
 mod agents;
+mod alerts;
 mod app_services;
 mod app_state;
 mod archive_retention;

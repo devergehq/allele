@@ -264,6 +264,16 @@ pub struct Settings {
     /// Default: OFF (the maintainer prefers sound over visual notifications).
     #[serde(default)]
     pub notifications_enabled: bool,
+    /// What sounds and notifies for sessions a person started (DEV-1817).
+    #[serde(default)]
+    pub alert_own_sessions: AlertLevel,
+    /// The same for sessions another session started. Their replies go to
+    /// that session, so by default only a stuck one is heard.
+    #[serde(default = "default_alert_dispatched_sessions")]
+    pub alert_dispatched_sessions: AlertLevel,
+    /// No sound or notification for the session being looked at.
+    #[serde(default = "default_true")]
+    pub alert_skip_visible_session: bool,
     /// Override the default AwaitingInput sound path.
     /// Default: `/System/Library/Sounds/Hero.aiff`.
     #[serde(default)]
@@ -571,6 +581,10 @@ fn default_rest_after_hours() -> u64 {
     24
 }
 
+fn default_alert_dispatched_sessions() -> AlertLevel {
+    AlertLevel::NeedsAnswer
+}
+
 fn default_true() -> bool {
     true
 }
@@ -617,13 +631,41 @@ pub const DEFAULT_AWAITING_INPUT_SOUND: &str = "/System/Library/Sounds/Hero.aiff
 /// a custom path in settings.json.
 pub const DEFAULT_RESPONSE_READY_SOUND: &str = "/System/Library/Sounds/Glass.aiff";
 
-/// The five attention settings *Settings → Alerts* edits (DEV-1511), moved
+/// How much a group of sessions may interrupt (DEV-1817).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AlertLevel {
+    #[default]
+    Everything,
+    /// A permission, a question or a plan to review.
+    NeedsAnswer,
+    Nothing,
+}
+
+impl AlertLevel {
+    pub const ALL: [Self; 3] = [Self::Everything, Self::NeedsAnswer, Self::Nothing];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Everything => "Everything",
+            Self::NeedsAnswer => "Needs an answer",
+            Self::Nothing => "Nothing",
+        }
+    }
+}
+
+/// The attention settings *Settings → Alerts* edits (DEV-1511), moved
 /// as one value so the pane replaces them together.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AlertSettings {
     pub sound_on_awaiting_input: bool,
     pub sound_on_response_ready: bool,
     pub notifications_enabled: bool,
+    /// For sessions a person started.
+    pub own_sessions: AlertLevel,
+    /// For sessions another session started.
+    pub dispatched_sessions: AlertLevel,
+    pub skip_visible_session: bool,
     /// `None` plays [`DEFAULT_AWAITING_INPUT_SOUND`].
     pub awaiting_input_sound_path: Option<String>,
     /// `None` plays [`DEFAULT_RESPONSE_READY_SOUND`].
@@ -637,6 +679,9 @@ impl AlertSettings {
             sound_on_awaiting_input: settings.sound_on_awaiting_input,
             sound_on_response_ready: settings.sound_on_response_ready,
             notifications_enabled: settings.notifications_enabled,
+            own_sessions: settings.alert_own_sessions,
+            dispatched_sessions: settings.alert_dispatched_sessions,
+            skip_visible_session: settings.alert_skip_visible_session,
             awaiting_input_sound_path: settings.awaiting_input_sound_path.clone(),
             response_ready_sound_path: settings.response_ready_sound_path.clone(),
         }
@@ -648,6 +693,9 @@ impl AlertSettings {
         settings.sound_on_awaiting_input = self.sound_on_awaiting_input;
         settings.sound_on_response_ready = self.sound_on_response_ready;
         settings.notifications_enabled = self.notifications_enabled;
+        settings.alert_own_sessions = self.own_sessions;
+        settings.alert_dispatched_sessions = self.dispatched_sessions;
+        settings.alert_skip_visible_session = self.skip_visible_session;
         settings.awaiting_input_sound_path =
             non_default_sound(self.awaiting_input_sound_path, DEFAULT_AWAITING_INPUT_SOUND);
         settings.response_ready_sound_path =
@@ -749,6 +797,9 @@ impl Default for Settings {
             sound_on_awaiting_input: true,
             sound_on_response_ready: false,
             notifications_enabled: false,
+            alert_own_sessions: AlertLevel::Everything,
+            alert_dispatched_sessions: default_alert_dispatched_sessions(),
+            alert_skip_visible_session: true,
             awaiting_input_sound_path: None,
             response_ready_sound_path: None,
             session_cleanup_paths: default_session_cleanup_paths(),
@@ -1330,6 +1381,9 @@ mod tests {
             sound_on_awaiting_input: false,
             sound_on_response_ready: true,
             notifications_enabled: true,
+            own_sessions: AlertLevel::NeedsAnswer,
+            dispatched_sessions: AlertLevel::Nothing,
+            skip_visible_session: false,
             awaiting_input_sound_path: Some("/System/Library/Sounds/Ping.aiff".into()),
             response_ready_sound_path: None,
         };
@@ -1356,6 +1410,9 @@ mod tests {
         assert!(alerts.sound_on_awaiting_input);
         assert!(!alerts.sound_on_response_ready);
         assert!(!alerts.notifications_enabled);
+        assert_eq!(alerts.own_sessions, AlertLevel::Everything);
+        assert_eq!(alerts.dispatched_sessions, AlertLevel::NeedsAnswer);
+        assert!(alerts.skip_visible_session);
         assert_eq!(alerts.awaiting_input_sound(), DEFAULT_AWAITING_INPUT_SOUND);
         assert_eq!(alerts.response_ready_sound(), DEFAULT_RESPONSE_READY_SOUND);
     }

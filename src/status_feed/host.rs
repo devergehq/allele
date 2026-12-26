@@ -161,6 +161,7 @@ fn entry_for(project: &Project, session: &Session) -> SessionEntry {
         group: session.group.clone(),
         status,
         attention,
+        dispatched: session.origin.is_dispatched(),
         last_activity_ms: unix_ms(session.last_active),
     }
 }
@@ -401,6 +402,21 @@ mod tests {
             entries_from_projects(&projects)[0].attention,
             Some(FeedAttention::Question)
         );
+    }
+
+    #[test]
+    fn a_dispatched_session_says_so() {
+        let mut projects = vec![project("alpha", &["a", "b"])];
+        projects[0].sessions[1].origin = crate::session::SessionOrigin::Dispatched {
+            by_session_id: "a".into(),
+            by_label: "a".into(),
+            depth: 1,
+        };
+        let said: Vec<bool> = entries_from_projects(&projects)
+            .iter()
+            .map(|e| e.dispatched)
+            .collect();
+        assert_eq!(said, [false, true]);
     }
 
     // ── AppState wiring: deltas without polling ──────────────────────

@@ -167,6 +167,7 @@ fn entry(id: &str, label: &str, status: FeedStatus) -> SessionEntry {
         group: None,
         status,
         attention: None,
+        dispatched: false,
         last_activity_ms: 1,
     }
 }
