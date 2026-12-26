@@ -415,8 +415,8 @@ pub enum ErrorCode {
     BadRequest,
     Internal,
     /// `sessions_prompt`: the session is working, still starting up, was typed
-    /// into moments ago (DEV-1382), or holds text its user has not sent
-    /// (DEV-1805). None of it needs the caller's help to clear, so the caller
+    /// into moments ago (DEV-1382), holds text its user has not sent, or does
+    /// not show its input box (DEV-1805). None of it needs the caller's help to clear, so the caller
     /// retries; Allele keeps no queue of its own, for the reason DEV-430 gave.
     SessionBusy,
     /// `sessions_prompt`: only a person can clear what the session is waiting

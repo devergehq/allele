@@ -25,6 +25,7 @@ use crate::dispatch::protocol::{
 };
 use crate::dispatch::{pty, update_in_main_window};
 use crate::session::{AttentionKind, Session, SessionStatus};
+use crate::settings::AgentKind;
 use crate::terminal::input_box::{self, InputBox};
 use crate::terminal::pty_terminal::Typed;
 
@@ -231,6 +232,8 @@ struct Terminal {
     /// paste rather than as keystrokes — and without `pty::deliver`'s 10 s
     /// wait for the mode, which would leave this gate's answer stale.
     accepts_paste: bool,
+    /// It runs Claude Code, whose input box [`input_box`] can read.
+    claude: bool,
     /// What its input box holds, read off the screen.
     input: InputBox,
     /// What a person last typed into it, at this Mac or a paired one.
@@ -397,16 +400,18 @@ fn gate(
 /// Refuse while a person's text may be unsent in the session, or something
 /// other than its input box has the keyboard (DEV-1805).
 ///
-/// The screen decides, because only it shows that a draft was deleted. Where
-/// it cannot — another agent's box, a menu over Claude's, or a draft taller
-/// than the screen — anything a person typed counts as unsent, unless it ended
-/// in Enter and a turn started at once. A turn alone proves nothing: another
-/// agent's message, or a background task that finished, starts one with the
-/// draft still there.
+/// The screen decides, because only it shows that a draft was deleted. A Claude
+/// session whose box is not on screen takes nothing: a permission prompt is
+/// drawn instead of the box, a moment before its hook is read, and Enter there
+/// picks "Yes". That is `session_busy`, because it usually passes: the box
+/// comes back, or the hook arrives and the status says a person is needed.
 ///
-/// With no box on screen and nothing ever typed, there is no draft, and the
-/// prompt goes in as it did before this check. A menu that opened by itself
-/// and that no hook reported is not seen there.
+/// Another agent's box is never recognised. There, anything a person typed
+/// counts as unsent, unless it ended in Enter and a turn started at once. A
+/// turn alone proves nothing: another agent's message, or a background task
+/// that finished, starts one with the draft still there. With nothing ever
+/// typed there is no draft, and the prompt goes in as it did before this
+/// check; a menu that no hook reported is not seen.
 fn unsent_or_menu(session: &Session, terminal: Terminal, now: SystemTime) -> Result<(), Response> {
     let name = &session.label;
     let busy = |why: &str| {
@@ -431,6 +436,7 @@ fn unsent_or_menu(session: &Session, terminal: Terminal, now: SystemTime) -> Res
                  nothing was typed"
             ),
         }),
+        InputBox::NotFound if terminal.claude => busy("Claude Code's input box is not on screen"),
         InputBox::NotFound
             if terminal
                 .typed
@@ -442,12 +448,48 @@ fn unsent_or_menu(session: &Session, terminal: Terminal, now: SystemTime) -> Res
     }
 }
 
+/// What to log when a Claude session that is between turns shows no input box.
+///
+/// One such line is a dialog, `/model`, a draft as tall as the window or a
+/// session still drawing. Many of them, with the box plainly there, mean that Claude Code draws
+/// it differently now, and every prompt to every Claude session is refused
+/// until [`input_box`] knows the new shape.
+fn missing_box(session: &Session, terminal: Terminal) -> Option<String> {
+    let between_turns = matches!(
+        session.status,
+        SessionStatus::Idle | SessionStatus::ResponseReady
+    );
+    (between_turns
+        && terminal.live
+        && terminal.heard
+        && terminal.claude
+        && terminal.input == InputBox::NotFound)
+        .then(|| {
+            format!(
+                "sessions_prompt: session {} is between turns, but Allele finds no Claude Code \
+                 input box on its screen, so it refuses the prompt. If the box is there, this \
+                 Claude Code draws it differently: terminal::input_box needs updating",
+                session.id
+            )
+        })
+}
+
 /// Whether what a person typed went out with the last turn.
 fn sent(typed: Typed, turn_started_at: Option<SystemTime>) -> bool {
     typed.enter
         && turn_started_at
             .and_then(|start| start.duration_since(typed.at).ok())
             .is_some_and(|gap| gap <= ENTER_STARTS_TURN)
+}
+
+/// Whether the session runs Claude Code. One with no recorded agent does, as
+/// for its hook events: it is only asked about once those have been heard.
+fn runs_claude(state: &AppState, session: &Session) -> bool {
+    session
+        .agent_id
+        .as_deref()
+        .and_then(|id| state.user_settings.agents.iter().find(|a| a.id == id))
+        .is_none_or(|a| a.kind == AgentKind::Claude)
 }
 
 fn wire_name(status: SessionStatus) -> String {
@@ -513,8 +555,6 @@ pub(crate) async fn prompt_session(
 
     // Gate, record and paste in one foreground update, so nothing can change
     // the session between deciding it is safe and handing the bytes over.
-    // With bracketed paste already on, `pty::deliver` writes on its first
-    // tick rather than after its 10 s wait for the mode.
     let delivered = update_in_main_window(this, cx, |state, _w, cx| {
         let session = find(state, &session_id)?;
         let pid = crate::away::live_pid(session, cx);
@@ -524,6 +564,7 @@ pub(crate) async fn prompt_session(
             live: pid.is_some(),
             heard: pid.is_some() && session.remote_control.heard_from_pid == pid,
             accepts_paste: screen.is_some_and(pty::accepts_bracketed_paste),
+            claude: runs_claude(state, session),
             input: screen.map_or(InputBox::NotFound, |p| input_box::read(&p.term.lock())),
             typed: screen.and_then(|p| p.typed()),
         };
@@ -533,6 +574,9 @@ pub(crate) async fn prompt_session(
             .last_sent
             .get(&session_id)
             .map(|s| s.at);
+        if let Some(line) = missing_box(session, terminal) {
+            tracing::warn!("{line}");
+        }
         gate(session, terminal, last_typed, SystemTime::now())?;
         let before = Seen::of(session);
         let name = session.label.clone();
@@ -552,7 +596,13 @@ pub(crate) async fn prompt_session(
         // No Enter retries. Creation can re-send Enter because nobody is at a
         // new session yet; here a retry that lands after the prompt has
         // started could answer the permission prompt it raised.
-        pty::deliver(&view, prompt, &[], cx);
+        match view.read(cx).pty() {
+            Some(screen) if terminal.claude => pty::paste_and_submit(screen, &prompt),
+            // Whether another agent takes both in one write is not known, so
+            // it keeps the gap. With bracketed paste already on, this writes on
+            // its first tick rather than after its 10 s wait for the mode.
+            _ => pty::deliver(&view, prompt, &[], cx),
+        }
         Ok((name, before))
     });
     let (name, before) = match delivered {
@@ -643,6 +693,7 @@ mod tests {
         live: true,
         heard: true,
         accepts_paste: true,
+        claude: true,
         input: InputBox::Empty,
         typed: None,
     };
@@ -884,6 +935,8 @@ mod tests {
         s.origin = SessionOrigin::Human;
         s.turn_started_at = Some(now - Duration::from_secs(100));
         let terminal = Terminal {
+            // Only another agent gets past a box that is not found.
+            claude: input != InputBox::NotFound,
             input,
             typed: typed_secs_ago.map(|ago| Typed {
                 at: now - Duration::from_secs(ago),
@@ -947,8 +1000,59 @@ mod tests {
         );
     }
 
-    /// No box Allele knows: an Enter before the last turn sent the text, and
-    /// anything typed after it may still be there.
+    /// A permission prompt stands where the box was, and its hook may not have
+    /// been read yet. Nothing typed, or sent, makes that safe.
+    #[test]
+    fn a_claude_session_without_a_box_on_screen_takes_nothing() {
+        let session = session(SessionStatus::ResponseReady);
+        for typed in [None, Some(50), Some(101)] {
+            let terminal = Terminal {
+                input: InputBox::NotFound,
+                typed: typed.map(|ago| Typed {
+                    at: SystemTime::now() - Duration::from_secs(ago),
+                    enter: true,
+                }),
+                ..READY
+            };
+            assert_eq!(
+                code(gate(&session, terminal, None, SystemTime::now())),
+                Some(ErrorCode::SessionBusy),
+                "{typed:?}"
+            );
+        }
+    }
+
+    /// If Claude Code ever draws its box differently, every prompt is refused.
+    /// The log has to say why, and say nothing in the ordinary cases.
+    #[test]
+    fn a_missing_box_is_logged_only_between_turns() {
+        let gone = Terminal {
+            input: InputBox::NotFound,
+            ..READY
+        };
+        let idle = session(SessionStatus::ResponseReady);
+        let line = missing_box(&idle, gone).expect("a line");
+        assert!(line.contains("s1") && line.contains("input_box"), "{line}");
+        assert_eq!(missing_box(&idle, READY), None, "the box is there");
+        for silent in [
+            Terminal {
+                claude: false,
+                ..gone
+            },
+            Terminal {
+                heard: false,
+                ..gone
+            },
+        ] {
+            assert_eq!(missing_box(&idle, silent), None, "{silent:?}");
+        }
+        for status in [SessionStatus::Running, SessionStatus::AwaitingInput] {
+            assert_eq!(missing_box(&session(status), gone), None, "{status:?}");
+        }
+    }
+
+    /// Another agent, whose box Allele does not know: an Enter before the last
+    /// turn sent the text, and anything typed after it may still be there.
     #[test]
     fn without_a_box_on_screen_typing_counts_until_a_turn_starts() {
         assert_eq!(
@@ -969,6 +1073,7 @@ mod tests {
         );
         let now = SystemTime::now();
         let typed = Terminal {
+            claude: false,
             input: InputBox::NotFound,
             typed: Some(Typed {
                 at: now - Duration::from_secs(50),
@@ -1104,7 +1209,7 @@ mod tests {
 #[cfg(test)]
 mod prompt_tests {
     // Named imports, not `super::*`: gpui's glob shadows `#[test]`.
-    use super::{claim, prompt_session};
+    use super::{claim, interrupt, prompt_session};
     use crate::app_state::fixture::Fixture;
     use crate::dispatch::hub::{Hub, View};
     use crate::dispatch::protocol::{ErrorCode, Response};
@@ -1376,6 +1481,159 @@ mod prompt_tests {
             });
         });
         rig.refuses(ErrorCode::SessionAwaitingPerson, cx);
+    }
+
+    /// Claude's Ctrl+S stash puts a draft back when the next message is sent.
+    /// Screen copied from Claude Code 2.1.358 at 100x30.
+    #[gpui::test]
+    fn a_restored_stash_that_scrolls_in_its_box_holds_the_prompt(cx: &mut TestAppContext) {
+        let rig = Rig::new("review-stash", cx);
+        rig.fx.update(cx, |state, _w, cx| {
+            let view = state.projects[0].sessions[0].terminal_view.clone();
+            // The person's own Enter, on the short message.
+            view.unwrap().read(cx).pty().unwrap().note_sent();
+        });
+        rig.status(SessionStatus::Running, cx);
+        rig.status(SessionStatus::ResponseReady, cx);
+        let rule = "─".repeat(60);
+        let screen = format!(
+            "\x1b[2J\x1b[H⏺ ok\r\n─── ↑ 5 more {rule}\r\n  draft line 6\r\n  \
+             draft line 7\r\n  end of my draft\r\n{rule}\r\n  auto mode on\x1b[?25h\x1b[5;18H"
+        );
+        rig.draw(&screen, cx);
+        std::thread::sleep(Duration::from_millis(3200));
+        rig.refuses(ErrorCode::SessionBusy, cx);
+    }
+
+    /// A permission prompt replaces the box before its hook has been read.
+    #[gpui::test]
+    fn a_dialog_drawn_instead_of_the_box_is_not_answered(cx: &mut TestAppContext) {
+        let rig = Rig::new("review-dialog", cx);
+        let rule = "─".repeat(80);
+        let screen = format!(
+            "\x1b[2J\x1b[H⏺ ok\r\n{rule}\r\n Bash command\r\n\r\n Do you want to \
+             proceed?\r\n ❯ 1. Yes\r\n   2. No\x1b[?25l"
+        );
+        rig.draw(&screen, cx);
+        let answer = rig.prompt(cx);
+        assert!(matches!(answer, Response::Error { .. }), "{:?}", rig.got());
+    }
+
+    /// A dialog appears in the 80 ms between the paste and Enter.
+    #[gpui::test]
+    fn nothing_can_come_between_the_paste_and_enter(cx: &mut TestAppContext) {
+        let rig = Rig::new("review-gap", cx);
+        rig.draw(&with_box(&["❯ "], 2), cx);
+        rig.fx.update(cx, |_s, _w, cx| {
+            cx.spawn(async move |this, cx| {
+                let _ = prompt_session("by-hand".into(), "hello".into(), &this, cx).await;
+            })
+            .detach();
+        });
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(150));
+        let at_gap = rig.got();
+        // One write for paste and Enter leaves no gap, which is also a pass.
+        rig.draw(&format!("{}\x1b[?25l", with_box(&["❯ "], 2)), cx);
+        cx.executor().advance_clock(Duration::from_millis(100));
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(150));
+        assert_eq!(rig.got(), at_gap, "Enter was pressed into the dialog");
+    }
+
+    /// Carrying on after a restart prompts a session that has only just been
+    /// resumed, so its box may not be drawn yet, or be drawn without its cursor
+    /// for a moment. Either is asked again, and then it goes in.
+    #[gpui::test]
+    fn a_resumed_session_is_asked_again_until_its_box_is_drawn(cx: &mut TestAppContext) {
+        use crate::reopen::carry_on::{outcome, Outcome};
+        let rig = Rig::new("prompt-resumed", cx);
+        let cursorless = format!("{}\x1b[?25l", with_box(&["❯ "], 2));
+        for screen in ["\x1b[2J\x1b[H⏺ earlier", &cursorless] {
+            rig.draw(screen, cx);
+            let answer = rig.prompt(cx);
+            assert_eq!(outcome(&answer), Outcome::NotYet, "{answer:?}");
+            assert_eq!(rig.got(), "", "something was typed");
+        }
+        rig.draw(&with_box(&["❯ "], 2), cx);
+        rig.delivers(cx);
+    }
+
+    /// opencode's box is not one Allele reads, and whether it takes the paste
+    /// and Enter in one write is not known.
+    #[gpui::test]
+    fn another_agent_is_prompted_without_a_box_and_with_the_gap(cx: &mut TestAppContext) {
+        let rig = Rig::new("prompt-other", cx);
+        rig.fx.update(cx, |state, _w, _cx| {
+            state.user_settings.agents = vec![crate::settings::AgentConfig {
+                id: "oc".into(),
+                kind: crate::settings::AgentKind::Opencode,
+                display_name: "opencode".into(),
+                path: None,
+                extra_args: Vec::new(),
+                enabled: true,
+            }];
+            state.projects[0].sessions[0].agent_id = Some("oc".into());
+        });
+        rig.draw("\x1b[2J\x1b[H┃ Ask anything", cx);
+        rig.fx.update(cx, |_state, _w, cx| {
+            cx.spawn(async move |this, cx| {
+                let _ = prompt_session("by-hand".into(), "hello".into(), &this, cx).await;
+            })
+            .detach();
+        });
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(150));
+        assert_eq!(rig.got(), "\x1b[200~hello\x1b[201~");
+        cx.executor().advance_clock(Duration::from_millis(100));
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(150));
+        assert_eq!(rig.got(), "\x1b[200~hello\x1b[201~\r");
+    }
+
+    /// What `sessions_interrupt` itself answers, not only the check it uses.
+    #[gpui::test]
+    fn interrupting_a_session_a_person_started_types_nothing(cx: &mut TestAppContext) {
+        let rig = Rig::new("interrupt-human", cx);
+        let answer: Rc<RefCell<Option<Response>>> = Rc::default();
+        let slot = answer.clone();
+        rig.fx.update(cx, |_state, _w, cx| {
+            cx.spawn(async move |this, cx| {
+                *slot.borrow_mut() = Some(interrupt("by-hand".into(), &this, cx).await);
+            })
+            .detach();
+        });
+        let answer = rig.until(cx, || answer.borrow_mut().take());
+        assert!(
+            matches!(
+                answer,
+                Response::Error {
+                    code: ErrorCode::NotDispatched,
+                    ..
+                }
+            ),
+            "{answer:?}"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(rig.got(), "", "Escape was pressed");
+    }
+
+    /// The scratch pad types without a key being pressed in the terminal, so
+    /// it has to say so itself.
+    #[gpui::test]
+    fn a_message_from_the_scratch_pad_counts_as_typed(cx: &mut TestAppContext) {
+        let rig = Rig::new("prompt-scratch", cx);
+        rig.draw(&with_box(&["❯ "], 2), cx);
+        rig.fx.update(cx, |state, _w, cx| {
+            state.active = Some(crate::actions::SessionCursor {
+                project_idx: 0,
+                session_idx: 0,
+            });
+            state.scratch_pad_send("from the pad".into(), Vec::new(), cx);
+            let view = state.projects[0].sessions[0].terminal_view.clone();
+            let typed = view.and_then(|v| v.read(cx).pty().and_then(|p| p.typed()));
+            assert!(typed.is_some_and(|t| t.enter), "{typed:?}");
+        });
     }
 
     #[gpui::test]

@@ -59,9 +59,10 @@ const READY_POLL: Duration = Duration::from_millis(50);
 
 /// Gap between the paste and the Enter that submits it.
 ///
-/// Claude Code's input editor treats bytes arriving back-to-back as one paste,
-/// absorbing a trailing `\r` as another newline instead of firing the submit.
-/// The gap is what makes the Enter read as a keystroke.
+/// Without bracketed paste, an input editor takes bytes arriving back-to-back
+/// for one paste and absorbs a trailing `\r` as another newline. The gap is
+/// what makes the Enter read as a keystroke. Claude Code does not need it after
+/// a bracketed paste: see [`paste_and_submit`].
 const SUBMIT_GAP: Duration = Duration::from_millis(80);
 
 /// When to re-send the submit keystroke after delivering a *new session's*
@@ -160,6 +161,24 @@ pub(crate) fn deliver(
         }
     })
     .detach();
+}
+
+/// Paste `payload` and press Enter in one write (DEV-1805).
+///
+/// Nothing can come between the two: a key a person types cannot join the
+/// message, and a dialog that opens cannot get the Enter. Written before this
+/// returns, so a caller that has just checked the screen acts on what it saw.
+///
+/// Only for a terminal with bracketed paste on, whose end marker is what tells
+/// the paste from the Enter, and only for Claude Code: checked on 2.1.358 up to
+/// the longest prompt Allele takes. Other agents go through [`deliver`].
+pub(super) fn paste_and_submit(
+    terminal: &crate::terminal::pty_terminal::PtyTerminal,
+    payload: &str,
+) {
+    let mut bytes = paste_sequence(payload, true);
+    bytes.push(b'\r');
+    terminal.write(&bytes);
 }
 
 /// Whether the terminal has bracketed paste enabled.
