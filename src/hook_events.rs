@@ -12,6 +12,7 @@ use tracing::{info, warn};
 
 use crate::app_state::AppState;
 use crate::naming::{self, NamingMode, NamingRequest};
+use crate::notifications::{waiting_body, Notice, Target, REPLY_READY};
 use crate::session::{AttentionContext, PreToolUseContext};
 use crate::settings::AgentKind;
 use crate::{git, hooks, session, settings};
@@ -397,6 +398,11 @@ impl AppState {
 
         // Capture the label for notifications BEFORE we drop the borrow.
         let session_label = session.label.clone();
+        let target = Target::Session {
+            id: session.id.clone(),
+            workspace: self.workspace.as_ref().map(|w| w.file.clone()),
+        };
+        let waiting_body = session.attention_context.as_ref().map(waiting_body);
         let project_name = self
             .projects
             .get(p_idx)
@@ -441,10 +447,9 @@ impl AppState {
                     hooks::play_sound(&sound_path);
                 }
                 if self.user_settings.notifications_enabled {
-                    hooks::show_notification(
-                        &format!("{project_name} — needs input"),
-                        &format!("{session_label} is blocked and waiting for you"),
-                    );
+                    let body = waiting_body.unwrap_or_else(|| "Waiting for you".to_string());
+                    Notice::session(&session_label, &project_name, body, target)
+                        .post(&*self.platform.notifier);
                 }
             }
             SessionStatus::ResponseReady => {
@@ -457,10 +462,8 @@ impl AppState {
                     hooks::play_sound(&sound_path);
                 }
                 if self.user_settings.notifications_enabled {
-                    hooks::show_notification(
-                        &format!("{project_name} — response ready"),
-                        &format!("{session_label} finished responding"),
-                    );
+                    Notice::session(&session_label, &project_name, REPLY_READY.into(), target)
+                        .post(&*self.platform.notifier);
                 }
             }
             _ => {}

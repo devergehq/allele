@@ -1,7 +1,7 @@
 //! Spawning fire-and-forget child processes without leaking zombies.
 //!
 //! Allele shells out for side effects it never reads back: a notification
-//! sound, a `display notification`, handing a URL or a path to `open`. The
+//! sound, handing a URL or a path to `open`. The
 //! obvious way to write that is `Command::new(..).spawn()` and drop the
 //! handle — and it leaks, because **Rust does not reap on drop**. `Child`'s
 //! documentation says so plainly: the child becomes a zombie.

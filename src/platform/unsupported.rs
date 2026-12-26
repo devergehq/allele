@@ -111,6 +111,21 @@ impl super::BrowserIntegration for UnsupportedBrowser {
     }
 }
 
+/// No notifications on this OS.
+pub(crate) struct NoNotifier;
+
+impl super::Notifier for NoNotifier {
+    fn start(&self, _on_click: super::NotificationClick) {}
+    fn request_permission(&self) {}
+    fn refresh_permission(&self) {}
+    fn permission(&self) -> super::NotificationPermission {
+        super::NotificationPermission::Unavailable
+    }
+    fn post(&self, n: super::Notification) {
+        tracing::warn!("no notification adapter for this OS: {}", n.title);
+    }
+}
+
 /// Portable shell integration: `xdg-open` on Linux-like systems
 /// when available, `tracing::warn!` stubs otherwise.
 pub(crate) struct PortableSystemShell;

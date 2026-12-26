@@ -1976,6 +1976,29 @@ impl AppState {
         })
     }
 
+    /// Switch to the session with this Allele id, with the keyboard in its
+    /// terminal. False if this window does not have it.
+    pub(crate) fn show_session(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+        let Some(SessionCursor {
+            project_idx,
+            session_idx,
+        }) = self.cursor_for_session_id(id)
+        else {
+            return false;
+        };
+        self.main_tab = crate::app_state::MainTab::Claude;
+        // Selecting puts the keyboard in its terminal.
+        self.pending_action = Some(
+            SessionAction::SelectSession {
+                project_idx,
+                session_idx,
+            }
+            .into(),
+        );
+        cx.notify();
+        true
+    }
+
     pub(crate) fn live_event_ids(&self) -> std::collections::HashSet<String> {
         let mut live = std::collections::HashSet::new();
         for project in self.projects.iter() {

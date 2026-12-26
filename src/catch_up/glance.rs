@@ -29,8 +29,7 @@ use gpui::*;
 
 use super::facts::WantsNow;
 use super::{gather, parts};
-use crate::actions::{SessionAction, SessionCursor};
-use crate::app_state::{AppState, MainTab};
+use crate::app_state::AppState;
 use crate::icon::icon;
 use crate::session::{AttentionKind, Session, SessionStatus};
 use crate::theme::{theme, with_alpha};
@@ -175,23 +174,7 @@ impl AppState {
     /// is answered.
     fn open_session_from_glance(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.close_wants_popover(window, cx);
-        let Some(SessionCursor {
-            project_idx,
-            session_idx,
-        }) = self.cursor_for_session_id(id)
-        else {
-            return;
-        };
-        self.main_tab = MainTab::Claude;
-        // Selecting puts the keyboard in its terminal.
-        self.pending_action = Some(
-            SessionAction::SelectSession {
-                project_idx,
-                session_idx,
-            }
-            .into(),
-        );
-        cx.notify();
+        self.show_session(id, cx);
     }
 
     /// Open the pop-over for session `id` at `position`, and bring its prompt

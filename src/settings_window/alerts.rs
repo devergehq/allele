@@ -14,6 +14,7 @@ use super::row::{button, on_off, switch, SettingRow, Source};
 use super::search::SettingSpec;
 use super::SettingsWindowState;
 use crate::icon::{icon, name as icons};
+use crate::platform::NotificationPermission;
 use crate::settings::AlertSettings;
 use crate::theme::{theme, with_alpha, TEXT_SM, TEXT_XS};
 use crate::{AppState, SettingsAction};
@@ -65,6 +66,20 @@ pub(super) const SETTINGS: &[SettingSpec] = &[
     NOTIFICATION_SETTINGS,
 ];
 
+/// The notifications row's help. Says so when the switch is on but macOS shows
+/// nothing, which would otherwise look like Allele not sending any.
+fn notifications_help(enabled: bool, permission: NotificationPermission) -> &'static str {
+    match permission {
+        NotificationPermission::Denied if enabled => {
+            "macOS is blocking these. Turn on Allele in Notification Settings, below."
+        }
+        NotificationPermission::Unavailable if enabled => {
+            "This build cannot post notifications: it is not running from an app bundle."
+        }
+        _ => NOTIFICATIONS.help,
+    }
+}
+
 /// Which of the two sounds a control belongs to.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Alert {
@@ -88,6 +103,8 @@ pub(super) struct AlertsSection {
     sounds: Vec<String>,
     /// The sound list that is open, if one is.
     picking: Option<Alert>,
+    /// Whether macOS shows Allele's notifications, as last read.
+    permission: NotificationPermission,
 }
 
 impl AlertsSection {
@@ -97,7 +114,35 @@ impl AlertsSection {
             defaults: AlertSettings::default(),
             sounds: system_sounds(Path::new(SYSTEM_SOUNDS)),
             picking: None,
+            permission: NotificationPermission::Unknown,
         }
+    }
+
+    /// Re-read the notification permission each time the window comes forward:
+    /// it is changed in System Settings, which this window sends people to.
+    pub(super) fn watch_permission(window: &mut Window, cx: &mut Context<SettingsWindowState>) {
+        cx.observe_window_activation(window, |this: &mut SettingsWindowState, window, cx| {
+            if !window.is_window_active() {
+                return;
+            }
+            let Some(app) = this.app.upgrade() else {
+                return;
+            };
+            let notifier = app.read(cx).platform.notifier.clone();
+            notifier.refresh_permission();
+            cx.spawn(async move |this, cx| {
+                // The answer comes back on another thread, within milliseconds.
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(300))
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    this.alerts.permission = notifier.permission();
+                    cx.notify();
+                });
+            })
+            .detach();
+        })
+        .detach();
     }
 
     pub(super) fn changed_count(&self) -> usize {
@@ -150,6 +195,10 @@ impl AlertsSection {
                 self.sound_row(Alert::ResponseReady, &READY_SOUND, ready, cx)
             }
             id if id == NOTIFICATIONS.id => SettingRow::of(&NOTIFICATIONS)
+                .help(notifications_help(
+                    self.alerts.notifications_enabled,
+                    self.permission,
+                ))
                 .new_here()
                 .control(switch(
                     "notifications-enabled",
@@ -427,8 +476,20 @@ fn system_sounds(dir: &Path) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: that brings in `gpui::test`, which shadows `#[test]`.
-    use super::{sound_name, sound_source, system_sounds, Path, Source};
+    use super::{
+        notifications_help, sound_name, sound_source, system_sounds, NotificationPermission, Path,
+        Source, NOTIFICATIONS,
+    };
     use crate::settings::{DEFAULT_AWAITING_INPUT_SOUND, DEFAULT_RESPONSE_READY_SOUND};
+
+    #[test]
+    fn the_notifications_row_says_when_macos_is_blocking_them() {
+        use NotificationPermission::{Allowed, Denied};
+        assert!(notifications_help(true, Denied).contains("blocking"));
+        // Off in Allele: what macOS thinks does not matter.
+        assert_eq!(notifications_help(false, Denied), NOTIFICATIONS.help);
+        assert_eq!(notifications_help(true, Allowed), NOTIFICATIONS.help);
+    }
 
     #[test]
     fn a_sound_is_named_by_its_file() {

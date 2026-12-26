@@ -16,7 +16,11 @@ Changes on `master` awaiting the next tagged release.
 ### Added
 - **The Dock icon's menu lists Allele's windows (DEV-1807).** Right-click the icon and pick a window to bring it to the front. A new **Window** menu in the menu bar has the same list.
 
+### Changed
+- **Notifications say which session wants what (DEV-1191).** The session's name is the title, with its project under it, then what it wants: "Needs permission for Bash: Run the tests", "Has a question for you", "Has a plan for you to review", "Waiting for your next prompt" or "Reply ready". An idle session is no longer called blocked.
+
 ### Fixed
+- **Notifications come from Allele, and clicking one opens its session (DEV-1191).** They used to show Script Editor's icon and open Script Editor. A click now brings the session's window forward and selects it, opening its workspace again if you had closed it. A paired Mac's session opens in its remote tab, and a pairing request opens the approval card. macOS asks once whether Allele may send notifications. If it is blocking them, Settings → Alerts says so.
 - **New sessions get a proper name again when you have many MCP servers set up (DEV-1779).** To name a session, Allele asks Claude Code for a few words about its first prompt. That request also carried the tools of every MCP server you use, which could be more than the model takes. Naming then failed every time, and the session was called after words picked from its prompt. The request now leaves your MCP servers out.
 - **Naming works with no model set (DEV-1779).** With `naming.claude.model` set to `null`, Claude Code took the request for the name of a tool and stopped.
 - **When naming fails, the log says why (DEV-1779).** Claude Code prints its real error where Allele did not look. The log now has it, without your prompt, paths in your home folder, email addresses or keys.
