@@ -57,21 +57,28 @@ pub enum Request {
 }
 
 /// `{"op":"sessions_prompt","session_id":"…","prompt":"…"}`: type `prompt`
-/// into a dispatched session and submit it (DEV-1382).
+/// into a session and submit it (DEV-1382), whoever started the session
+/// (DEV-1805).
 ///
 /// Delivered only to a session that is between turns with nothing on screen
 /// for a person to answer. Every other case is refused, and nothing is typed:
 ///
 /// | The session | Answer |
 /// |---|---|
-/// | working, still starting up, or moments after Allele typed into it | [`ErrorCode::SessionBusy`] |
-/// | `awaiting_input` of any kind, a menu, unheard from past start-up, or text left unsent | [`ErrorCode::SessionAwaitingPerson`] |
+/// | working, still starting up, or moments after Allele or a person typed into it | [`ErrorCode::SessionBusy`] |
+/// | holding text a person typed and has not sent | [`ErrorCode::SessionBusy`] |
+/// | Claude Code, without its input box on screen: `/model`, say, or a dialog Allele has not heard of yet | [`ErrorCode::SessionBusy`] |
+/// | `awaiting_input` of any kind, a menu, unheard from past start-up, or an earlier prompt that never started | [`ErrorCode::SessionAwaitingPerson`] |
 /// | suspended, done, or no agent input editor to paste into | [`ErrorCode::SessionNotLive`] |
-/// | started by a person | [`ErrorCode::NotDispatched`] |
 ///
-/// Allele does not queue a refused prompt. `session_busy` clears by itself
-/// within about two minutes: retry. Everything else needs a person or never
+/// Allele does not queue a refused prompt. `session_busy` clears without
+/// anyone attending to the refusal: retry. It takes about two minutes at most,
+/// except that a turn runs as long as it runs and a person sends or deletes
+/// their text when they choose to. Everything else needs a person or never
 /// clears: fall back.
+///
+/// Allele adds nothing to `prompt`. The agent reads it as its user talking
+/// unless it says otherwise, so a client starts it with a line saying who is.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct SessionsPrompt {
@@ -243,7 +250,18 @@ pub struct HelloResult {
     /// The capabilities this connection holds.
     pub granted: Vec<Capability>,
     pub dispatch_limits: DispatchLimits,
+    /// What `sessions_prompt` checks beyond the session's state before it
+    /// types, by name. An Allele from before DEV-1805 leaves the field out.
+    /// A name is never removed, or given another meaning, while a client may
+    /// still take it to mean the check is there.
+    ///
+    /// - [`GUARD_UNSENT_TEXT`]: it refuses with [`ErrorCode::SessionBusy`]
+    ///   while the session holds text its user has not sent.
+    pub prompt_guards: Vec<String>,
 }
+
+/// The name in [`HelloResult::prompt_guards`] for the check on unsent text.
+pub const GUARD_UNSENT_TEXT: &str = "unsent_text";
 
 /// Read-only dispatch limits, from the user's `settings.json`.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -285,13 +303,14 @@ pub enum ErrorCode {
     PermissionDenied,
     BadRequest,
     Internal,
-    /// `sessions_prompt`: the session is working, still starting up, or was
-    /// typed into moments ago. Clears by itself; try again later.
+    /// `sessions_prompt`: the session is working, still starting up, was typed
+    /// into moments ago, holds text its user has not sent, or does not show
+    /// its input box. Try again later.
     SessionBusy,
     /// `sessions_prompt`: only a person can clear what the session is waiting
     /// on — `awaiting_input` of any kind (a permission prompt, a menu, or an
     /// idle notice Allele cannot tell apart from one), a startup dialog, or
-    /// text typed earlier and left unsent. Nothing is typed.
+    /// an earlier prompt that never started. Nothing is typed.
     SessionAwaitingPerson,
     /// `sessions_prompt`: no agent process, or no input editor accepting a
     /// paste, to type into.

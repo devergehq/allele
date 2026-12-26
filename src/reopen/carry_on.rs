@@ -126,26 +126,28 @@ impl Qualifies {
 pub enum Outcome {
     /// The session started on the prompt.
     Prompted,
-    /// The gate refused before typing anything, for a reason that clears by
-    /// itself. Safe to ask again.
+    /// The gate refused before typing anything. Safe to ask again.
     NotYet,
-    /// Anything else: typed and unconfirmed, waiting on a person, gone. Never
+    /// Anything else: typed and unconfirmed, or gone. Never
     /// sent again.
     GaveUp,
 }
 
 /// Read a `sessions_prompt` answer.
 ///
-/// Only `session_busy` and `session_not_live` are tried again: the gate
-/// returns them before writing a byte (still starting, input editor not
-/// drawn, a turn already running). `prompt_delivery_unconfirmed` means the
-/// text *was* typed, so sending again could submit it twice; and
-/// `session_awaiting_person` will not clear by itself.
+/// The gate's own refusals are tried again, because it gives them before
+/// writing a byte: still starting, input box not drawn, a turn already
+/// running. `session_awaiting_person` is one of them (DEV-1805). A box being
+/// drawn shows for an instant without its cursor, which reads as a menu, and a
+/// real menu may be closed within [`READY_TIMEOUT`].
+/// `prompt_delivery_unconfirmed` means the text *was* typed, so sending again
+/// could submit it twice.
 pub fn outcome(response: &Response) -> Outcome {
     match response {
         Response::Prompted { .. } => Outcome::Prompted,
         Response::Error {
-            code: ErrorCode::SessionBusy | ErrorCode::SessionNotLive,
+            code:
+                ErrorCode::SessionBusy | ErrorCode::SessionNotLive | ErrorCode::SessionAwaitingPerson,
             ..
         } => Outcome::NotYet,
         _ => Outcome::GaveUp,
@@ -556,11 +558,11 @@ mod tests {
         assert_eq!(outcome(&err(ErrorCode::SessionBusy)), Outcome::NotYet);
         assert_eq!(outcome(&err(ErrorCode::SessionNotLive)), Outcome::NotYet);
         assert_eq!(
-            outcome(&err(ErrorCode::PromptDeliveryUnconfirmed)),
-            Outcome::GaveUp
+            outcome(&err(ErrorCode::SessionAwaitingPerson)),
+            Outcome::NotYet
         );
         assert_eq!(
-            outcome(&err(ErrorCode::SessionAwaitingPerson)),
+            outcome(&err(ErrorCode::PromptDeliveryUnconfirmed)),
             Outcome::GaveUp
         );
         assert_eq!(outcome(&err(ErrorCode::Internal)), Outcome::GaveUp);

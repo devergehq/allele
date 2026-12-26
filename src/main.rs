@@ -336,6 +336,9 @@ impl AppState {
         // could submit a half-written message of theirs. A newly created
         // session has nobody at the keyboard, which is why creation retries
         // and this does not. See `dispatch::pty::deliver` (DEV-603).
+        if let Some(pty) = tv.read(cx).pty() {
+            pty.note_sent();
+        }
         dispatch::pty::deliver(&tv, payload, &[], cx);
     }
 

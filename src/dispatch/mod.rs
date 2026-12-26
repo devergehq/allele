@@ -340,9 +340,7 @@ fn spawn_control_loop(
                         .update(|cx| crate::open_windows::owner(cx, &session_id))
                         .or_else(|| cx.update(crate::open_windows::lead))
                     {
-                        Some(this) => {
-                            manage::spawn_person_prompt(session_id, text, reply, this, cx)
-                        }
+                        Some(this) => manage::spawn_prompt(session_id, text, reply, this, cx),
                         None => drop(reply),
                     },
                 }

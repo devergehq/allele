@@ -92,7 +92,7 @@ pub(crate) fn is_hello(line: &str) -> bool {
 ///
 /// `prompt` goes to anyone who asks (DEV-1382). The legacy tier already serves
 /// `sessions_interrupt` to any connection without a `hello`, `client.id` is a
-/// claim, and the op refuses a session a person started or has to answer
+/// claim, and the op refuses a session a person has text in or has to answer
 /// first. A list of ids allowed to prompt would add ceremony and no
 /// protection.
 fn grantable(client_id: &str) -> &'static [Capability] {
@@ -151,6 +151,8 @@ pub(crate) fn hello(line: &str, hub: &Hub) -> Result<(Connection, String), Strin
         epoch: hub.epoch().to_string(),
         granted: granted.clone(),
         dispatch_limits: view.limits,
+        // Checked by `manage::gate`.
+        prompt_guards: vec![contract::GUARD_UNSENT_TEXT.to_string()],
     });
     Ok((Connection { granted }, encode(&reply)))
 }
@@ -644,6 +646,9 @@ mod tests {
             reply["dispatch_limits"],
             serde_json::json!({"max_depth":2,"max_sessions":7,"live_dispatched":3})
         );
+        // Written out, not taken from the contract: the Floor looks for
+        // exactly these two names before it sends anything (DEV-1805).
+        assert_eq!(reply["prompt_guards"], serde_json::json!(["unsent_text"]));
     }
 
     #[test]

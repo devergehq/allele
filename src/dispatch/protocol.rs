@@ -37,7 +37,7 @@ pub enum Request {
     SessionsDiscard { session_id: String },
     /// Stop whatever a dispatched session is currently doing.
     SessionsInterrupt { session_id: String },
-    /// Type a prompt into a dispatched session that is between turns, and
+    /// Type a prompt into a session that is between turns, and
     /// submit it (DEV-1382). See `allele_contract::SessionsPrompt` for when it
     /// refuses.
     SessionsPrompt { session_id: String, prompt: String },
@@ -390,7 +390,8 @@ pub enum ErrorCode {
     /// session is recoverable by a human; a phantom success reported to an
     /// orchestrator is not.
     PromptDeliveryUnconfirmed,
-    /// The session exists but was started by a human, not by an agent.
+    /// `sessions_discard` and `sessions_interrupt`: the session exists but was
+    /// started by a human, not by an agent. Prompting one is allowed (DEV-1805).
     ///
     /// A caller may clean up what agents created; a human's session is not
     /// the agent's to delete. Distinct from `bad_request` so a caller can
@@ -413,13 +414,14 @@ pub enum ErrorCode {
     /// Malformed request, unknown project field, etc.
     BadRequest,
     Internal,
-    /// `sessions_prompt`: the session is working, still starting up, or was
-    /// typed into moments ago (DEV-1382). Clears by itself, so the caller
+    /// `sessions_prompt`: the session is working, still starting up, was typed
+    /// into moments ago (DEV-1382), holds text its user has not sent, or does
+    /// not show its input box (DEV-1805). None of it needs the caller's help to clear, so the caller
     /// retries; Allele keeps no queue of its own, for the reason DEV-430 gave.
     SessionBusy,
     /// `sessions_prompt`: only a person can clear what the session is waiting
-    /// on — `awaiting_input` of any kind, a menu, a startup dialog, or text
-    /// typed earlier and left unsent (DEV-1382). Nothing is typed.
+    /// on — `awaiting_input` of any kind, a menu, a startup dialog, or an
+    /// earlier prompt that never started (DEV-1382). Nothing is typed.
     SessionAwaitingPerson,
     /// `sessions_prompt`: suspended, done, or no agent input editor accepting a
     /// paste (DEV-1382).

@@ -51,6 +51,16 @@ fn hello_result_round_trips() {
     );
 }
 
+/// An Allele from before DEV-1805 names no guard, and its answer still parses.
+#[test]
+fn an_older_hello_result_names_no_prompt_guard() {
+    let older = r#"{"result":"hello","contract_versions":["allele.ext/1"],"granted":["prompt"]}"#;
+    let reply: Reply = serde_json::from_str(older).expect("parses");
+    assert!(
+        matches!(reply, Reply::Hello(HelloResult { ref prompt_guards, .. }) if prompt_guards.is_empty())
+    );
+}
+
 #[test]
 fn subscribe_round_trips() {
     let req: Request = round_trip("subscribe");
