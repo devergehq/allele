@@ -79,6 +79,21 @@ pub(crate) const SETTINGS: &[SettingDoc] = &[
     doc("sound_on_response_ready", "bool", "Play a sound when a session finishes a response."),
     doc("notifications_enabled", "bool", "Post a macOS notification on attention events."),
     doc(
+        "alert_own_sessions",
+        "\"everything\" | \"needs_answer\" | \"nothing\"",
+        "Which events sound and notify for sessions a person started. `needs_answer` is a permission, a question or a plan to review.",
+    ),
+    doc(
+        "alert_dispatched_sessions",
+        "\"everything\" | \"needs_answer\" | \"nothing\"",
+        "The same for sessions another session started. Default `needs_answer`.",
+    ),
+    doc(
+        "alert_skip_visible_session",
+        "bool",
+        "No sound or notification for the session on screen in the front window while the keyboard or mouse is in use.",
+    ),
+    doc(
         "awaiting_input_sound_path",
         "string | null",
         "Sound file for awaiting-input. `null` means `/System/Library/Sounds/Hero.aiff`.",

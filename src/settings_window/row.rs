@@ -902,6 +902,52 @@ pub(crate) fn switch(
         .child(super::widgets::toggle_switch(format!("{id}-knob"), enabled))
 }
 
+/// Every option side by side, the chosen one filled.
+pub(crate) fn choice<T: Copy + PartialEq + 'static>(
+    id: &'static str,
+    options: &[(T, &'static str)],
+    chosen: T,
+    on_choose: impl Fn(T, &mut Window, &mut App) + 'static,
+) -> Div {
+    let on_choose = Rc::new(on_choose);
+    let mut bar = div()
+        .flex()
+        .flex_row()
+        .flex_shrink_0()
+        .items_center()
+        .rounded(px(6.0))
+        .border_1()
+        .border_color(theme().border_default)
+        .bg(theme().bg_sunken)
+        .overflow_hidden();
+    for (i, (value, label)) in options.iter().copied().enumerate() {
+        let on_choose = on_choose.clone();
+        let option = div()
+            .id(SharedString::from(format!("{id}-{i}")))
+            .debug_selector(|| format!("{id}-{i}"))
+            .cursor_pointer()
+            .h(px(22.0))
+            .px(px(8.0))
+            .flex()
+            .items_center()
+            .whitespace_nowrap()
+            .text_size(px(TEXT_XS))
+            .child(label)
+            .on_mouse_down(MouseButton::Left, move |_, w, cx| {
+                cx.stop_propagation();
+                on_choose(value, w, cx);
+            });
+        bar = bar.child(if value == chosen {
+            option.bg(theme().accent).text_color(theme().text_on_accent)
+        } else {
+            option
+                .text_color(theme().text_secondary)
+                .hover(|s| s.bg(theme().bg_raised))
+        });
+    }
+    bar
+}
+
 /// `−  readout  +`, each button live only when it can move the value.
 pub(crate) fn stepper(
     id: &'static str,

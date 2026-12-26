@@ -608,6 +608,7 @@ mod tests {
             group: None,
             status,
             attention: (status == FeedStatus::AwaitingInput).then_some(FeedAttention::Permission),
+            dispatched: false,
             last_activity_ms: 1,
         }
     }

@@ -263,6 +263,16 @@ impl SettingsWindowState {
         if let Err(e) = scope::write(&self.scope.target, &edits, &self.app, cx) {
             tracing::warn!("settings: could not save at this scope: {e}");
         }
+        // Turned on here while Allele's own switch is off: macOS has not been
+        // asked yet, and now is when someone is at the Mac (DEV-1817).
+        if edits
+            .iter()
+            .any(|e| e.key == "notifications_enabled" && e.value == Some(true.into()))
+        {
+            if let Some(app) = self.app.upgrade() {
+                app.read(cx).platform.notifier.request_permission();
+            }
+        }
         self.scope.reload(&self.app, cx);
         // Cleanup paths drop what a scope above already has, so redraw them
         // from what was saved.

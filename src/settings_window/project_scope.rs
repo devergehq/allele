@@ -87,6 +87,14 @@ const BORROWED: &[(&str, &[(Section, &str)])] = &[
         ],
     ),
     ("Agent", &[(Section::Agents, "default-agent")]),
+    (
+        "Alerts",
+        &[
+            (Section::Alerts, "alert-own-sessions"),
+            (Section::Alerts, "alert-dispatched-sessions"),
+            (Section::Alerts, "notifications-enabled"),
+        ],
+    ),
 ];
 
 /// Every key on this page, for the nav's "N set here".
@@ -98,6 +106,9 @@ pub(super) const ROW_KEYS: &[&str] = &[
     "session_cleanup_paths",
     "archive_retention_days",
     "default_agent",
+    "alert_own_sessions",
+    "alert_dispatched_sessions",
+    "notifications_enabled",
     "startup",
     "shutdown",
     "terminals",

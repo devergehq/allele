@@ -13,6 +13,16 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+### Added
+- **Choose which sessions alert you (DEV-1817).** Settings → Alerts has a choice for sessions you started and another for sessions started by another session: Everything, Needs an answer (a permission, a question or a plan) or Nothing. Sounds and notifications both follow it, and a workspace or project can have its own.
+
+### Changed
+- **Sessions started by another session alert you only when they need an answer (DEV-1817).** Choose Everything to hear their finished replies again.
+- **No alert for the session you are looking at (DEV-1817),** while its window is in front and you are using the Mac. It can be turned off in Settings → Alerts.
+
+### Fixed
+- **Sound and notification settings changed for a workspace or project now take effect (DEV-1817).** Settings saved them, but only Allele's own values were used.
+
 ## [0.15.0] - 2026-12-26
 
 ### Added

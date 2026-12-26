@@ -42,6 +42,10 @@ pub(crate) struct SessionEntry {
     /// Set only while `status` is `AwaitingInput`.
     #[serde(default)]
     pub attention: Option<FeedAttention>,
+    /// Another session started it (DEV-1817). An older host does not say, and
+    /// then it reads as a person's, so its alerts are kept rather than lost.
+    #[serde(default)]
+    pub dispatched: bool,
     /// Last observed activity, Unix milliseconds.
     pub last_activity_ms: u64,
 }
