@@ -24,6 +24,8 @@ use std::sync::{Arc, OnceLock};
 
 pub(crate) mod apple;
 #[cfg(target_os = "macos")]
+pub(crate) mod apple_notifier;
+#[cfg(target_os = "macos")]
 pub(crate) mod apple_power;
 pub(crate) mod unsupported;
 
@@ -122,6 +124,65 @@ pub(crate) trait PowerManagement: Send + Sync {
     fn is_preventing_idle_sleep(&self) -> bool;
 }
 
+/// One notification to show (DEV-1191). `target` is opaque here: it comes back
+/// through [`Notifier::start`]'s callback when the notification is clicked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Notification {
+    pub(crate) title: String,
+    pub(crate) subtitle: String,
+    pub(crate) body: String,
+    /// Notifications with the same thread are stacked together.
+    pub(crate) thread: String,
+    pub(crate) target: String,
+}
+
+/// Called with a clicked notification's target, on any thread.
+pub(crate) type NotificationClick = Box<dyn Fn(String) + Send + Sync>;
+
+/// Whether the OS will show Allele's notifications.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum NotificationPermission {
+    /// Not asked yet, or not answered yet.
+    Unknown = 0,
+    Allowed = 1,
+    Denied = 2,
+    /// This build cannot post any (no app bundle, or no adapter).
+    Unavailable = 3,
+}
+
+impl NotificationPermission {
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::Allowed,
+            2 => Self::Denied,
+            3 => Self::Unavailable,
+            _ => Self::Unknown,
+        }
+    }
+}
+
+/// Notifications shown by the OS as Allele's own.
+pub(crate) trait Notifier: Send + Sync {
+    /// Start receiving clicks. Call once, before launch finishes.
+    fn start(&self, on_click: NotificationClick);
+
+    /// Ask the user to allow notifications. The OS asks once; later calls
+    /// only learn the answer.
+    fn request_permission(&self);
+
+    /// Re-read the permission, which the user can change in System Settings.
+    /// [`Self::permission`] has the answer shortly after.
+    fn refresh_permission(&self);
+
+    /// The permission as last read.
+    fn permission(&self) -> NotificationPermission;
+
+    /// Show a notification, if allowed. Never blocks.
+    fn post(&self, notification: Notification);
+}
+
 /// Bundle of trait objects representing the current platform's
 /// adapters. Stored once globally via [`Platform::install_global`];
 /// subsystems get cheap `Arc` clones to pass into background tasks.
@@ -133,6 +194,7 @@ pub(crate) struct Platform {
     pub(crate) shell: Arc<dyn SystemShell>,
     pub(crate) secrets: Arc<dyn SecretStore>,
     pub(crate) power: Arc<dyn PowerManagement>,
+    pub(crate) notifier: Arc<dyn Notifier>,
 }
 
 impl Platform {
@@ -148,6 +210,7 @@ impl Platform {
                 shell: Arc::new(apple::AppleShell),
                 secrets: Arc::new(apple::AppleKeychain),
                 power: Arc::new(apple_power::ApplePower::default()),
+                notifier: Arc::new(apple_notifier::AppleNotifier::default()),
             }
         }
         #[cfg(not(target_os = "macos"))]
@@ -158,6 +221,7 @@ impl Platform {
                 shell: Arc::new(unsupported::PortableSystemShell),
                 secrets: Arc::new(unsupported::NoSecretStore),
                 power: Arc::new(unsupported::UnsupportedPower::default()),
+                notifier: Arc::new(unsupported::NoNotifier),
             }
         }
     }
@@ -186,6 +250,7 @@ impl Platform {
             shell: Arc::clone(&self.shell),
             secrets: Arc::clone(&self.secrets),
             power: Arc::clone(&self.power),
+            notifier: Arc::clone(&self.notifier),
         }
     }
 }

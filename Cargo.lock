@@ -177,6 +177,7 @@ dependencies = [
  "allele-contract",
  "anyhow",
  "async-trait",
+ "block2",
  "cocoa 0.26.0",
  "core-text",
  "data-encoding",
@@ -189,6 +190,9 @@ dependencies = [
  "libc",
  "notify",
  "objc",
+ "objc2",
+ "objc2-foundation",
+ "objc2-user-notifications",
  "pulldown-cmark",
  "qrcode",
  "rust-s3",
@@ -5588,6 +5592,18 @@ dependencies = [
  "objc2",
  "objc2-core-foundation",
  "objc2-security",
+]
+
+[[package]]
+name = "objc2-user-notifications"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9df9128cbbfef73cda168416ccf7f837b62737d748333bfe9ab71c245d76613e"
+dependencies = [
+ "bitflags 2.11.1",
+ "block2",
+ "objc2",
+ "objc2-foundation",
 ]
 
 [[package]]

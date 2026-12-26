@@ -1438,7 +1438,11 @@ impl AppState {
             }
             SettingsAction::UpdateAlerts(alerts) => {
                 *skip_refocus = true;
+                let was_on = self.user_settings.notifications_enabled;
                 alerts.apply_to(&mut self.user_settings);
+                if self.user_settings.notifications_enabled && !was_on {
+                    self.platform.notifier.request_permission();
+                }
                 self.mark_settings_dirty();
             }
             SettingsAction::SetSidebarMachinesOnTop(on) => {

@@ -841,6 +841,7 @@ peer's request to the very drain `control.sock` feeds, so it meets the same
 non-interactive handler — and it must not bring the window forward either: a
 person at the other Mac is not at this one. `tests/architecture.rs` allows a
 window-raising call (`activate`, `activate_window`) only in `src/main.rs`,
+`src/notifications.rs` (a click on a notification),
 `src/startup/actions.rs`, `src/startup/window.rs` (opening a workspace, or
 bringing its window forward) and `src/welcome.rs` (⌘N and the welcome
 window), which act for the person at this machine. Nothing in `dispatch`

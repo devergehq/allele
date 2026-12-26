@@ -126,6 +126,12 @@ cocoa = "0.26"
 objc = "0.2"
 # Keychain storage for the session-sync data key (already in the tree via rust-s3).
 security-framework = "3"
+# Notifications posted as Allele itself (DEV-1191). The other objc2 crates are
+# already in the tree; `objc` 0.2 has no protocol or block support.
+objc2 = "0.6"
+block2 = "0.6"
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSBundle", "NSDictionary", "NSError", "NSString"] }
+objc2-user-notifications = { version = "0.3.2", default-features = false, features = ["std", "bitflags", "block2", "UNNotification", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationSettings", "UNNotificationTrigger", "UNUserNotificationCenter"] }
 
 [lints.rust]
 # The `objc` 0.2 crate expands `#[cfg(feature = "cargo-clippy")]` inside its

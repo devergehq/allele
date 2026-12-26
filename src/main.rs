@@ -37,6 +37,7 @@ mod mac_menu;
 mod memory_watchdog;
 mod naming;
 mod new_session_modal;
+mod notifications;
 mod open_windows;
 mod open_workspace;
 mod pairing_alert;
