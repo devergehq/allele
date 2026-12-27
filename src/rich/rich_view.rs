@@ -1424,7 +1424,7 @@ fn render_text_block(
         })
 }
 
-// ── Thinking block (collapsed by default, subtle) ─────────────────
+// ── Thinking block (open, quieter than a response) ────────────────
 
 /// Chevron icon for collapsible blocks: right = collapsed, down = expanded.
 fn chevron(collapsed: bool) -> gpui::Svg {
@@ -1464,7 +1464,7 @@ fn render_thinking_block(
             div()
                 .text_color(theme().text_faint)
                 .text_size(px(font_size - 1.0))
-                .child("thinking"),
+                .child("Thinking"),
         )
         .on_mouse_down(
             MouseButton::Left,
@@ -1488,9 +1488,11 @@ fn render_thinking_block(
             div()
                 .w_full()
                 .min_w_0()
-                .mt(px(4.0))
-                .text_color(with_alpha(theme().text_faint, 0.7))
-                .text_size(px(font_size - 1.0))
+                .mt(px(2.0))
+                // Read as text, so it keeps the prose's size. The bar, the
+                // label and the softer colour tell it from a response.
+                .text_color(theme().text_secondary)
+                .text_size(px(font_size))
                 .child(content.to_string()),
         );
     }

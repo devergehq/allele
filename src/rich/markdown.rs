@@ -1146,8 +1146,7 @@ fn list_item_element(
         }
         TypeStyle::Terminal { .. } => (0.0, 0.0),
     };
-    // Wide enough for "10." at the body size, so ordered lists do not shift
-    // their content column as they pass nine items.
+    // At least this wide. A longer number takes the room it needs, on one line.
     let marker_w = px(font_size * 1.7);
     let indent = px(depth.saturating_sub(1) as f32 * font_size * 1.2);
 
@@ -1161,7 +1160,9 @@ fn list_item_element(
         .child(match marker {
             Some(m) => div()
                 .flex_shrink_0()
-                .w(marker_w)
+                .min_w(marker_w)
+                .pr(px(font_size * 0.6))
+                .whitespace_nowrap()
                 .text_size(px(font_size))
                 .text_color(m.color)
                 .child(m.text),
