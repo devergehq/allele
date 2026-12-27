@@ -56,12 +56,13 @@ pub fn classify_tool(tool_name: &str) -> ToolClass {
 
 /// Whether a tool block should start collapsed, given its class and whether its
 /// result (if any) was an error. Errors always start expanded so failures are
-/// never hidden in the rail.
+/// never hidden, and a file change is the work itself. Everything else is one
+/// line until the reader opens it (DEV-1910).
 pub fn default_collapsed(class: ToolClass, is_error: bool) -> bool {
     if is_error {
         return false;
     }
-    class.is_routine()
+    class != ToolClass::Mutation
 }
 
 /// Running summary of a contiguous run of routine tool calls, for the rail
@@ -203,8 +204,11 @@ mod tests {
     fn errors_always_start_expanded() {
         // A routine read normally collapses…
         assert!(default_collapsed(ToolClass::Routine, false));
+        // …as does a tool Allele doesn't know…
+        assert!(default_collapsed(ToolClass::Notable, false));
         // …but not when it errored.
         assert!(!default_collapsed(ToolClass::Routine, true));
+        assert!(!default_collapsed(ToolClass::Notable, true));
         // Mutations never rail-collapse.
         assert!(!default_collapsed(ToolClass::Mutation, false));
     }

@@ -8,6 +8,7 @@
 //! for tool inputs and extracting semantic events like `EditDiff`.
 
 mod parser;
+mod tool_output;
 mod types;
 // The ledger and adapter model are foundational APIs consumed incrementally by
 // later work (narrative projection, transcript reader). Allow dead_code so each
@@ -25,3 +26,4 @@ pub use adapter::*;
 pub use ledger::*;
 #[allow(unused_imports)]
 pub use parser::*;
+pub use tool_output::{Picture, ToolOutput, ToolPicture};

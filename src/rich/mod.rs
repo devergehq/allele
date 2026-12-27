@@ -38,6 +38,7 @@ mod narrative;
 // Tool-activity classification (DEV-35). classify_tool/default_collapsed drive
 // the document's collapse behaviour today; the rail summary lands with the
 // reader UI (DEV-31).
+mod tool_output;
 mod tool_rail;
 // Transcript reading & navigation spine (DEV-31): search, jump index, and the
 // "Since last viewed" model. The view layer renders on top; allow dead_code

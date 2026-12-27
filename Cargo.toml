@@ -69,6 +69,11 @@ async-trait = "0.1"
 # File watching (for hook events)
 notify = "7"
 
+# Pictures that tools return, read from the transcript (DEV-1910). Both are
+# already in the tree; `image` is the one gpui draws with.
+base64 = "0.22"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+
 # Markdown parsing for Rich Sidecar TextBlock rendering
 pulldown-cmark = { version = "0.13.0", default-features = false }
 
