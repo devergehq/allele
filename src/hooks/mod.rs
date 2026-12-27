@@ -31,6 +31,11 @@ pub fn events_dir() -> Option<PathBuf> {
     Some(events_dir_in(&base_dir()?))
 }
 
+/// Where the receiver puts what a session is writing (DEV-1931).
+pub fn live_text_path(claude_session_id: &str) -> Option<PathBuf> {
+    Some(events_dir()?.join(format!("{claude_session_id}.live")))
+}
+
 // The three paths below take an explicit `<root>/.allele` rather than reading
 // the process-global root, so [`install_in`] can be driven against a base that
 // is not this process's. Same split, and for the same reason, as
@@ -154,6 +159,18 @@ fi
 ts=$(date +%s)
 out="$events_dir/$session_id.jsonl"
 
+# What Claude is writing, a few lines at a time. The transcript gets all of it,
+# so this copy lasts only until the next prompt. A subagent's is not shown.
+if [ "$kind" = "message_display" ]; then
+    command -v jq >/dev/null 2>&1 || exit 0
+    line=$(printf '%s' "$payload" | jq -c 'select(.agent_id == null) | {message_id, index, delta}' 2>/dev/null)
+    [ -n "$line" ] && printf '%s\n' "$line" >> "$events_dir/$session_id.live"
+    exit 0
+fi
+if [ "$kind" = "user_prompt_submit" ] || [ "$kind" = "session_end" ]; then
+    rm -f "$events_dir/$session_id.live"
+fi
+
 # The end of a batch of tools. Its payload holds every result, so nothing more
 # is read from it.
 if [ "$kind" = "post_tool_batch" ]; then
@@ -273,6 +290,15 @@ fn build_hooks_json(receiver: &Path) -> serde_json::Value {
             "PostToolUse":         [make_hook("post_tool_use")],
             // A tool that failed or was refused has no PostToolUse.
             "PostToolBatch":       [make_hook("post_tool_batch")],
+            // Claude Code waits for this one before it draws each batch of
+            // lines, unless it runs in the background.
+            "MessageDisplay": [{
+                "hooks": [{
+                    "type": "command",
+                    "command": format!("{receiver} message_display"),
+                    "async": true
+                }]
+            }],
         }
     })
 }
@@ -613,7 +639,7 @@ impl EventWatcher {
             let path = entry.path();
             if !matches!(
                 path.extension().and_then(|e| e.to_str()),
-                Some("jsonl") | Some("prompt")
+                Some("jsonl") | Some("prompt") | Some("live")
             ) {
                 continue;
             }
@@ -948,7 +974,21 @@ mod tests {
             r#"{"session_id":"s","tool_calls":[{"tool_response":"a long result"}]}"#,
         );
 
+        let text = r#"{"session_id":"s","message_id":"m","index":0,"final":false,"delta":"Hi\n"}"#;
+        let live = events_dir_in(&base).join("s.live");
+        send("message_display", text);
+        send(
+            "message_display",
+            &text.replace("{\"session_id\"", "{\"agent_id\":\"a1\",\"session_id\""),
+        );
+        let said = fs::read_to_string(&live).expect("live text");
+        assert_eq!(said.lines().count(), 1, "a subagent's is not the session's");
+        assert!(said.contains(r#""delta":"Hi\n""#), "{said}");
+        send("user_prompt_submit", r#"{"session_id":"s","prompt":"go"}"#);
+        assert!(!live.exists(), "no copy is kept");
+
         let written = fs::read_to_string(events_dir_in(&base).join("s.jsonl")).expect("events");
+        assert!(!written.contains("delta"), "{written}");
         assert!(!written.contains("a long result"), "{written}");
         let lines: Vec<HookEventLine> = written
             .lines()
@@ -961,6 +1001,11 @@ mod tests {
         assert_eq!(lines[2].kind, "post_tool_batch");
         let hooks = build_hooks_json(&receiver_script_path_in(&base));
         assert!(hooks["hooks"]["PostToolBatch"].is_array());
+        // Claude Code must not wait for this one before it draws.
+        assert_eq!(
+            hooks["hooks"]["MessageDisplay"][0]["hooks"][0]["async"],
+            true
+        );
 
         fs::remove_dir_all(&root).ok();
     }
