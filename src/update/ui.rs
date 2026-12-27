@@ -9,8 +9,8 @@
 use gpui::*;
 
 use super::{
-    policy, release, CancelQuitAndUpdate, ConfirmQuitAndUpdate, OpenReleaseNotes, ShowUpdate,
-    UpdateLater, UpdateNow,
+    policy, release, CancelQuitAndUpdate, CloseUpdateAnswer, ConfirmQuitAndUpdate,
+    OpenReleaseNotes, ShowUpdate, UpdateLater, UpdateNow,
 };
 use crate::app_state::AppState;
 use crate::settings_window::SettingsWindowState;
@@ -126,6 +126,22 @@ pub(crate) fn render_banner(state: &AppState, cx: &mut Context<AppState>) -> Opt
     let Some(version) = u.staged_version().map(|v| v.to_string()) else {
         // The staged update vanished before it could install: say it is
         // being downloaded again (DEV-1498).
+        // Or it answers "Check for Updates…" (DEV-1976).
+        if let Some((answer, settled)) = u.answer() {
+            return Some(
+                banner(theme().bg_raised, theme().accent)
+                    .child(banner_text(answer, theme().text_primary))
+                    .children(settled.then(|| {
+                        button(
+                            "update-answer-btn",
+                            "OK",
+                            Kind::Plain,
+                            CloseUpdateAnswer,
+                            cx,
+                        )
+                    })),
+            );
+        }
         let notice = u.notice()?.to_string();
         return Some(
             banner(theme().bg_raised, theme().accent)
@@ -421,6 +437,8 @@ mod tests {
                     "downloading again"
                 );
                 state.update.borrow_mut().notice = None;
+                state.update.borrow_mut().asked = true;
+                assert!(super::render_banner(state, cx).is_some(), "the answer");
                 state.update.borrow_mut().last_failure = Some("the installer did not start".into());
                 state.update.borrow_mut().staged = Some(Staged {
                     version: Version::parse("0.12.2").unwrap_or_else(|| panic!("version")),

@@ -50,6 +50,8 @@ use release::Version;
 actions!(
     allele,
     [
+        CheckForUpdates,
+        CloseUpdateAnswer,
         QuitAndUpdate,
         UpdateNow,
         UpdateLater,
@@ -142,6 +144,9 @@ pub(crate) struct Updater {
     last_failure: Option<String>,
     /// A note for the user while the update is downloaded again.
     notice: Option<String>,
+    /// The user chose "Check for Updates…" and has not closed the answer.
+    /// Checks Allele starts by itself say nothing.
+    asked: bool,
 }
 
 /// What to start as Allele quits.
@@ -232,6 +237,37 @@ impl Updater {
         }
     }
 
+    /// "Check for Updates…" (DEV-1976): offer an update that is ready, or
+    /// check and show the answer in the main window.
+    fn ask(&mut self) {
+        if self.is_staged() {
+            self.offer();
+        } else {
+            self.asked = true;
+            self.request_check();
+        }
+    }
+
+    /// Show the staged update: the prompt when nothing is busy, else the
+    /// Quit and update confirmation.
+    fn offer(&mut self) {
+        self.confirming = self.busy > 0;
+        if self.busy == 0 {
+            self.prompt.unsnooze();
+        }
+    }
+
+    /// The answer to "Check for Updates…", and whether it is final.
+    pub(crate) fn answer(&self) -> Option<(String, bool)> {
+        let settled = !self.is_checking() && self.gate != Gate::Pending;
+        (self.asked && !self.is_staged()).then(|| (self.status_line(), settled))
+    }
+
+    /// Checking, or about to on the next tick.
+    fn is_checking(&self) -> bool {
+        self.checking || self.check_requested
+    }
+
     pub(crate) fn last_check(&self) -> Option<SystemTime> {
         self.last_check
     }
@@ -264,7 +300,7 @@ impl Updater {
         if let Some(notice) = &self.notice {
             return notice.clone();
         }
-        if self.checking {
+        if self.is_checking() {
             return "Checking for updates\u{2026}".into();
         }
         if let Some(v) = self.staged_version() {
@@ -290,6 +326,9 @@ impl Updater {
             Outcome::Staged(staged) => {
                 self.staged = Some(staged);
                 self.last_result = None;
+                if std::mem::take(&mut self.asked) {
+                    self.offer();
+                }
                 return true;
             }
             Outcome::AlreadyStaged => self.last_result = None,
@@ -693,15 +732,20 @@ pub(crate) fn register_actions(cx: &mut App) {
     // The pill: the prompt when nothing is busy, else the Quit and update
     // confirmation.
     let show = run(|state, cx| {
-        if state.update.borrow_mut().busy == 0 {
-            state.update.borrow_mut().prompt.unsnooze();
-            state.update.borrow_mut().confirming = false;
-        } else {
-            state.update.borrow_mut().confirming = true;
-        }
+        state.update.borrow_mut().offer();
         cx.notify();
     });
     App::on_action::<ShowUpdate>(cx, move |_, cx| show(cx));
+    // Not through `run`: the answer belongs to the process, and shows as soon
+    // as there is a workspace window.
+    App::on_action::<CheckForUpdates>(cx, |_, cx| {
+        crate::app_services::get(cx).update.borrow_mut().ask();
+        refresh_windows(cx);
+    });
+    App::on_action::<CloseUpdateAnswer>(cx, |_, cx| {
+        crate::app_services::get(cx).update.borrow_mut().asked = false;
+        refresh_windows(cx);
+    });
     let notes = run(|state, _cx| {
         state
             .platform
@@ -777,6 +821,72 @@ mod tests {
             u.status_line(),
             "Allele v0.12.0 is ready. It installs when you quit."
         );
+    }
+
+    #[test]
+    fn asking_shows_the_answer_and_an_automatic_check_does_not() {
+        let mut u = on();
+        u.apply(Outcome::UpToDate);
+        assert_eq!(u.answer(), None, "nobody asked");
+
+        u.ask();
+        // Not the previous check's result while the new one is on its way.
+        let checking = "Checking for updates\u{2026}".to_string();
+        assert_eq!(u.answer(), Some((checking.clone(), false)));
+        (u.check_requested, u.checking) = (false, true);
+        assert_eq!(u.answer(), Some((checking, false)));
+
+        u.apply(Outcome::UpToDate);
+        assert_eq!(u.answer(), Some(("Allele is up to date.".into(), true)));
+        u.apply(Outcome::Failed("no network".into()));
+        let failed = "The last check failed: no network".to_string();
+        assert_eq!(u.answer(), Some((failed, true)));
+    }
+
+    #[test]
+    fn asking_says_why_a_copy_cannot_update() {
+        let mut u = Updater {
+            gate: Gate::Off(Off::Development),
+            ..Default::default()
+        };
+        u.ask();
+        let why = "Updates are off in development builds.".to_string();
+        assert_eq!(u.answer(), Some((why, true)));
+    }
+
+    #[test]
+    fn asking_offers_an_update_even_after_later() {
+        let mut u = on();
+        u.ask();
+        u.apply(Outcome::Staged(staged("9.9.9")));
+        assert!(u.prompt_visible(), "found by the check");
+        assert_eq!(u.answer(), None, "the prompt is the answer");
+
+        u.prompt.later(Instant::now());
+        assert!(!u.prompt_visible());
+        u.ask();
+        assert!(u.prompt_visible(), "asked again");
+
+        u.busy = 2;
+        u.ask();
+        assert!(u.confirming(), "asks before interrupting sessions");
+    }
+
+    #[test]
+    fn an_update_found_while_sessions_work_is_still_offered() {
+        let mut u = on();
+        u.busy = 2;
+        u.ask();
+        u.apply(Outcome::Staged(staged("9.9.9")));
+        assert!(u.confirming());
+    }
+
+    #[test]
+    fn an_update_found_by_itself_never_asks_to_interrupt() {
+        let mut u = on();
+        u.busy = 2;
+        u.apply(Outcome::Staged(staged("9.9.9")));
+        assert!(!u.confirming());
     }
 
     #[test]
