@@ -428,6 +428,8 @@ impl AppState {
             .projects
             .get_mut(cursor.project_idx)
             .and_then(|p| p.sessions.get_mut(cursor.session_idx))
+            // Enter would pick an option in a question menu (DEV-1991).
+            .filter(|session| session.permission_prompt().is_some())
         {
             if let Some(ref tv) = session.terminal_view {
                 tv.read(cx).send_input(if allow {

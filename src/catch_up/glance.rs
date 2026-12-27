@@ -68,14 +68,6 @@ pub(crate) fn popover_shows_wants(wants: &WantsNow) -> bool {
     !matches!(wants, WantsNow::Nothing { .. })
 }
 
-fn is_waiting_on_permission(session: &Session) -> bool {
-    session.status == SessionStatus::AwaitingInput
-        && session
-            .attention_context
-            .as_ref()
-            .is_some_and(|c| c.kind == AttentionKind::Permission)
-}
-
 /// The open pop-over.
 pub(crate) struct Popover {
     pub(crate) session_id: String,
@@ -163,7 +155,7 @@ impl AppState {
             .projects
             .get(cursor.project_idx)
             .and_then(|p| p.sessions.get(cursor.session_idx))
-            .is_some_and(is_waiting_on_permission);
+            .is_some_and(|s| s.permission_prompt().is_some());
         if waiting {
             self.answer_permission(cursor, allow, cx);
         }

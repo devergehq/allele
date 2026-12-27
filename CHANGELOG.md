@@ -24,6 +24,9 @@ Changes on `master` awaiting the next tagged release.
   another Mac** (DEV-1920). They showed as if you wrote them.
 - **When the connection to another Mac drops, its conversation says how old it is**
   (DEV-1920).
+- **Claude's question menu no longer shows an Allow and Reject card in the Session tab**
+  (DEV-1991). Allow would have picked the menu's first option. The question is in "Needs
+  you", as before.
 
 ## [0.24.0] - 2026-12-28
 
