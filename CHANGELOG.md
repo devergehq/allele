@@ -13,12 +13,11 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
-### Fixed
-- **An unsent message in the Session tab is no longer lost** (DEV-1957). Text, images
-  and files wait in their own session while you look at another one, and after
-  `/clear`. Restarting Allele still empties them.
-- **A pull request is named once in the Session tab** (DEV-1958), where it first
-  appears. Claude Code writes the same one over and over, and each used to get a line.
+## [0.21.0] - 2026-12-27
+
+### Added
+- **What Claude Code suggests saying next shows above the message box** (DEV-1961).
+  One click sends it. An unsent message in the box stays where it is.
 
 ### Changed
 - **Images pasted into the Session tab are numbered and show a preview** (DEV-1959).
@@ -26,9 +25,12 @@ Changes on `master` awaiting the next tagged release.
 - **Pasted messages show without tags in the Session tab** (DEV-1962). Claude Code
   puts `pasted_content` tags around pasted text for Claude; they are no longer shown.
 
-### Added
-- **What Claude Code suggests saying next shows above the message box** (DEV-1961).
-  One click sends it. An unsent message in the box stays where it is.
+### Fixed
+- **An unsent message in the Session tab is no longer lost** (DEV-1957). Text, images
+  and files wait in their own session while you look at another one, and after
+  `/clear`. Restarting Allele still empties them.
+- **A pull request is named once in the Session tab** (DEV-1958), where it first
+  appears. Claude Code writes the same one over and over, and each used to get a line.
 
 ## [0.20.0] - 2026-12-27
 
@@ -910,7 +912,8 @@ merge batch. Core proof-of-concept complete and runnable.
   browser with merge/delete actions.
 - Per-session drawer terminal panel and auto-naming of sessions from the first prompt.
 
-[Unreleased]: https://github.com/devergehq/allele/compare/v0.20.0...HEAD
+[Unreleased]: https://github.com/devergehq/allele/compare/v0.21.0...HEAD
+[0.21.0]: https://github.com/devergehq/allele/compare/v0.20.0...v0.21.0
 [0.20.0]: https://github.com/devergehq/allele/compare/v0.19.0...v0.20.0
 [0.19.0]: https://github.com/devergehq/allele/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/devergehq/allele/compare/v0.17.0...v0.18.0
