@@ -550,7 +550,10 @@ impl RichView {
         if let Some(by) = moved {
             // At the end there is no block at the top, and the end is where a
             // reset list is.
-            if let Some(item_ix) = reading.and_then(|id| document.index_of(id + by)) {
+            // A pull request's line may turn out to belong further up; what
+            // came after it is then the place.
+            let place = reading.map(|id| document.first_from(id + by));
+            if let Some(item_ix) = place.filter(|ix| *ix < document.block_count()) {
                 self.list_state.scroll_to(ListOffset {
                     item_ix,
                     offset_in_item: top.offset_in_item,

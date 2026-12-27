@@ -677,6 +677,11 @@ impl RichDocument {
         self.blocks.binary_search_by_key(&id, |b| b.id).ok()
     }
 
+    /// Where the block with this id is, or else the first one after it.
+    pub fn first_from(&self, id: BlockId) -> usize {
+        self.blocks.partition_point(|b| b.id < id)
+    }
+
     pub fn block(&self, id: BlockId) -> Option<&Block> {
         self.blocks.get(self.index_of(id)?)
     }
@@ -1018,6 +1023,14 @@ impl RichDocument {
         self.next_id += 1;
         self.blocks.push(block);
         id
+    }
+
+    /// Leave out what would have been the next block, but use up its id: two
+    /// readings of the same lines give their blocks ids a fixed distance
+    /// apart, even when only one of them has seen why this one is left out.
+    pub fn skip_block(&mut self) {
+        self.close_text_stream();
+        self.next_id += 1;
     }
 
     fn close_text_stream(&mut self) {
