@@ -13,6 +13,8 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+## [0.24.0] - 2026-12-28
+
 ### Added
 - **"Needs you" shows Claude's own questions** (DEV-1983): its question menu, a plan to
   approve, and a question at the end of a reply, which stays until you reply. A single
@@ -938,7 +940,8 @@ merge batch. Core proof-of-concept complete and runnable.
   browser with merge/delete actions.
 - Per-session drawer terminal panel and auto-naming of sessions from the first prompt.
 
-[Unreleased]: https://github.com/devergehq/allele/compare/v0.23.0...HEAD
+[Unreleased]: https://github.com/devergehq/allele/compare/v0.24.0...HEAD
+[0.24.0]: https://github.com/devergehq/allele/compare/v0.23.0...v0.24.0
 [0.23.0]: https://github.com/devergehq/allele/compare/v0.22.0...v0.23.0
 [0.22.0]: https://github.com/devergehq/allele/compare/v0.21.0...v0.22.0
 [0.21.0]: https://github.com/devergehq/allele/compare/v0.20.0...v0.21.0
