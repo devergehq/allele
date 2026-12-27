@@ -13,6 +13,11 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+### Added
+- **"Needs you" shows Claude's own questions** (DEV-1983): its question menu, a plan to
+  approve, and a question at the end of a reply, which stays until you reply. A single
+  question can be answered with one click.
+
 ## [0.23.0] - 2026-12-27
 
 ### Added

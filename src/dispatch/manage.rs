@@ -730,6 +730,7 @@ mod tests {
             tool_input_summary: None,
             message: None,
             request: None,
+            menu: None,
             prompt_id: 1,
         });
         s
@@ -1486,6 +1487,7 @@ mod prompt_tests {
                 tool_input_summary: None,
                 message: None,
                 request: None,
+                menu: None,
                 prompt_id: 1,
             });
         });

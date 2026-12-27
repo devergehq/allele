@@ -215,6 +215,7 @@ mod tests {
             tool_input_summary: None,
             message: None,
             request: None,
+            menu: None,
             prompt_id,
         });
         s

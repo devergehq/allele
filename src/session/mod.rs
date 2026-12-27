@@ -270,6 +270,8 @@ pub struct AttentionContext {
     /// `None` when the tool's input was not seen. The catch-up strip draws
     /// its permission row from this (DEV-1353).
     pub request: Option<crate::rich::permissions::PermissionRequest>,
+    /// What Claude asks, when it opened its question menu (DEV-1983).
+    pub menu: Option<crate::terminal::question_menu::Menu>,
     /// Names this one prompt (DEV-1272). A fresh number every time the
     /// session starts waiting, so a paired Mac's Allow or Deny can say which
     /// prompt it answers, and the host can refuse a click on one that has
@@ -1634,6 +1636,7 @@ mod tests {
             tool_input_summary: Some("rm -rf build".into()),
             message: Some("Claude needs your permission to use Bash".into()),
             request: None,
+            menu: None,
             prompt_id: 1,
         });
         s
@@ -1864,6 +1867,7 @@ mod tests {
             tool_input_summary: None,
             message: m.map(str::to_string),
             request: None,
+            menu: None,
             prompt_id: 1,
         };
         assert_eq!(

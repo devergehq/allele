@@ -14,9 +14,10 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 
 use crate::app_state::{AppState, MainTab};
-use crate::catch_up::facts::WantsNow;
+use crate::catch_up::facts::{TerminalAsk, WantsNow};
 use crate::decisions::{ago, Decision};
 use crate::rich::document::{BlockId, FloorNotice};
+use crate::terminal::question_menu::{self, Menu};
 use crate::text_input::{TextInput, TextInputEvent};
 use crate::theme::{theme, FONT_UI};
 use made::{Asked, Opens, Row, Tone};
@@ -176,6 +177,42 @@ impl AppState {
             .collect()
     }
 
+    /// Pick an option of the menu Claude has open. When that menu is not what
+    /// the terminal shows, go there instead of typing into something else.
+    fn answer_menu(
+        &mut self,
+        prompt_id: u64,
+        ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let session = self.active_session();
+        let context = session.and_then(|s| s.attention_context.as_ref());
+        // Another answer got there first.
+        let Some(menu) = context.filter(|c| c.prompt_id == prompt_id) else {
+            return cx.notify();
+        };
+        let menu = menu.menu.clone();
+        let terminal = session.and_then(|s| s.terminal_view.clone());
+        let key = menu.zip(terminal.as_ref()).and_then(|(menu, terminal)| {
+            let pty = terminal.read(cx).pty()?;
+            let term = pty.term.lock();
+            question_menu::key(&term, &menu, ix)
+        });
+        let (Some(key), Some(terminal)) = (key, terminal) else {
+            return self.open_active_terminal(window, cx);
+        };
+        terminal.read(cx).send_input(&[key]);
+        let session = self.active.and_then(|at| {
+            let project = self.projects.get_mut(at.project_idx)?;
+            project.sessions.get_mut(at.session_idx)
+        });
+        if let Some(session) = session {
+            session.resolve_permission_prompt(true);
+        }
+        cx.notify();
+    }
+
     /// The panel, or `None` when it is hidden or `width` is too narrow.
     pub(crate) fn render_session_panel(
         &mut self,
@@ -197,6 +234,11 @@ impl AppState {
         {
             asks.push(render_permission(purpose, target.as_deref(), cx));
         }
+        if let WantsNow::TerminalOnly { ask } = &wants {
+            let context = session.attention_context.as_ref();
+            let menu = context.and_then(|c| Some((c.prompt_id, c.menu.as_ref()?)));
+            asks.push(render_menu(*ask, menu, cx));
+        }
         for question in self.questions_from(&session_id) {
             asks.push(render_question(&question, cx));
         }
@@ -204,6 +246,13 @@ impl AppState {
         let made = self.session_panel.made.as_ref();
         let made = made.filter(|(id, ..)| *id == session_id);
         let view = self.active.and_then(|at| self.rich_view_at(at));
+        if matches!(wants, WantsNow::Nothing { .. }) {
+            let open = view.as_ref().and_then(|view| view.read(cx).open_question());
+            asks.extend(open.map(|question| {
+                let ask = needs_you(None).child(asked_for(question));
+                ask.into_any_element()
+            }));
+        }
         let told = view.as_ref().map(|view| view.read(cx).floor_came());
         let line = made.and_then(|(.., posts)| floor::line(&told.unwrap_or_default(), posts));
         // Until the Floor has answered for this session, stay where the user is.
@@ -824,6 +873,67 @@ fn render_permission(
         .into_any_element()
 }
 
+/// Claude's own menu. Options are offered when one of them answers it;
+/// everything else is answered in the Claude tab.
+fn render_menu(
+    ask: TerminalAsk,
+    menu: Option<(u64, &Menu)>,
+    cx: &mut Context<AppState>,
+) -> AnyElement {
+    let text = match (ask, menu) {
+        (_, Some((_, menu))) => menu.question.clone(),
+        (TerminalAsk::Plan, None) => "Claude has a plan for you to approve".to_string(),
+        (TerminalAsk::Question, None) => "Claude has a question for you".to_string(),
+    };
+    let more = menu.map_or(0, |(_, menu)| menu.more);
+    let more = match more {
+        0 => None,
+        1 => Some("and 1 more question".to_string()),
+        n => Some(format!("and {n} more questions")),
+    };
+    let picks = menu.into_iter().flat_map(|(prompt_id, menu)| {
+        let options = menu.options.iter().enumerate();
+        options.map(move |(ix, option)| (prompt_id, ix, option.clone()))
+    });
+    let mut buttons: Vec<_> = picks
+        .map(|(prompt_id, ix, option)| {
+            let name = SharedString::from(format!("panel-menu-{prompt_id}-{ix}"));
+            button(name, option, false).on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this: &mut AppState, _e, window, cx| {
+                    this.answer_menu(prompt_id, ix, window, cx);
+                }),
+            )
+        })
+        .collect();
+    let (label, main) = match (ask, buttons.is_empty()) {
+        (TerminalAsk::Plan, _) => ("Read it in the Claude tab", true),
+        (TerminalAsk::Question, true) => ("Answer in the Claude tab", true),
+        (TerminalAsk::Question, false) => ("Something else\u{2026}", false),
+    };
+    buttons.push(
+        button("panel-menu-open", label.to_string(), main).on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this: &mut AppState, _e, window, cx| {
+                this.open_active_terminal(window, cx);
+            }),
+        ),
+    );
+    needs_you(None)
+        .child(asked_for(text))
+        .children(more.map(|more| div().text_color(theme().text_secondary).child(more)))
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .gap(px(6.0))
+                .children(buttons),
+        )
+        .into_any_element()
+}
+
 fn render_question(question: &Decision, cx: &mut Context<AppState>) -> AnyElement {
     let assumed = question.options.get(question.assumed);
     let options = question.options.iter().enumerate().map(|(ix, option)| {
@@ -902,11 +1012,14 @@ fn render_row(ix: usize, row: Row, cx: &mut Context<AppState>) -> AnyElement {
 mod tests {
     use super::{due, fits, made::Row, made::Tone, Asked, ASK_AGAIN};
     use crate::actions::SessionCursor;
+    use crate::app_state::MainTab;
     use crate::app_state::{fixture::Fixture, AppState};
     use crate::decisions::PostRequest;
     use crate::dispatch::protocol::Request;
     use crate::project::Project;
+    use crate::session::SessionStatus;
     use crate::session::{Orchestration, Session};
+    use crate::terminal::question_menu;
     use gpui::{Context, TestAppContext, Window};
     use std::time::{Duration, Instant, SystemTime};
 
@@ -1023,6 +1136,38 @@ mod tests {
             state.answer_decision(&asked[0].id, 1, cx);
             assert!(state.questions_from("a").is_empty());
             assert_eq!(state.questions_from("b").len(), 1);
+        });
+    }
+
+    /// Nothing may be typed when the menu is not on screen: the Claude tab
+    /// opens instead, and the session still waits.
+    #[gpui::test]
+    fn a_menu_that_is_not_on_screen_opens_the_claude_tab(cx: &mut TestAppContext) {
+        let fx = two_sessions(cx);
+        let asked = serde_json::json!({"questions": [{"question": "Which bread?",
+            "options": [{"label": "Rye"}, {"label": "Wheat"}]}]});
+        fx.update(cx, |state, window, cx| {
+            state.active = Some(FIRST);
+            state.main_tab = MainTab::Session;
+            let session = &mut state.projects[0].sessions[0];
+            session.status = SessionStatus::AwaitingInput;
+            session.attention_context = Some(crate::session::AttentionContext {
+                kind: crate::session::AttentionKind::Question,
+                tool_name: Some("AskUserQuestion".into()),
+                tool_input_summary: None,
+                message: None,
+                request: None,
+                menu: question_menu::menu("AskUserQuestion", &asked),
+                prompt_id: 5,
+            });
+            assert!(state.render_session_panel(1500.0, cx).is_some());
+
+            state.answer_menu(4, 0, window, cx);
+            assert!(state.main_tab == MainTab::Session, "an earlier menu");
+            state.answer_menu(5, 0, window, cx);
+            assert!(state.main_tab == MainTab::Claude);
+            let session = &state.projects[0].sessions[0];
+            assert_eq!(session.status, SessionStatus::AwaitingInput);
         });
     }
 

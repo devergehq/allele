@@ -6,6 +6,7 @@ pub mod keymap;
 pub mod mirror;
 pub mod path_decor;
 pub mod pty_terminal;
+pub(crate) mod question_menu;
 mod terminal_view;
 
 pub use grid_element::TerminalGridElement;
