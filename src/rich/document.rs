@@ -1101,6 +1101,9 @@ fn main_input(tool_name: &str, input: &serde_json::Value) -> String {
             .and_then(|v| v.as_str())
             .unwrap_or("?")
             .to_string(),
+        "SendUserFile" => super::sent_files::sending(tool_name, input)
+            .map(|sent| sent.summary())
+            .unwrap_or_default(),
         "Agent" => input
             .get("description")
             .and_then(|v| v.as_str())

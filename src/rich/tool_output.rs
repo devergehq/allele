@@ -197,7 +197,7 @@ pub(super) fn render_text(
 // ── Pictures ─────────────────────────────────────────────────────
 
 /// The box a thumbnail fits in, in points.
-const THUMBNAIL: (f32, f32) = (240.0, 120.0);
+pub(super) const THUMBNAIL: (f32, f32) = (240.0, 120.0);
 
 /// The size a `width` by `height` picture is drawn at inside `bounds`: its own
 /// shape, never enlarged.
@@ -286,11 +286,12 @@ fn unreadable(why: &'static str, font_size: f32) -> Div {
         .child(why)
 }
 
-/// The pictures a tool gave back: thumbnails, each opening in the Mac's own
+/// Pictures drawn inside `bounds`, each opening in the Mac's own
 /// image app on a click.
 pub(super) fn render_pictures(
     block: BlockId,
     pictures: &[ToolPicture],
+    bounds: (f32, f32),
     font_size: f32,
     cx: &mut Context<RichView>,
 ) -> Div {
@@ -310,11 +311,12 @@ pub(super) fn render_pictures(
                 continue;
             }
         };
-        let (width, height) = fit(picture.width, picture.height, THUMBNAIL);
+        let (width, height) = fit(picture.width, picture.height, bounds);
         let same = picture.clone();
         row = row.child(
             div()
                 .id(ElementId::Name(format!("picture-{block}-{ix}").into()))
+                .debug_selector(move || format!("picture-{ix}"))
                 .cursor(CursorStyle::PointingHand)
                 .w(px(width))
                 .max_w_full()
@@ -325,7 +327,7 @@ pub(super) fn render_pictures(
                     place
                 })
                 .child(
-                    scaled(picture.clone(), THUMBNAIL)
+                    scaled(picture.clone(), bounds)
                         .size_full()
                         .object_fit(ObjectFit::ScaleDown)
                         .rounded(px(4.0))

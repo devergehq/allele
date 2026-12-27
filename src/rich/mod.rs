@@ -34,6 +34,7 @@ pub use document::truncate_to_char_boundary;
 mod links;
 pub(crate) mod markdown;
 pub mod selection;
+mod sent_files;
 // The agent status contract (DEV-514): the versioned, credential-free channel
 // that replaced parsing Locus phase names out of assistant prose. Spec lives in
 // docs/locus-status-contract.md and is owned by Locus.
