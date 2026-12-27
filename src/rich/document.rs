@@ -7,7 +7,7 @@
 use crate::rich::narrative::{Annotation, NarrativeProjector};
 use crate::rich::permissions::{DecisionLog, PermissionAction, PermissionRequest};
 use crate::rich::tool_rail::{classify_tool, default_collapsed, RoutineRailSummary};
-use crate::stream::{NoticeKind, RichEvent};
+use crate::stream::{NoticeKind, RichEvent, ToolOutput};
 use std::collections::HashMap;
 
 /// Unique identifier for a block in the document.
@@ -99,7 +99,7 @@ pub enum BlockKind {
 
 #[derive(Debug, Clone)]
 pub struct ToolCallResult {
-    pub content: String,
+    pub output: ToolOutput,
     pub is_error: bool,
 }
 
@@ -194,7 +194,11 @@ impl RichDocument {
         else {
             return false;
         };
-        if result.as_ref().is_some_and(|r| r.is_error) {
+        // A picture leaves it too: a thumbnail is worth more than a count.
+        if result
+            .as_ref()
+            .is_some_and(|r| r.is_error || !r.output.pictures.is_empty())
+        {
             return false;
         }
         classify_tool(tool_name).is_routine()
@@ -654,14 +658,14 @@ impl RichDocument {
 
             RichEvent::ToolResult {
                 tool_use_id,
-                content,
+                output,
                 is_error,
                 ..
             } => {
                 // Attach result to existing tool call block
                 if let Some(&block_id) = self.tool_use_index.get(&tool_use_id) {
                     if let Some(block) = self.block_mut_by_id(block_id) {
-                        let result = ToolCallResult { content, is_error };
+                        let result = ToolCallResult { output, is_error };
                         match &mut block.kind {
                             BlockKind::ToolCall { result: r, .. } => *r = Some(result),
                             BlockKind::Diff { result: r, .. } => *r = Some(result),
@@ -824,7 +828,21 @@ impl RichDocument {
 }
 
 /// Create a short human-readable summary of a tool's input.
+/// One line saying what a call does: what the call says about itself, or else
+/// its main input.
 fn summarise_tool_input(tool_name: &str, input: &serde_json::Value) -> String {
+    let said = input
+        .get("description")
+        .and_then(|v| v.as_str())
+        .filter(|said| !said.trim().is_empty());
+    let summary = match said {
+        Some(said) => said.to_string(),
+        None => main_input(tool_name, input),
+    };
+    summary.trim().lines().next().unwrap_or("").to_string()
+}
+
+fn main_input(tool_name: &str, input: &serde_json::Value) -> String {
     match tool_name {
         "Read" | "read_file" => input
             .get("file_path")
@@ -1090,7 +1108,7 @@ mod rail_tests {
         assert!(collapsed_of(&doc, read_id));
         doc.apply_event(RichEvent::ToolResult {
             tool_use_id: "t1".into(),
-            content: "No such file".into(),
+            output: "No such file".into(),
             is_error: true,
             parent_agent_id: None,
         });
@@ -1098,6 +1116,41 @@ mod rail_tests {
             !collapsed_of(&doc, read_id),
             "an errored routine call must auto-expand"
         );
+    }
+
+    #[test]
+    fn an_unknown_tool_is_one_line_until_opened() {
+        let mut doc = RichDocument::new();
+        let id = doc.apply_event(tool_use("t1", "mcp__x__y")).unwrap();
+        assert!(collapsed_of(&doc, id));
+    }
+
+    #[test]
+    fn a_call_is_summed_up_by_its_own_description() {
+        let input = serde_json::json!({"command": "cargo test", "description": "Run the tests"});
+        assert_eq!(summarise_tool_input("Bash", &input), "Run the tests");
+        let input = serde_json::json!({"command": "cd a\ncargo test", "description": " "});
+        assert_eq!(summarise_tool_input("Bash", &input), "cd a");
+        let input = serde_json::json!({"title": "One\nTwo"});
+        assert_eq!(summarise_tool_input("mcp__x__y", &input), "One");
+    }
+
+    #[test]
+    fn a_picture_is_not_hidden_in_a_rail() {
+        let mut doc = RichDocument::new();
+        doc.apply_event(tool_use("t1", "Read"));
+        doc.apply_event(tool_use("t2", "Read"));
+        assert_eq!(doc.rail_run_at(0), Some((0, 2)));
+        doc.apply_event(RichEvent::ToolResult {
+            tool_use_id: "t2".into(),
+            output: ToolOutput {
+                text: String::new(),
+                pictures: vec![crate::stream::ToolPicture::Unreadable("why")],
+            },
+            is_error: false,
+            parent_agent_id: None,
+        });
+        assert_eq!(doc.rail_run_at(1), None);
     }
 
     #[test]
@@ -1126,7 +1179,7 @@ mod rail_tests {
         // An error still auto-expands, even a force-collapsed tool.
         doc.apply_event(RichEvent::ToolResult {
             tool_use_id: "t2".into(),
-            content: "denied".into(),
+            output: "denied".into(),
             is_error: true,
             parent_agent_id: None,
         });
@@ -1353,7 +1406,7 @@ mod rail_grouping_tests {
     fn failed(id: &str) -> RichEvent {
         RichEvent::ToolResult {
             tool_use_id: id.into(),
-            content: "No such file".into(),
+            output: "No such file".into(),
             is_error: true,
             parent_agent_id: None,
         }

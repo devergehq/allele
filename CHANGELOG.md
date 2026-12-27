@@ -18,11 +18,15 @@ Changes on `master` awaiting the next tagged release.
 - **The conversation reads like the terminal** (DEV-1909). It uses the terminal's
   typeface, size and line height, with one empty line between blocks, and follows
   the font size setting while open.
+- **A tool call is one line until you open it** (DEV-1910), summed up by its own
+  description when it has one. File changes still start open.
 
 ### Fixed
 
 - Bold text and headings are bold again in the conversation and in Reader
   previews (DEV-1909).
+- A picture a tool returns is a thumbnail that opens larger, instead of pages of
+  base64, and long output folds by size as well as by lines (DEV-1910).
 
 ## [0.17.0] - 2026-12-26
 

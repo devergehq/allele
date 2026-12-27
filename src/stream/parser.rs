@@ -4,6 +4,7 @@
 //! zero or more `RichEvent`s. Tool inputs arrive complete (not chunked)
 //! when using stream-json without `--include-partial-messages`.
 
+use super::tool_output::ToolOutput;
 use super::types::*;
 
 /// How completely a single source line was normalised. Recorded per line so
@@ -358,15 +359,9 @@ impl StreamParser {
                         .and_then(|v| v.as_str())
                         .unwrap_or("")
                         .to_string();
-                    let content = item
+                    let output = item
                         .get("content")
-                        .map(|v| {
-                            if let Some(s) = v.as_str() {
-                                s.to_string()
-                            } else {
-                                v.to_string()
-                            }
-                        })
+                        .map(ToolOutput::read)
                         .unwrap_or_default();
                     let is_error = item
                         .get("is_error")
@@ -375,7 +370,7 @@ impl StreamParser {
 
                     events.push(RichEvent::ToolResult {
                         tool_use_id,
-                        content,
+                        output,
                         is_error,
                         parent_agent_id: parent.clone(),
                     });
@@ -503,6 +498,28 @@ fn extract_edit_diff(
 mod tests {
     use super::*;
     use crate::rich::locus_status::{FrameOutcome, RejectReason};
+
+    #[test]
+    fn a_picture_in_a_result_never_becomes_text() {
+        let line = serde_json::json!({
+            "type": "user",
+            "message": {"role": "user", "content": [{
+                "type": "tool_result",
+                "tool_use_id": "t1",
+                "content": [
+                    {"type": "text", "text": "beside it"},
+                    {"type": "image", "source": {"type": "base64", "data": "QUJD"}},
+                ],
+            }]},
+        })
+        .to_string();
+        let events = StreamParser::new().feed_line(&line);
+        let [RichEvent::ToolResult { output, .. }] = events.as_slice() else {
+            panic!("expected one result, got {events:?}");
+        };
+        assert_eq!(output.text, "beside it");
+        assert_eq!(output.pictures.len(), 1);
+    }
 
     #[test]
     fn hook_stdout_yields_a_typed_status_frame() {

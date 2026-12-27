@@ -404,7 +404,7 @@ pub enum RichEvent {
     /// Tool execution result.
     ToolResult {
         tool_use_id: String,
-        content: String,
+        output: super::ToolOutput,
         is_error: bool,
         parent_agent_id: Option<String>,
     },
