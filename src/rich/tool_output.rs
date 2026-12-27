@@ -133,8 +133,10 @@ pub(super) fn render_text(
         .text_color(colour)
         .text_size(px(code_size))
         .font_family(crate::theme::FONT_MONO);
-    for line in visible.lines() {
-        body = body.child(div().w_full().min_w_0().child(line.to_string()));
+    for (at, line) in visible.lines().enumerate() {
+        let id = format!("links-{block}-{part:?}-{at}");
+        let line = super::links::text(id, line.to_string(), cx);
+        body = body.child(div().w_full().min_w_0().child(line));
     }
 
     let mut drawn = div()

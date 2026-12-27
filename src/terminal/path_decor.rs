@@ -475,30 +475,37 @@ pub fn scan_grid<T>(
 }
 
 fn scan_urls(chars: &[char], cols: &[usize], row: usize, out: &mut Vec<(usize, usize, usize)>) {
-    let text: String = chars.iter().collect();
-    for (scheme_start, _) in text
-        .match_indices("http://")
-        .chain(text.match_indices("https://"))
-    {
-        // Convert byte offset → char offset in `chars`.
-        let char_start = text[..scheme_start].chars().count();
-        let mut char_end = char_start;
-        while char_end < chars.len() {
-            let c = chars[char_end];
-            if c.is_whitespace() || matches!(c, ')' | ']' | '>' | '"' | '\'') {
-                break;
-            }
-            char_end += 1;
-        }
-        while char_end > char_start
-            && matches!(chars[char_end - 1], '.' | ',' | ';' | ':' | '!' | '?')
-        {
-            char_end -= 1;
-        }
-        if char_end > char_start {
-            out.push((row, cols[char_start], cols[char_end - 1]));
-        }
+    for url in url_ranges(chars) {
+        out.push((row, cols[url.start], cols[url.end - 1]));
     }
+}
+
+/// Where the web addresses in `chars` are. Shared with the conversation, so
+/// both agree on where one ends (DEV-1942).
+pub fn url_ranges(chars: &[char]) -> Vec<std::ops::Range<usize>> {
+    let begins = |at: usize, scheme: &str| {
+        scheme
+            .chars()
+            .enumerate()
+            .all(|(n, c)| chars.get(at + n) == Some(&c))
+    };
+    let mut out = Vec::new();
+    let mut start = 0;
+    while start < chars.len() {
+        if !begins(start, "http://") && !begins(start, "https://") {
+            start += 1;
+            continue;
+        }
+        let ends = |c: &char| c.is_whitespace() || matches!(c, ')' | ']' | '>' | '"' | '\'' | '`');
+        let rest = &chars[start..];
+        let mut end = start + rest.iter().position(ends).unwrap_or(rest.len());
+        while matches!(chars[end - 1], '.' | ',' | ';' | ':' | '!' | '?') {
+            end -= 1;
+        }
+        out.push(start..end);
+        start = end;
+    }
+    out
 }
 
 // ── Peek ────────────────────────────────────────────────────────────

@@ -31,6 +31,9 @@ Changes on `master` awaiting the next tagged release.
   skills, and the workspace's files. A command that opens a menu brings the Claude tab
   to the front.
 - **Pictures open in your image app** (DEV-1937), or in Finder with a right click.
+- **Web addresses and file paths in the Session tab are links** (DEV-1942): in replies,
+  thinking, messages, tool calls and notices. A picture opens in your image app, a file
+  of the workspace in the Reader, and any other file is shown in Finder.
 
 ### Changed
 - **Enter sends a message, and Shift+Enter adds a line** (DEV-1932), as in Claude

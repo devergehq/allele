@@ -23,6 +23,7 @@ use super::column::{framed, mono_width, scroll_x, terminal_prose_width};
 use super::compose_bar::{ComposeBar, ComposeBarEvent};
 use super::conversation::Conversation;
 use super::document::{short_path, truncate_to_char_boundary, Block, BlockId, BlockKind};
+use super::links;
 use super::locus_status::Stage;
 use super::markdown::{half_line, TypeStyle};
 use super::narrative::{Annotation, NarrativeRole, StageSource};
@@ -947,11 +948,7 @@ fn render_block(
             let content = merged.as_deref().unwrap_or(content);
             // Links in agent prose are clickable but routed as agent-origin:
             // the parent confines file targets to this session's clone.
-            let view = cx.entity().downgrade();
-            let sink: super::markdown::LinkSink = std::rc::Rc::new(move |url, _window, cx| {
-                let url = url.to_string();
-                let _ = view.update(cx, |_, cx| cx.emit(RichViewEvent::OpenLink { url }));
-            });
+            let sink = links::sink(cx);
             wrapper = wrapper.child(render_text_block(
                 content, *streaming, font_size, block_id, speaker, sink,
             ));
@@ -1026,7 +1023,14 @@ fn render_block(
             content,
             link,
         } => {
-            wrapper = wrapper.child(render_notice(*kind, content, link.as_deref(), font_size));
+            wrapper = wrapper.child(render_notice(
+                block_id,
+                *kind,
+                content,
+                link.as_deref(),
+                font_size,
+                cx,
+            ));
         }
         BlockKind::AwaitingResponse => {
             wrapper = wrapper.child(render_awaiting(font_size));
@@ -1597,7 +1601,11 @@ fn render_thinking_block(
                 // label and the softer colour tell it from a response.
                 .text_color(theme().text_secondary)
                 .text_size(px(font_size))
-                .child(content.to_string()),
+                .child(links::text(
+                    format!("links-{block_id}-thinking"),
+                    content.to_string(),
+                    cx,
+                )),
         );
     }
 
@@ -1633,6 +1641,21 @@ fn render_tool_call(
         .border_l_2()
         .border_color(status_color);
 
+    let file = input_full.get("file_path").and_then(|v| v.as_str());
+    let summary = match file {
+        Some(path) => links::to_file(
+            format!("links-{block_id}-file"),
+            input_summary.to_string(),
+            path.to_string(),
+            cx,
+        ),
+        None => div()
+            .min_w_0()
+            .truncate()
+            .child(input_summary.to_string())
+            .into_any_element(),
+    };
+
     // Header: chevron + tool name + summary (clickable).
     card = card.child(
         div()
@@ -1665,9 +1688,10 @@ fn render_tool_call(
                     .flex_1()
                     .min_w_0()
                     .truncate()
+                    .flex()
                     .text_color(theme().text_secondary)
                     .text_size(px(font_size - 1.0))
-                    .child(input_summary.to_string()),
+                    .child(summary),
             )
             .on_mouse_down(
                 MouseButton::Left,
@@ -1730,6 +1754,7 @@ fn render_tool_expanded_input(
     cx: &mut Context<RichView>,
 ) -> Div {
     let code_size = font_size - 2.0;
+    let detail_id = format!("links-{block_id}-detail");
     match tool_name {
         "Bash" => {
             let command = input.get("command").and_then(|v| v.as_str()).unwrap_or("?");
@@ -1785,7 +1810,7 @@ fn render_tool_expanded_input(
                 .text_color(theme().text_body)
                 .text_size(px(code_size))
                 .font_family(crate::theme::FONT_MONO)
-                .child(detail)
+                .child(links::text(detail_id, detail, cx))
         }
         "Write" | "write_file" => {
             let path = input
@@ -1805,7 +1830,11 @@ fn render_tool_expanded_input(
                 .text_color(theme().text_body)
                 .text_size(px(code_size))
                 .font_family(crate::theme::FONT_MONO)
-                .child(format!("{path} ({line_count} lines)"))
+                .child(links::text(
+                    detail_id,
+                    format!("{path} ({line_count} lines)"),
+                    cx,
+                ))
         }
         "Grep" => {
             let pattern = input.get("pattern").and_then(|v| v.as_str()).unwrap_or("?");
@@ -1833,7 +1862,7 @@ fn render_tool_expanded_input(
                 .text_color(theme().text_body)
                 .text_size(px(code_size))
                 .font_family(crate::theme::FONT_MONO)
-                .child(detail)
+                .child(links::text(detail_id, detail, cx))
         }
         "Agent" => {
             let desc = input
@@ -1868,7 +1897,7 @@ fn render_tool_expanded_input(
                         .bg(with_alpha(theme().bg_hover, 0.4))
                         .text_color(theme().text_secondary)
                         .text_size(px(code_size))
-                        .child(preview),
+                        .child(links::text(detail_id, preview, cx)),
                 );
             }
             block
@@ -1926,7 +1955,12 @@ fn render_diff(
     // When collapsed, the header IS the whole card: chevron, "Edit"
     // verb, shortened path, then line-delta pills. When expanded the
     // before/after body follows below.
-    let short = short_path(file_path);
+    let short = links::to_file(
+        format!("links-{block_id}-file"),
+        short_path(file_path),
+        file_path.to_string(),
+        cx,
+    );
     diff = diff.child(
         div()
             .id(ElementId::Name(format!("diff-header-{block_id}").into()))
@@ -1961,6 +1995,7 @@ fn render_diff(
                     .text_color(theme().text_body)
                     .text_size(px(code_size))
                     .font_family(crate::theme::FONT_MONO)
+                    .flex()
                     .child(short),
             )
             .child(
@@ -2453,7 +2488,11 @@ fn render_prompt(
                 .max_w(terminal_prose_width(font_size))
                 .text_color(theme().text_primary)
                 .text_size(px(font_size))
-                .child(prompt.text.clone())
+                .child(links::text(
+                    format!("links-{block_id}-prompt"),
+                    prompt.text.clone(),
+                    cx,
+                ))
         } else {
             render_text(
                 block_id,
@@ -2479,7 +2518,14 @@ fn render_prompt(
 /// conversation — a PR opened, an artifact published, a file edited outside
 /// Claude. Deliberately lighter than a tool call: these punctuate the
 /// narrative, they don't compete with it.
-fn render_notice(kind: NoticeKind, content: &str, link: Option<&str>, font_size: f32) -> Div {
+fn render_notice(
+    block_id: BlockId,
+    kind: NoticeKind,
+    content: &str,
+    link: Option<&str>,
+    font_size: f32,
+    cx: &mut Context<RichView>,
+) -> Div {
     let color = if kind.is_error() {
         theme().danger
     } else {
@@ -2496,14 +2542,22 @@ fn render_notice(kind: NoticeKind, content: &str, link: Option<&str>, font_size:
         .text_size(px(font_size - 1.0))
         .text_color(color)
         .child(div().flex_shrink_0().child(kind.glyph()))
-        .child(div().min_w_0().child(content.to_string()));
+        .child(div().min_w_0().child(links::text(
+            format!("links-{block_id}-notice"),
+            content.to_string(),
+            cx,
+        )));
 
     if let Some(link) = link {
         row = row.child(
             div()
                 .min_w_0()
                 .text_color(with_alpha(color, 0.7))
-                .child(link.to_string()),
+                .child(links::text(
+                    format!("links-{block_id}-target"),
+                    link.to_string(),
+                    cx,
+                )),
         );
     }
     row
