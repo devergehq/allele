@@ -72,10 +72,10 @@ fn due(last: Option<&(Asked, Instant)>, waiting: bool, asking: &Asked, now: Inst
     }
 }
 
-/// Whether `width` holds the panel and still leaves the conversation its full
-/// reading measure.
+/// Whether `width` holds the panel and still leaves the conversation enough
+/// room to read.
 pub(crate) fn fits(width: f32, font_size: f32) -> bool {
-    let conversation = f32::from(crate::rich::column::terminal_prose_width(font_size));
+    let conversation = f32::from(crate::rich::column::terminal_room(font_size));
     width - WIDTH >= conversation + 24.0
 }
 

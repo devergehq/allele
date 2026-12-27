@@ -33,17 +33,20 @@ use gpui::{
 /// 38 because bullets, checkboxes and inline code shorten the effective line.
 const PROSE_EM: f32 = 38.0;
 
-/// Running-text measure of the conversation, in ems (DEV-1909).
+/// The widest the conversation's running text gets, in ems (DEV-1977).
 ///
-/// Its face is monospace, so an em holds fewer characters than in a
-/// proportional one: 50em is about 83.
-const TERMINAL_PROSE_EM: f32 = 50.0;
+/// The text fills the pane up to here, so it widens with the window. Its face
+/// is monospace, so an em holds fewer characters than in a proportional one:
+/// 72em is 120, a familiar width in a terminal.
+const TERMINAL_PROSE_EM: f32 = 72.0;
 
-/// Shared block frame, in ems.
-///
-/// Sized so an 80-column monospace line fits without truncation: 80 chars at
-/// ~0.6em is 48em, plus the gutters and padding a diff or code block adds.
-const FRAME_EM: f32 = 64.0;
+/// What the conversation keeps before anything beside it may take room, in
+/// ems: about 83 characters.
+const TERMINAL_ROOM_EM: f32 = 50.0;
+
+/// The widest a block gets, in ems (DEV-1977): about 180 monospace characters
+/// after the gutters and padding a diff or code block adds.
+const FRAME_EM: f32 = 112.0;
 
 /// Maximum width of running text at this font size.
 pub fn prose_width(font_size: f32) -> Pixels {
@@ -53,6 +56,11 @@ pub fn prose_width(font_size: f32) -> Pixels {
 /// Maximum width of the conversation's running text at this font size.
 pub fn terminal_prose_width(font_size: f32) -> Pixels {
     px(font_size * TERMINAL_PROSE_EM)
+}
+
+/// The room the conversation keeps at this font size (see [`TERMINAL_ROOM_EM`]).
+pub fn terminal_room(font_size: f32) -> Pixels {
+    px(font_size * TERMINAL_ROOM_EM)
 }
 
 /// Maximum width of the shared block frame at this font size.
@@ -142,8 +150,8 @@ mod tests {
         // other than wrapping.
         for font_size in [10.0, 13.0, 16.0] {
             assert!(
-                mono_width(120, font_size) > frame_width(font_size),
-                "a 120-column line must exceed the frame at font size {font_size}"
+                mono_width(200, font_size) > frame_width(font_size),
+                "a 200-column line must exceed the frame at font size {font_size}"
             );
         }
     }
@@ -171,8 +179,10 @@ mod tests {
     fn the_conversation_measure_is_readable_and_fits_the_frame() {
         // JetBrains Mono advances 0.6em a character.
         let chars = TERMINAL_PROSE_EM / 0.6;
-        assert!((60.0..=90.0).contains(&chars), "got {chars}");
+        assert!((100.0..=120.5).contains(&chars), "got {chars}");
         assert!(terminal_prose_width(13.0) < frame_width(13.0));
+        let kept = TERMINAL_ROOM_EM / 0.6;
+        assert!((60.0..=90.0).contains(&kept), "got {kept}");
     }
 
     #[test]

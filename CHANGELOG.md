@@ -17,6 +17,10 @@ Changes on `master` awaiting the next tagged release.
 - **Check for Updates… in the Allele menu** (DEV-1976) and the command palette. The
   window says what the check found.
 
+### Changed
+- **The Session tab's conversation widens with the window** (DEV-1977). It used to stop
+  at a fixed width, with empty space on both sides.
+
 ## [0.22.0] - 2026-12-27
 
 ### Added
