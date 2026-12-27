@@ -120,7 +120,7 @@ impl ToolOutput {
     }
 }
 
-fn read_picture(block: &serde_json::Value) -> ToolPicture {
+pub(super) fn read_picture(block: &serde_json::Value) -> ToolPicture {
     let Some(data) = block.pointer("/source/data").and_then(|v| v.as_str()) else {
         return ToolPicture::Unreadable("Picture not shown: its data is not in the transcript");
     };

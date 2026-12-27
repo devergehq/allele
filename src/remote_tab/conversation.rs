@@ -353,7 +353,7 @@ impl ConversationPane {
             for event in events {
                 match event {
                     TranscriptEvent::Rich(event) => rv.apply_event(event, cx),
-                    TranscriptEvent::UserPrompt(text) => rv.push_user_prompt(text, cx),
+                    TranscriptEvent::UserPrompt(prompt) => rv.push_user_prompt(prompt, cx),
                 }
             }
         });

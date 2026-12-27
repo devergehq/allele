@@ -24,13 +24,15 @@ use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use crate::settings::AgentKind;
-use crate::stream::{normalizer_for, EventSource, NormalizingAdapter, RichEvent, SessionLedger};
+use crate::stream::{
+    normalizer_for, EventSource, NormalizingAdapter, Prompt, RichEvent, SessionLedger,
+};
 
 /// Emitted for every new line parsed from a transcript.
 pub enum TranscriptEvent {
-    /// A plain-text user prompt (top-level `type:"user"` with string
-    /// content). These precede the assistant turn they kick off.
-    UserPrompt(String),
+    /// Something Claude was asked, by whoever asked it. These precede the
+    /// assistant turn they kick off.
+    UserPrompt(Prompt),
     /// Any event from the stream parser (text/thinking/tool_use/
     /// tool_result/edit_diff/session_result). Already carries a
     /// `parent_agent_id` stamp for subagent records.
@@ -219,17 +221,16 @@ impl LineFeed {
             return;
         }
 
-        // Fast path: a top-level `type:"user"` with a plain string
-        // `message.content` is a human-typed prompt; render it as such. (It
-        // produced no Rich events above — handle_user only emits tool_results.)
-        if let Some(prompt) = try_parse_user_prompt(line) {
-            if !prompt.is_empty() {
+        let agent = self.agent_id();
+        if let Some(prompt) = Prompt::read(line) {
+            // A subagent's prompt was written by Claude, and its Agent call
+            // already shows it.
+            if agent.is_none() {
                 out.push(TranscriptEvent::UserPrompt(prompt));
-                return;
             }
+            return;
         }
 
-        let agent = self.agent_id();
         for mut event in events {
             if let Some(agent) = &agent {
                 stamp_parent_agent(&mut event, agent.clone());
@@ -319,30 +320,6 @@ impl TailedFile {
         }
         out
     }
-}
-
-/// Minimal JSON sniff: is this a `type:"user"` line with a plain string
-/// `message.content`? If so, return the string.
-///
-/// Kept as a targeted serde probe to avoid re-parsing the whole record
-/// into a heavy struct just to pick off the user-prompt case.
-fn try_parse_user_prompt(line: &str) -> Option<String> {
-    #[derive(serde::Deserialize)]
-    struct Probe<'a> {
-        #[serde(rename = "type")]
-        ty: &'a str,
-        message: Option<MessageBody>,
-    }
-    #[derive(serde::Deserialize)]
-    struct MessageBody {
-        content: serde_json::Value,
-    }
-    let probe: Probe = serde_json::from_str(line).ok()?;
-    if probe.ty != "user" {
-        return None;
-    }
-    let body = probe.message?;
-    body.content.as_str().map(|s| s.to_string())
 }
 
 fn stamp_parent_agent(event: &mut RichEvent, agent: String) {
@@ -545,22 +522,11 @@ mod tests {
     }
 
     #[test]
-    fn user_prompt_probe_extracts_plain_string() {
-        let line = r#"{"type":"user","uuid":"u1","parentUuid":null,"isSidechain":false,"message":{"role":"user","content":"hello claude"},"timestamp":"2026-04-21T00:00:00Z"}"#;
-        assert_eq!(try_parse_user_prompt(line).as_deref(), Some("hello claude"));
-    }
-
-    #[test]
-    fn user_prompt_probe_rejects_tool_result_array() {
-        // tool_result user turns have an array content, not a string
-        let line = r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}}"#;
-        assert_eq!(try_parse_user_prompt(line), None);
-    }
-
-    #[test]
-    fn user_prompt_probe_rejects_assistant() {
-        let line = r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"hi"}]}}"#;
-        assert_eq!(try_parse_user_prompt(line), None);
+    fn a_subagents_prompt_is_not_shown_as_yours() {
+        let line = r#"{"type":"user","message":{"role":"user","content":"look into it"}}"#;
+        let mut feeds = LineFeeds::new(AgentKind::Claude);
+        assert!(feeds.apply("agent-a1.jsonl", line).is_empty());
+        assert_eq!(feeds.apply("", line).len(), 1);
     }
 
     #[test]
@@ -577,7 +543,7 @@ mod tests {
         let events = tailer.poll();
         assert_eq!(events.len(), 1);
         match &events[0] {
-            TranscriptEvent::UserPrompt(s) => assert_eq!(s, "first"),
+            TranscriptEvent::UserPrompt(prompt) => assert_eq!(*prompt, "first".into()),
             _ => panic!("expected UserPrompt"),
         }
 

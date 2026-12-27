@@ -406,7 +406,9 @@ impl AppState {
             for ev in events {
                 match ev {
                     transcript::TranscriptEvent::Rich(event) => rv.apply_event(event, cx),
-                    transcript::TranscriptEvent::UserPrompt(text) => rv.push_user_prompt(text, cx),
+                    transcript::TranscriptEvent::UserPrompt(prompt) => {
+                        rv.push_user_prompt(prompt, cx)
+                    }
                 }
             }
         });

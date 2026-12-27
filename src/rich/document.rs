@@ -7,7 +7,7 @@
 use crate::rich::narrative::{Annotation, NarrativeProjector};
 use crate::rich::permissions::{DecisionLog, PermissionAction, PermissionRequest};
 use crate::rich::tool_rail::{classify_tool, default_collapsed, RoutineRailSummary};
-use crate::stream::{NoticeKind, RichEvent, ToolOutput};
+use crate::stream::{NoticeKind, Prompt, RichEvent, ToolOutput};
 use std::collections::HashMap;
 
 /// Unique identifier for a block in the document.
@@ -70,8 +70,8 @@ pub enum BlockKind {
         result_text: Option<String>,
     },
 
-    /// A prompt the user submitted (echoed into the feed on submit).
-    UserPrompt { content: String },
+    /// Something Claude was asked, and by whom.
+    UserPrompt { prompt: Prompt },
 
     /// A compact one-line session annotation — PR opened, artifact published,
     /// file edited outside Claude, plan accepted, hook error (DEV-321).
@@ -357,7 +357,7 @@ impl RichDocument {
     /// in GPUI's virtual list stays correct. Incorrect positions cause the
     /// viewport's total-height estimate to be wrong, which hides new content
     /// behind a scroll-track that's shorter than the actual content.
-    pub fn push_user_prompt(&mut self, content: String) -> BlockId {
+    pub fn push_user_prompt(&mut self, prompt: Prompt) -> BlockId {
         // Temporarily remove any awaiting indicator so it ends up AFTER
         // the new prompt (always the last block in the list).
         let had_awaiting = self.awaiting_block.is_some();
@@ -368,7 +368,7 @@ impl RichDocument {
         let annotation = self.projector.on_user_prompt();
         let id = self.push_block(Block {
             id: self.next_id,
-            kind: BlockKind::UserPrompt { content },
+            kind: BlockKind::UserPrompt { prompt },
             parent_agent_id: None,
             collapsed: false,
             cached_height: None,

@@ -27,6 +27,10 @@ Changes on `master` awaiting the next tagged release.
   previews (DEV-1909).
 - A picture a tool returns is a thumbnail that opens larger, instead of pages of
   base64, and long output folds by size as well as by lines (DEV-1910).
+- Messages you send with a picture, or while Claude is working, are no longer
+  missing from the conversation (DEV-1912).
+- Messages from other sessions and from Claude Code name their sender instead of
+  saying "You" (DEV-1912).
 
 ## [0.17.0] - 2026-12-26
 
