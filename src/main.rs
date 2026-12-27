@@ -26,6 +26,7 @@ mod dispatch;
 mod drawer;
 mod errors;
 mod fd_limit;
+mod file_search;
 mod git;
 mod hook_events;
 mod hooks;
@@ -498,6 +499,11 @@ impl AppState {
                 rich::RichViewEvent::Submit { text, attachments } => {
                     let paths: Vec<PathBuf> = attachments.iter().map(|a| a.path.clone()).collect();
                     this.scratch_pad_send(text.clone(), paths, cx);
+                    // A menu it opens is drawn only there (DEV-1934).
+                    if rich::completion::answers_in_terminal(text) {
+                        this.main_tab = MainTab::Claude;
+                        cx.notify();
+                    }
                 }
                 rich::RichViewEvent::AllowPermission => {
                     this.answer_active_permission(true, cx);
@@ -554,6 +560,7 @@ impl AppState {
                 };
                 transcript_reader::read_into(&view, source, cx)
             });
+        view.update(cx, |view, cx| view.set_files_root(cwd, cx));
         self.rich.view = Some(view);
         self.rich.shows = Some(shows);
         self.rich.view.clone()

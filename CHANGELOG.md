@@ -19,6 +19,19 @@ Changes on `master` awaiting the next tagged release.
   old that is. It fades after 15 minutes. You can write the purpose yourself, and
   leave it empty to get the agent's back. Needs an agent that sends `agent.status`,
   as Locus does from its next release.
+- **The Session tab says that Claude is working, and on what** (DEV-1930), with the
+  time and a Stop button. Replies show up while Claude writes them (DEV-1931).
+- **Model, branch, session id, context used and permission mode** below the message
+  box (DEV-1933). Click the id to copy it.
+- **`/` and `@` in the message box** (DEV-1934) offer the session's commands and
+  skills, and the workspace's files. A command that opens a menu brings the Claude tab
+  to the front.
+- **Pictures open in your image app** (DEV-1937), or in Finder with a right click.
+
+### Changed
+- **Enter sends a message, and Shift+Enter adds a line** (DEV-1932), as in Claude
+  Code. Cmd+Enter still sends.
+- **Claude's thinking is open** (DEV-1936), and quieter than its replies.
 
 ## [0.18.0] - 2026-12-27
 

@@ -381,7 +381,7 @@ fn scan(
             for path in files.iter() {
                 let rel = path.strip_prefix(root).unwrap_or(path);
                 let hay = rel.to_string_lossy().to_lowercase();
-                if let Some(score) = super::palette::fuzzy_score(&ql, &hay) {
+                if let Some(score) = crate::file_search::fuzzy_score(&ql, &hay) {
                     scored.push((
                         score,
                         SearchHit {

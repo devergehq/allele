@@ -84,6 +84,8 @@ pub struct RichView {
     /// Derived from the session's configured agent, so an OpenCode session
     /// does not get labelled "Claude".
     agent_label: SharedString,
+    /// Only Claude Code's commands are known.
+    is_claude: bool,
     /// Whether the compose bar is locked because a turn is in flight.
     /// Driven externally via `set_busy` — the sidecar view itself never
     /// computes this, since busy state depends on the PTY/transcript
@@ -193,6 +195,7 @@ impl RichView {
             opened: Opened::default(),
             expanded_rails: std::collections::HashSet::new(),
             agent_label: agent_display_name(agent_kind).into(),
+            is_claude: agent_kind == crate::settings::AgentKind::Claude,
             busy: false,
             working: None,
             context_window: None,
@@ -367,7 +370,24 @@ impl RichView {
 
     pub fn set_vitals(&mut self, now: super::vitals::Vitals, cx: &mut Context<Self>) {
         self.conversation.vitals = now;
+        self.share_commands(cx);
         cx.notify();
+    }
+
+    /// The folder whose files the message box offers after an `@`.
+    pub fn set_files_root(&mut self, root: std::path::PathBuf, cx: &mut Context<Self>) {
+        self.compose_bar
+            .update(cx, |bar, _| bar.set_files_root(root));
+    }
+
+    fn share_commands(&mut self, cx: &mut Context<Self>) {
+        if !self.is_claude {
+            return;
+        }
+        let mut commands: Vec<_> = super::completion::built_in().collect();
+        commands.extend(self.conversation.vitals.commands.iter().cloned());
+        self.compose_bar
+            .update(cx, |bar, _| bar.set_commands(commands));
     }
 
     pub fn set_context_window(&mut self, tokens: Option<u64>, cx: &mut Context<Self>) {
@@ -478,6 +498,7 @@ impl RichView {
     ) {
         next.take_permission_from(&mut self.conversation);
         let old = std::mem::replace(&mut self.conversation, next);
+        self.share_commands(cx);
         let document = &self.conversation.document;
 
         let top = self.list_state.logical_scroll_top();

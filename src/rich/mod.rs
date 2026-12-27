@@ -22,6 +22,7 @@ pub mod attachments;
 // Content column measures (DEV-571): the shared block frame and the narrower
 // running-text measure inside it.
 pub(crate) mod column;
+pub mod completion;
 pub mod compose_bar;
 mod conversation;
 mod pictures;
