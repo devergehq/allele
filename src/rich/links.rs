@@ -9,6 +9,7 @@ use gpui::*;
 
 use super::markdown::LinkSink;
 use super::rich_view::{RichView, RichViewEvent};
+use super::selection;
 use crate::terminal::parse_line_col_suffix;
 use crate::terminal::path_decor::{is_truncated, row_tokens, url_ranges};
 use crate::theme::{theme, with_alpha};
@@ -96,7 +97,12 @@ pub(super) fn sink(cx: &mut Context<RichView>) -> LinkSink {
     let view = cx.entity().downgrade();
     Rc::new(move |url, _window, cx| {
         let url = url.to_string();
-        let _ = view.update(cx, |_, cx| cx.emit(RichViewEvent::OpenLink { url }));
+        let _ = view.update(cx, |this, cx| {
+            // A drag that ends on the link it began on selects it.
+            if !this.selection.any() {
+                cx.emit(RichViewEvent::OpenLink { url });
+            }
+        });
     })
 }
 
@@ -105,7 +111,7 @@ pub(super) fn sink(cx: &mut Context<RichView>) -> LinkSink {
 pub(super) fn text(id: String, text: String, cx: &mut Context<RichView>) -> AnyElement {
     let found = find(&text, true);
     if found.is_empty() {
-        return text.into_any_element();
+        return selection::text(text);
     }
     let line = HighlightStyle {
         underline: Some(UnderlineStyle {
@@ -116,8 +122,9 @@ pub(super) fn text(id: String, text: String, cx: &mut Context<RichView>) -> AnyE
         ..Default::default()
     };
     let lines: Vec<_> = found.iter().map(|(at, _)| (at.clone(), line)).collect();
-    let styled = StyledText::new(text).with_highlights(lines);
-    live(ElementId::Name(id.into()), styled, found, sink(cx))
+    let text = SharedString::from(text);
+    let styled = StyledText::new(text.clone()).with_highlights(lines);
+    live(ElementId::Name(id.into()), text, styled, found, sink(cx))
 }
 
 /// `label` as a link to the file at `path`. Whatever a click on what is around
@@ -138,12 +145,12 @@ pub(super) fn to_file(
         .cursor_pointer()
         .underline()
         .text_decoration_color(with_alpha(theme().accent, 0.7))
-        .child(label)
+        .child(selection::text(label))
         .tooltip(move |_window, cx| {
             let text = target.clone();
             cx.new(|_| crate::SimpleTooltip { text }).into()
         })
-        .on_mouse_down(MouseButton::Left, move |_event, window, cx| {
+        .on_click(move |_event, window, cx| {
             cx.stop_propagation();
             sink(&path, window, cx);
         })
@@ -151,12 +158,19 @@ pub(super) fn to_file(
 }
 
 /// `styled` with `links` to click, each showing on hover where it goes.
-pub(super) fn live(id: ElementId, styled: StyledText, links: Found, sink: LinkSink) -> AnyElement {
+pub(super) fn live(
+    id: ElementId,
+    text: SharedString,
+    styled: StyledText,
+    links: Found,
+    sink: LinkSink,
+) -> AnyElement {
+    let layout = styled.layout().clone();
     let (ranges, targets): (Vec<_>, Vec<_>) = links.into_iter().unzip();
     let targets = Rc::new(targets);
     let shown = targets.clone();
     let tip_ranges = ranges.clone();
-    InteractiveText::new(id, styled)
+    let live = InteractiveText::new(id, styled)
         .on_click(ranges, move |at, window, cx| {
             if let Some(target) = targets.get(at) {
                 sink(target, window, cx);
@@ -166,7 +180,8 @@ pub(super) fn live(id: ElementId, styled: StyledText, links: Found, sink: LinkSi
             let text = link_at(&tip_ranges, &shown, at)?;
             Some(cx.new(|_| crate::SimpleTooltip { text }).into())
         })
-        .into_any_element()
+        .into_any_element();
+    selection::around(text, layout, live)
 }
 
 /// The destination of the link covering byte `at`, if any.

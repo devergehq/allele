@@ -13,6 +13,10 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+### Added
+- **Text in the Session tab can be selected and copied** (DEV-1948), across blocks
+  too. Two clicks take a word and three a paragraph. Cmd+C copies.
+
 ## [0.19.0] - 2026-12-27
 
 ### Added

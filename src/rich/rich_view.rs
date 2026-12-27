@@ -29,6 +29,7 @@ use super::markdown::{half_line, TypeStyle};
 use super::narrative::{Annotation, NarrativeRole, StageSource};
 use super::permissions::{PermissionAction, PermissionRequest, RiskLevel};
 use super::reader::{JumpKind, NavCounts, UnreadTracker};
+use super::selection::{self, Selection};
 use super::tool_output::{render_pictures, render_text, Opened, Part};
 use super::working::Working;
 use crate::stream::{NoticeKind, Prompt, RichEvent, Sender};
@@ -75,6 +76,7 @@ pub struct RichView {
     font_size: f32,
     /// What the reader opened or closed inside tool calls (DEV-576).
     pub(super) opened: Opened,
+    pub(super) selection: Selection,
     /// Rail runs the reader has opened (DEV-575), by the run's first block id.
     ///
     /// Kept here rather than on `Block.collapsed`: whether the rail is open is
@@ -194,6 +196,7 @@ impl RichView {
             compose_bar,
             font_size,
             opened: Opened::default(),
+            selection: Selection::default(),
             expanded_rails: std::collections::HashSet::new(),
             agent_label: agent_display_name(agent_kind).into(),
             is_claude: agent_kind == crate::settings::AgentKind::Claude,
@@ -531,11 +534,13 @@ impl RichView {
                 });
             }
             self.opened.shift(by);
+            self.selection.shift(by);
             self.expanded_rails = self.expanded_rails.iter().map(|id| id + by).collect();
             self.last_jump_seq = self.last_jump_seq.map(|id| id + by);
             self.unread = UnreadTracker::restore(self.unread.last_viewed().map(|id| id + by));
         } else {
             self.opened = Opened::default();
+            self.selection.clear();
             self.expanded_rails.clear();
             self.last_jump_seq = None;
             self.unread = UnreadTracker::new();
@@ -611,6 +616,26 @@ impl RichView {
         let new_count = self.conversation.document.block_count();
         self.sync_list_state(old_count, new_count);
         cx.notify();
+    }
+
+    /// Open or close a block, unless the click was the end of a selection.
+    fn toggle_block(&mut self, block: BlockId, cx: &mut Context<Self>) {
+        if !self.selection.any() {
+            self.conversation.document.toggle_collapsed(block);
+            cx.notify();
+        }
+    }
+
+    fn copy_selected(&mut self, _: &selection::Copy, _: &mut Window, cx: &mut Context<Self>) {
+        let document = &self.conversation.document;
+        let text = self.selection.copied(document.blocks(), |ix| {
+            let block = document.blocks().get(ix)?;
+            let hidden = document.is_left_out(block.id) || document.rail_run_at(ix).is_some();
+            (!hidden).then(|| selection::plain(block))?
+        });
+        if let Some(text) = text {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
     }
 
     fn sync_list_state(&mut self, old_count: usize, new_count: usize) {
@@ -693,6 +718,7 @@ impl RichView {
             render_agent_header(cur_agent.map(short_agent).unwrap_or_default(), font_size)
         });
 
+        let block_id = block.id;
         let block_el = render_block(
             block,
             annotation,
@@ -727,7 +753,8 @@ impl RichView {
         } else {
             block_el.into_any_element()
         };
-        framed(font_size, content).into_any_element()
+        let content = framed(font_size, content).into_any_element();
+        selection::in_block(&self.selection, block_id, content)
     }
 
     fn render_scrollbar(&self) -> Div {
@@ -813,6 +840,7 @@ impl Render for RichView {
             }
         }
 
+        self.selection.new_frame();
         // Virtual list — only renders visible blocks + overdraw.
         let feed_list = list(self.list_state.clone(), cx.processor(Self::render_block_at))
             .with_sizing_behavior(ListSizingBehavior::Auto)
@@ -828,6 +856,8 @@ impl Render for RichView {
         // (`flex_1`) and compose bar (`flex_shrink_0`).
         div()
             .track_focus(&self.focus_handle)
+            .key_context(selection::KEY_CONTEXT)
+            .on_action(cx.listener(Self::copy_selected))
             .size_full()
             .overflow_hidden()
             .flex()
@@ -847,6 +877,7 @@ impl Render for RichView {
                     .overflow_hidden()
                     .font_family(crate::theme::FONT_MONO)
                     .line_height(px(crate::terminal::line_height(font_size)))
+                    .child(selection::surface(&self.selection, &self.list_state, cx))
                     .child(feed_list)
                     .children(self.render_picture_menu(cx))
                     .child(scrollbar),
@@ -1520,7 +1551,7 @@ fn render_text_block(
                         .text_color(theme().ready)
                         .text_size(px(font_size))
                         .font_weight(FontWeight::BOLD)
-                        .child(name)
+                        .child(selection::text(name))
                 }))
                 // The name sits on the line directly above the text, so it
                 // takes back the half line the first block brings.
@@ -1574,13 +1605,7 @@ fn render_thinking_block(
                 .text_size(px(font_size - 1.0))
                 .child("Thinking"),
         )
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |this, _event, _window, cx| {
-                this.conversation.document.toggle_collapsed(block_id);
-                cx.notify();
-            }),
-        );
+        .on_click(cx.listener(move |this, _event, _window, cx| this.toggle_block(block_id, cx)));
 
     let mut block = div()
         .w_full()
@@ -1652,7 +1677,7 @@ fn render_tool_call(
         None => div()
             .min_w_0()
             .truncate()
-            .child(input_summary.to_string())
+            .child(selection::text(input_summary.to_string()))
             .into_any_element(),
     };
 
@@ -1681,7 +1706,7 @@ fn render_tool_call(
                     .text_color(theme().accent)
                     .text_size(px(font_size - 1.0))
                     .font_weight(FontWeight::BOLD)
-                    .child(tool_name.to_string()),
+                    .child(selection::text(tool_name.to_string())),
             )
             .child(
                 div()
@@ -1693,12 +1718,8 @@ fn render_tool_call(
                     .text_size(px(font_size - 1.0))
                     .child(summary),
             )
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _event, _window, cx| {
-                    this.conversation.document.toggle_collapsed(block_id);
-                    cx.notify();
-                }),
+            .on_click(
+                cx.listener(move |this, _event, _window, cx| this.toggle_block(block_id, cx)),
             ),
     );
 
@@ -1768,7 +1789,7 @@ fn render_tool_expanded_input(
                         .mb(px(4.0))
                         .text_color(theme().text_secondary)
                         .text_size(px(code_size))
-                        .child(desc.to_string()),
+                        .child(selection::text(desc.to_string())),
                 );
             }
             block.child(render_text(
@@ -1879,7 +1900,7 @@ fn render_tool_expanded_input(
                     .text_color(theme().ready)
                     .text_size(px(code_size))
                     .font_weight(FontWeight::BOLD)
-                    .child(desc.to_string()),
+                    .child(selection::text(desc.to_string())),
             );
             if !prompt.is_empty() {
                 let preview = if prompt.len() > 500 {
@@ -1986,7 +2007,7 @@ fn render_diff(
                     .text_color(theme().attention)
                     .text_size(px(code_size))
                     .font_weight(FontWeight::BOLD)
-                    .child("Edit"),
+                    .child(selection::text("Edit")),
             )
             .child(
                 div()
@@ -2014,12 +2035,8 @@ fn render_diff(
                     .font_family(crate::theme::FONT_MONO)
                     .child(format!("−{removed}")),
             )
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _event, _window, cx| {
-                    this.conversation.document.toggle_collapsed(block_id);
-                    cx.notify();
-                }),
+            .on_click(
+                cx.listener(move |this, _event, _window, cx| this.toggle_block(block_id, cx)),
             ),
     );
 
@@ -2238,7 +2255,7 @@ fn render_diff_line_plain(
                 .text_color(text_color)
                 .text_size(px(code_size))
                 .font_family(crate::theme::FONT_MONO)
-                .child(text.to_string()),
+                .child(selection::text(text.to_string())),
         )
 }
 
@@ -2318,7 +2335,9 @@ fn render_diff_line_intraline(
         merged.push(run);
     }
 
-    let styled = StyledText::new(SharedString::from(full_text)).with_runs(merged);
+    let full_text = SharedString::from(full_text);
+    let styled = StyledText::new(full_text.clone()).with_runs(merged);
+    let styled = selection::styled(full_text, styled);
 
     // Sized to its content for the same reason as the plain line: the body
     // scrolls, the line does not wrap (DEV-577).
@@ -2478,7 +2497,7 @@ fn render_prompt(
                 .text_color(colour)
                 .text_size(px(font_size))
                 .font_weight(FontWeight::BOLD)
-                .child(sender_name(&prompt.sender)),
+                .child(selection::text(sender_name(&prompt.sender))),
         );
     if !prompt.text.is_empty() {
         card = card.child(if yours {
@@ -2643,7 +2662,7 @@ fn render_permission_request(
                 .text_color(theme().text_body)
                 .text_size(px(font_size - 1.0))
                 .font_family(crate::theme::FONT_MONO)
-                .child(text.to_string()),
+                .child(selection::text(text.to_string())),
         );
     }
 
