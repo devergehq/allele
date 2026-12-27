@@ -19,7 +19,7 @@ PTY mode (where stdin IS the interface) — here it's a compose-and-submit model
 ├────────────────────────────────────────────┤
 │ ┌──────────────────────────────┐ ┌──────┐ │
 │ │ Multi-line text input        │ │ Send │ │
-│ │                              │ │ (⌘⏎) │ │
+│ │                              │ │ (⏎)  │ │
 │ │ [Pasted 87 lines ▸]         │ ├──────┤ │
 │ │                              │ │  📎  │ │
 │ │ rest of my prompt here...   │ │      │ │
@@ -39,7 +39,7 @@ PTY mode (where stdin IS the interface) — here it's a compose-and-submit model
   - Shift+arrows (selection)
   - Fn+Delete (forward delete)
 - Grows vertically as content is added (up to a max height, then scrolls)
-- Submit: Cmd+Enter (not bare Enter — Enter inserts a newline)
+- Submit: Enter; Shift+Enter inserts a newline (DEV-1932)
 - Speech-to-text compatible — content is visible and editable before submission
 
 ## Long-Paste Collapsing
@@ -108,7 +108,7 @@ The attachment instruction is invisible to the user — it's injected by Allele.
 ## Submission Flow
 
 1. User composes prompt (text + optional paste cards + optional attachments)
-2. Cmd+Enter triggers submit
+2. Enter triggers submit
 3. Allele assembles the full prompt:
    a. Attachment preamble (if any files attached)
    b. Paste cards expanded to full content
