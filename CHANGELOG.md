@@ -13,6 +13,10 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+### Changed
+- **Images pasted into the Session tab are numbered and show a preview** (DEV-1959).
+  Claude gets the same numbers, so "look at Image 2" means the same to both of you.
+
 ## [0.20.0] - 2026-12-27
 
 ### Added

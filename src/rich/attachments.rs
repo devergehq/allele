@@ -16,8 +16,11 @@
 use gpui::{Image, ImageFormat};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use tracing::warn;
 use uuid::Uuid;
+
+use crate::stream::Picture;
 
 /// One attached file tracked by the compose bar.
 #[derive(Debug, Clone)]
@@ -26,9 +29,23 @@ pub struct Attachment {
     pub original_name: String,
     pub path: PathBuf,
     pub is_image: bool,
+    /// What its card shows, if it is a picture this app can read.
+    pub picture: Option<Arc<Picture>>,
+    /// A pasted image has no name of its own, so it goes by a number.
+    pub number: Option<u32>,
 }
 
 impl Attachment {
+    /// How the agent is told about it. A file has its name in the path; a
+    /// number means something only if the agent sees it too (DEV-1959).
+    pub fn mention(&self) -> String {
+        let path = self.path.to_string_lossy();
+        match self.number {
+            Some(_) => format!("{}: @{path}", self.original_name),
+            None => format!("@{path}"),
+        }
+    }
+
     /// Short label for the compose-bar card (≤20 chars, ellipsised).
     pub fn display_label(&self) -> String {
         let n = &self.original_name;
@@ -156,16 +173,23 @@ pub fn copy_file(src: &Path, session_id: &str) -> std::io::Result<Attachment> {
         .map(|s| s.to_string())
         .unwrap_or_else(|| filename.clone());
     let is_image = IMAGE_EXTS.contains(&ext.as_str());
+    let picture = is_image
+        .then(|| fs::read(&dst).ok().and_then(Picture::read))
+        .flatten()
+        .map(Arc::new);
     Ok(Attachment {
         id,
         original_name,
         path: dst,
         is_image,
+        picture,
+        number: None,
     })
 }
 
-/// Save an in-memory clipboard image as an attachment on disk.
-pub fn save_image(image: &Image, session_id: &str) -> std::io::Result<Attachment> {
+/// Save an in-memory clipboard image as an attachment on disk, the `number`th
+/// of its message.
+pub fn save_image(image: &Image, session_id: &str, number: u32) -> std::io::Result<Attachment> {
     let dir = ensure_session_dir(session_id)?;
     let id = Uuid::new_v4();
     let ext = image_format_ext(image.format);
@@ -174,9 +198,11 @@ pub fn save_image(image: &Image, session_id: &str) -> std::io::Result<Attachment
     fs::write(&dst, &image.bytes)?;
     Ok(Attachment {
         id,
-        original_name: format!("pasted-image.{ext}"),
+        original_name: format!("Image {number}"),
         path: dst,
         is_image: true,
+        picture: Picture::read(image.bytes.clone()).map(Arc::new),
+        number: Some(number),
     })
 }
 
@@ -270,6 +296,8 @@ mod tests {
             original_name: "short.txt".into(),
             path: PathBuf::new(),
             is_image: false,
+            picture: None,
+            number: None,
         };
         assert_eq!(a.display_label(), "short.txt");
 
@@ -278,6 +306,8 @@ mod tests {
             original_name: "this-is-a-very-long-filename-that-should-be-truncated.png".into(),
             path: PathBuf::new(),
             is_image: true,
+            picture: None,
+            number: None,
         };
         assert_eq!(b.display_label().chars().count(), 20);
         assert!(b.display_label().ends_with('…'));
@@ -290,6 +320,8 @@ mod tests {
             original_name: "code.rs".into(),
             path: PathBuf::from("code.rs"),
             is_image: false,
+            picture: None,
+            number: None,
         };
         assert!(!text.is_binary_unreadable());
 
@@ -298,6 +330,8 @@ mod tests {
             original_name: "program.exe".into(),
             path: PathBuf::from("program.exe"),
             is_image: false,
+            picture: None,
+            number: None,
         };
         assert!(binary.is_binary_unreadable());
     }
