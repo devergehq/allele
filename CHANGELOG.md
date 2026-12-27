@@ -13,8 +13,9 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
-### Added
+## [0.18.0] - 2026-12-27
 
+### Added
 - **A side panel in the Session tab** (DEV-1914). It shows what the session needs
   from you, with the buttons to answer, and what it has made: its pull requests and
   their checks, files changed, and its records in the Drafting Desk, Review Desk and
@@ -22,7 +23,6 @@ Changes on `master` awaiting the next tagged release.
   itself when the window is too narrow.
 
 ### Changed
-
 - **The Transcript tab is now called Session** (DEV-1914). The Claude tab is still
   the terminal, unchanged.
 - **The conversation reads like the terminal** (DEV-1909). It uses the terminal's
@@ -35,7 +35,6 @@ Changes on `master` awaiting the next tagged release.
   written instead of twice a second, and a large transcript takes far less memory.
 
 ### Fixed
-
 - Removing a session no longer leaves its conversation on screen under the name of
   the session that takes its place in the list (DEV-1914).
 - Bold text and headings are bold again in the conversation and in Reader
@@ -859,7 +858,8 @@ merge batch. Core proof-of-concept complete and runnable.
   browser with merge/delete actions.
 - Per-session drawer terminal panel and auto-naming of sessions from the first prompt.
 
-[Unreleased]: https://github.com/devergehq/allele/compare/v0.17.0...HEAD
+[Unreleased]: https://github.com/devergehq/allele/compare/v0.18.0...HEAD
+[0.18.0]: https://github.com/devergehq/allele/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/devergehq/allele/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/devergehq/allele/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/devergehq/allele/compare/v0.14.1...v0.15.0
