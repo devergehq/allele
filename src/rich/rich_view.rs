@@ -330,6 +330,11 @@ impl RichView {
         }
     }
 
+    /// The pull requests the conversation names, oldest first.
+    pub fn pull_requests(&self) -> &[String] {
+        &self.conversation.pull_requests
+    }
+
     /// Counts of navigable points, for the navigation strip.
     #[allow(dead_code)]
     pub fn nav_counts(&self) -> NavCounts {

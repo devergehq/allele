@@ -74,6 +74,8 @@ impl Surface {
             Surface::Claude => "claude",
             Surface::Reader => "reader",
             Surface::Browser => "browser",
+            // Now called Session. The key stays, so the time already counted
+            // carries over (DEV-1914).
             Surface::Transcript => "transcript",
             Surface::Changes => "changes_panel",
             Surface::ScratchPad => "scratch_pad",
@@ -85,7 +87,7 @@ impl Surface {
             MainTab::Claude => Surface::Claude,
             MainTab::Reader => Surface::Reader,
             MainTab::Browser => Surface::Browser,
-            MainTab::Transcript => Surface::Transcript,
+            MainTab::Session => Surface::Transcript,
         }
     }
 }
@@ -322,7 +324,7 @@ mod tests {
     #[test]
     fn ten_seconds_on_transcript_adds_ten_seconds() {
         let mut t = UsageTracker::load(None);
-        run(&mut t, Instant::now(), 10, on(MainTab::Transcript));
+        run(&mut t, Instant::now(), 10, on(MainTab::Session));
         let got = t.totals().seconds_for(Surface::Transcript);
         assert!((got - 10.0).abs() <= 1.0, "got {got}");
         assert_eq!(t.totals().seconds_for(Surface::Claude), 0.0);
@@ -343,12 +345,12 @@ mod tests {
     fn unfocused_time_is_not_counted() {
         let mut t = UsageTracker::load(None);
         let start = Instant::now();
-        let blur = run(&mut t, start, 3, on(MainTab::Transcript));
+        let blur = run(&mut t, start, 3, on(MainTab::Session));
         // Activation observer fires on focus loss: stop counting.
         t.sample(blur, None);
         let refocus = run(&mut t, blur, 20, None);
-        t.sample(refocus, on(MainTab::Transcript));
-        run(&mut t, refocus, 2, on(MainTab::Transcript));
+        t.sample(refocus, on(MainTab::Session));
+        run(&mut t, refocus, 2, on(MainTab::Session));
         let got = t.totals().seconds_for(Surface::Transcript);
         assert!((got - 5.0).abs() < 1e-9, "got {got}");
     }
@@ -396,14 +398,14 @@ mod tests {
         let path = dir.path().join(".allele").join(FILE_NAME);
 
         let mut first = UsageTracker::load(Some(path.clone()));
-        run(&mut first, Instant::now(), 10, on(MainTab::Transcript));
+        run(&mut first, Instant::now(), 10, on(MainTab::Session));
         first.flush(); // what quit does
         drop(first);
 
         let mut second = UsageTracker::load(Some(path.clone()));
         assert!((second.totals().seconds_for(Surface::Transcript) - 10.0).abs() < 1e-9);
         assert!(second.totals().since_unix > 0);
-        run(&mut second, Instant::now(), 5, on(MainTab::Transcript));
+        run(&mut second, Instant::now(), 5, on(MainTab::Session));
         second.flush();
 
         let third = UsageTracker::load(Some(path));
@@ -452,7 +454,7 @@ mod tests {
 
         let fx = Fixture::new(cx);
         fx.update(cx, |state, _w, _cx| {
-            state.main_tab = MainTab::Transcript;
+            state.main_tab = MainTab::Session;
             state.sample_usage_at(ago(3));
         });
 

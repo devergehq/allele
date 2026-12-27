@@ -13,8 +13,18 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+### Added
+
+- **A side panel in the Session tab** (DEV-1914). It shows what the session needs
+  from you, with the buttons to answer, and what it has made: its pull requests and
+  their checks, files changed, and its records in the Drafting Desk, Review Desk and
+  Rulebook when you use them. "Hide panel" puts it away for good, and it folds by
+  itself when the window is too narrow.
+
 ### Changed
 
+- **The Transcript tab is now called Session** (DEV-1914). The Claude tab is still
+  the terminal, unchanged.
 - **The conversation reads like the terminal** (DEV-1909). It uses the terminal's
   typeface, size and line height, with one empty line between blocks, and follows
   the font size setting while open.
@@ -26,6 +36,8 @@ Changes on `master` awaiting the next tagged release.
 
 ### Fixed
 
+- Removing a session no longer leaves its conversation on screen under the name of
+  the session that takes its place in the list (DEV-1914).
 - Bold text and headings are bold again in the conversation and in Reader
   previews (DEV-1909).
 - A picture a tool returns is a thumbnail that opens larger, instead of pages of

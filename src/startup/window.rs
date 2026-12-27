@@ -685,6 +685,7 @@ fn open(cx: &mut App, seed: Seed) -> WindowHandle<AppState> {
                         },
                         changes: ChangesPanelState::default(),
                         catch_up: Default::default(),
+                        session_panel: Default::default(),
                         reopen: reopen_state,
                         drawer: DrawerState {
                             height: settings_for_window.drawer_height.max(DRAWER_MIN_HEIGHT),
@@ -723,7 +724,7 @@ fn open(cx: &mut App, seed: Seed) -> WindowHandle<AppState> {
                         rich: RichState {
                             view: None,
                             reading: None,
-                            cursor: None,
+                            shows: None,
                         },
                         hooks_settings_path: hooks_settings_path_for_window,
                         editing_project_settings: None,

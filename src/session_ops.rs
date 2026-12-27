@@ -1017,12 +1017,10 @@ impl AppState {
         }
 
         if let Some(cursor) = matched_cursor {
-            if self.rich.cursor == Some(cursor) {
-                if let Some(view) = self.rich.view.as_ref().cloned() {
-                    view.update(cx, |rv, cx| {
-                        rv.clear_permission_request(cx);
-                    });
-                }
+            if let Some(view) = self.rich_view_at(cursor) {
+                view.update(cx, |rv, cx| {
+                    rv.clear_permission_request(cx);
+                });
             }
             cx.notify();
         }
@@ -1191,11 +1189,6 @@ impl AppState {
                         }
 
                         this.mark_state_dirty();
-                        // Force the transcript tailer to rebuild against the
-                        // chosen conversation's `.jsonl`.
-                        if this.rich.cursor == Some(cursor) {
-                            this.rich.cursor = None;
-                        }
                         if idle {
                             // Replay the resume. `resume_session` needs a
                             // Window, which a subscription doesn't have, so go

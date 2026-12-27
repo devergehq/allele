@@ -131,7 +131,7 @@ impl AppState {
     pub(crate) fn is_looking_at(&self, id: &str) -> bool {
         self.window_focused
             && self.remote_tabs.shown().is_none()
-            && matches!(self.main_tab, MainTab::Claude | MainTab::Transcript)
+            && matches!(self.main_tab, MainTab::Claude | MainTab::Session)
             && self.active_session().is_some_and(|s| s.id == id)
             && someone_is_here(&*self.platform.presence)
     }

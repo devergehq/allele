@@ -162,6 +162,8 @@ pub(crate) fn spawn_window(cx: &mut Context<AppState>) {
     spawn_viewers_redraw(cx);
     // Local tab-usage counters: sample and periodically persist (DEV-1265).
     crate::usage::spawn_poller(cx);
+    // The Session tab's side panel, while it is on screen (DEV-1914).
+    crate::session_panel::spawn_poller(cx);
     // Reload settings.json when something other than Allele edits it (DEV-1278).
     crate::settings_reload::spawn(cx);
 

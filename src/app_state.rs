@@ -45,10 +45,13 @@ pub(crate) enum MainTab {
     /// "Editor"; repositioned per DEV-43.
     Reader,
     Browser,
-    /// Read-only structured view of the active session's Claude Code
+    /// The active session's conversation, drawn by Allele, with a side panel
+    /// of what needs the user and what was made (DEV-1914). It was called
+    /// Transcript, and settings files and commands still use that name. The
+    /// conversation is read from Claude Code's
     /// transcript — rendered by `rich::RichView`, fed by
     /// `transcript_reader`. Toggled with ⌘⇧R.
-    Transcript,
+    Session,
 }
 
 /// Left sidebar geometry + live drag state.
@@ -334,10 +337,25 @@ pub(crate) struct RichState {
     /// Reads `~/.claude/projects/<dashed-cwd>/<session>.jsonl` into `view`,
     /// and stops when dropped. `None` until the first Transcript-tab render.
     pub(crate) reading: Option<gpui::Task<()>>,
-    /// The allele session cursor the current `view`/`reading`
-    /// was built for. Used to detect when the active session has changed
-    /// and the sidecar needs to be rebuilt from a fresh JSONL.
-    pub(crate) cursor: Option<SessionCursor>,
+    /// The conversation `view` and `reading` were built for. Ids, not a place
+    /// in the list: when a session is removed, another one takes its place.
+    pub(crate) shows: Option<Shown>,
+}
+
+/// One conversation of one session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Shown {
+    pub(crate) session_id: String,
+    pub(crate) claude_session_id: String,
+}
+
+impl Shown {
+    pub(crate) fn of(session: &crate::session::Session) -> Self {
+        Self {
+            session_id: session.id.clone(),
+            claude_session_id: session.claude_session_id().to_string(),
+        }
+    }
 }
 
 pub(crate) struct AppState {
@@ -368,6 +386,7 @@ pub(crate) struct AppState {
     /// background poller, read by the sidebar; never computed in render.
     pub(crate) loss_verdicts: crate::session::rest::VerdictCache,
     pub(crate) rich: RichState,
+    pub(crate) session_panel: crate::session_panel::SessionPanelState,
     /// Absolute path to the Allele hooks.json, passed to claude via
     /// `--settings <path>` at every spawn. `None` if install_if_missing
     /// failed — in that case hooks are silently disabled and the app still
@@ -1156,6 +1175,7 @@ pub(crate) mod fixture {
                     },
                     changes: ChangesPanelState::default(),
                     catch_up: Default::default(),
+                    session_panel: Default::default(),
                     reopen: Default::default(),
                     drawer: DrawerState {
                         height: user_settings.drawer_height.max(DRAWER_MIN_HEIGHT),
@@ -1194,7 +1214,7 @@ pub(crate) mod fixture {
                     rich: RichState {
                         view: None,
                         reading: None,
-                        cursor: None,
+                        shows: None,
                     },
                     hooks_settings_path: None,
                     editing_project_settings: None,

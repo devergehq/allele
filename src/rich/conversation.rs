@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use super::document::{BlockId, BlockKind, RichDocument};
 use super::reader::NarrativeIndex;
 use super::rich_view::block_index_fields;
-use crate::stream::{Prompt, RichEvent};
+use crate::stream::{NoticeKind, Prompt, RichEvent};
 
 pub struct Conversation {
     pub(super) document: RichDocument,
@@ -17,6 +17,8 @@ pub struct Conversation {
     pub(super) index: NarrativeIndex,
     /// Blocks of a Floor turn that nothing has come of yet.
     unindexed: Vec<BlockId>,
+    /// The pull requests it names, oldest first.
+    pub(super) pull_requests: Vec<String>,
 }
 
 impl Conversation {
@@ -27,10 +29,21 @@ impl Conversation {
             document,
             index: NarrativeIndex::new(),
             unindexed: Vec::new(),
+            pull_requests: Vec::new(),
         }
     }
 
     pub fn apply_event(&mut self, event: RichEvent) {
+        if let RichEvent::Notice {
+            kind: NoticeKind::PullRequest,
+            link: Some(url),
+            ..
+        } = &event
+        {
+            if !self.pull_requests.contains(url) {
+                self.pull_requests.push(url.clone());
+            }
+        }
         if let Some(id) = self.document.apply_event(event) {
             self.index_block(id);
         }
@@ -97,5 +110,34 @@ impl Conversation {
         let (text, artifact) = block_index_fields(&block.kind);
         self.index
             .record(id, annotation, &text, artifact.as_deref());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_pull_request_is_named_once_in_order() {
+        let mut conversation = Conversation::new(Default::default());
+        for (kind, url) in [
+            (NoticeKind::PullRequest, "https://github.com/o/r/pull/1"),
+            (NoticeKind::PullRequest, "https://github.com/o/r/pull/2"),
+            (NoticeKind::PullRequest, "https://github.com/o/r/pull/1"),
+            (NoticeKind::Artifact, "https://example.com"),
+        ] {
+            conversation.apply_event(RichEvent::Notice {
+                kind,
+                text: String::new(),
+                link: Some(url.into()),
+                parent_agent_id: None,
+            });
+        }
+        let ends: Vec<_> = conversation
+            .pull_requests
+            .iter()
+            .map(|u| &u[27..])
+            .collect();
+        assert_eq!(ends, ["/1", "/2"]);
     }
 }
