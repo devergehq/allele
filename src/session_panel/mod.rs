@@ -54,10 +54,15 @@ struct Unfolded {
     notice: Option<BlockId>,
     /// Whether all notices with nothing to do are listed.
     all: bool,
+    /// Whether all the posts that were fetched are listed.
+    posts: bool,
 }
 
 /// How many notices with nothing to do are listed before "Show more".
 const FEW: usize = 8;
+
+/// The same for the session's own posts, which are longer.
+const FEW_POSTS: usize = 3;
 
 /// Whether to ask now.
 fn due(last: Option<&(Asked, Instant)>, waiting: bool, asking: &Asked, now: Instant) -> bool {
@@ -483,15 +488,31 @@ fn render_floor(
             ),
             Some(floor::Posts::Known { count: all, newest }) if all > 0 => {
                 let earlier = all.saturating_sub(newest.len() as u64);
-                let rows = newest.into_iter().map(|post| {
+                let few = if unfolded.posts {
+                    newest.len()
+                } else {
+                    FEW_POSTS
+                };
+                let hidden = newest.len().saturating_sub(few);
+                let more = (hidden > 0).then(|| {
+                    let label = format!("Show {hidden} more");
+                    link("panel-floor-posts", label, cx, |this, _w, cx| {
+                        this.unfold(|now| now.posts = true, cx);
+                    })
+                    .text_color(theme().accent)
+                });
+                let rows = newest.into_iter().take(few).map(|post| {
                     let text = format!("{} #{}: {}", post.kind, post.id, post.body);
-                    wrapped(text, theme().text_primary).line_clamp(3)
+                    wrapped(text, theme().text_primary)
+                        .line_clamp(2)
+                        .text_ellipsis()
                 });
                 Some(
                     section()
                         .child(heading_row(posted, count(all)))
                         .children(rows)
-                        .when(earlier > 0, |d| {
+                        .children(more)
+                        .when(earlier > 0 && hidden == 0, |d| {
                             d.child(wrapped(format!("And {earlier} earlier"), theme().text_dim))
                         }),
                 )
@@ -537,7 +558,11 @@ fn notice_row(notice: &FloorNotice, colour: Hsla) -> Stateful<Div> {
         .w_full()
         .cursor_pointer()
         .hover(|s| s.bg(theme().bg_hover))
-        .child(wrapped(floor::gist(&notice.notice), colour).line_clamp(2))
+        .child(
+            wrapped(floor::gist(&notice.notice), colour)
+                .line_clamp(2)
+                .text_ellipsis(),
+        )
 }
 
 /// A notice that is not in the conversation. A click shows it in full, with
