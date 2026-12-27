@@ -13,6 +13,10 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+### Fixed
+- **The side panel of a session on another Mac no longer shows its text one letter to a
+  line** (DEV-2013).
+
 ## [0.25.0] - 2026-12-28
 
 ### Added
