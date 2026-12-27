@@ -117,6 +117,18 @@ pub(crate) fn gist(notice: &str) -> String {
     }
 }
 
+/// About two lines of a text, cut between words.
+pub(crate) fn short(text: &str) -> String {
+    const MOST: usize = 80;
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let Some((end, _)) = line.char_indices().nth(MOST) else {
+        return line;
+    };
+    let cut = &line[..end];
+    let cut = cut.rsplit_once(' ').map_or(cut, |(words, _)| words);
+    format!("{cut}…")
+}
+
 /// The notices something came of, those that arrived during other work, and
 /// those with nothing to do. Newest first.
 pub(crate) fn groups(notices: Vec<FloorNotice>) -> [Vec<FloorNotice>; 3] {
@@ -216,6 +228,14 @@ mod tests {
             "2 notices, 1 led to something"
         );
         assert_eq!(text(&[], 1), "1 post by this session");
+    }
+
+    #[test]
+    fn a_long_text_is_cut_between_words() {
+        assert_eq!(short("one\n two"), "one two");
+        let cut = short(&"bröd ".repeat(40));
+        assert!(cut.ends_with("bröd…") && cut.chars().count() <= 81, "{cut}");
+        assert_eq!(short(&"é".repeat(200)).chars().count(), 81);
     }
 
     #[test]

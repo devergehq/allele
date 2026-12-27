@@ -502,10 +502,8 @@ fn render_floor(
                     .text_color(theme().accent)
                 });
                 let rows = newest.into_iter().take(few).map(|post| {
-                    let text = format!("{} #{}: {}", post.kind, post.id, post.body);
+                    let text = format!("{} #{}: {}", post.kind, post.id, floor::short(&post.body));
                     wrapped(text, theme().text_primary)
-                        .line_clamp(2)
-                        .text_ellipsis()
                 });
                 Some(
                     section()
@@ -558,11 +556,7 @@ fn notice_row(notice: &FloorNotice, colour: Hsla) -> Stateful<Div> {
         .w_full()
         .cursor_pointer()
         .hover(|s| s.bg(theme().bg_hover))
-        .child(
-            wrapped(floor::gist(&notice.notice), colour)
-                .line_clamp(2)
-                .text_ellipsis(),
-        )
+        .child(wrapped(floor::short(&floor::gist(&notice.notice)), colour))
 }
 
 /// A notice that is not in the conversation. A click shows it in full, with
