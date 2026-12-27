@@ -26,6 +26,10 @@ Changes on `master` awaiting the next tagged release.
 - **Pasted messages show without tags in the Session tab** (DEV-1962). Claude Code
   puts `pasted_content` tags around pasted text for Claude; they are no longer shown.
 
+### Added
+- **What Claude Code suggests saying next shows above the message box** (DEV-1961).
+  One click sends it. An unsent message in the box stays where it is.
+
 ## [0.20.0] - 2026-12-27
 
 ### Added

@@ -344,6 +344,7 @@ pub(crate) struct RichState {
     /// is drawn in, so an unsent message is still there after looking at
     /// another session. It is not saved: a restart empties it (DEV-1957).
     pub(crate) message_boxes: HashMap<String, Entity<rich::compose_bar::ComposeBar>>,
+    pub(crate) suggested: crate::suggestion::Suggested,
 }
 
 /// One conversation of one session.
@@ -1220,6 +1221,7 @@ pub(crate) mod fixture {
                         reading: None,
                         shows: None,
                         message_boxes: Default::default(),
+                        suggested: Default::default(),
                     },
                     hooks_settings_path: None,
                     editing_project_settings: None,

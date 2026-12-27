@@ -77,6 +77,7 @@ mod startup;
 mod state;
 mod status_feed;
 mod stream;
+mod suggestion;
 mod sync;
 mod syntax;
 mod terminal;
@@ -284,7 +285,12 @@ impl AppState {
     /// used to claim the logic was mirrored here while omitting that check —
     /// a doc asserting a mirror that is not there tells the next reader not
     /// to look (DEV-603).
-    fn scratch_pad_send(&mut self, text: String, mentions: Vec<String>, cx: &mut Context<Self>) {
+    pub(crate) fn scratch_pad_send(
+        &mut self,
+        text: String,
+        mentions: Vec<String>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(session) = self.active_session() else {
             return;
         };
@@ -551,6 +557,14 @@ impl AppState {
                     // Escape would do something else in a session that waits.
                     if let Some(id) = working.map(|s| s.id.clone()) {
                         dispatch::pty::interrupt(this, &id, cx);
+                    }
+                }
+                rich::RichViewEvent::SendSuggestion { text } => {
+                    if this
+                        .active_session()
+                        .is_some_and(|s| s.id == link_session_id)
+                    {
+                        this.send_suggestion(text, cx);
                     }
                 }
                 rich::RichViewEvent::OpenLink { url } => {
