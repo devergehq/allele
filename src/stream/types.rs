@@ -120,7 +120,7 @@ pub struct AttachmentEvent {
 }
 
 /// The subtypes of `attachment` we render. Everything else — task reminders,
-/// skill listings, hook success, MCP/agent/tool listing deltas, date changes —
+/// skill listings, MCP/agent/tool listing deltas, date changes —
 /// is context plumbing and lands in `Other`.
 #[derive(Debug, Deserialize)]
 #[allow(dead_code)]
@@ -155,6 +155,11 @@ pub enum Attachment {
         #[serde(alias = "nonBlockingError")]
         blocking_error: Option<serde_json::Value>,
     },
+
+    /// A hook that worked. In an interactive session this is where its stdout
+    /// is kept, and so where a status frame arrives (DEV-1916).
+    #[serde(rename = "hook_success")]
+    HookSuccess { stdout: Option<String> },
 
     /// Every other subtype — recorded by the ledger, rendered nowhere.
     #[serde(other)]

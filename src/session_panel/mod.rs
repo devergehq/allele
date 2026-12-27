@@ -1,10 +1,11 @@
-//! The side panel of the Session tab (DEV-1914): what needs the user, and what
-//! the session has made so far.
+//! The side panel of the Session tab (DEV-1914): what needs the user, what the
+//! session is for and where it is, and what it has made so far.
 //!
 //! The panel asks the tools about the session it shows and only while it is
 //! shown. What it draws comes from [`made`], which knows nothing about windows.
 
 pub(crate) mod made;
+mod now;
 
 use std::time::{Duration, Instant};
 
@@ -14,6 +15,7 @@ use gpui::*;
 use crate::app_state::{AppState, MainTab};
 use crate::catch_up::facts::WantsNow;
 use crate::decisions::{ago, Decision};
+use crate::text_input::{TextInput, TextInputEvent};
 use crate::theme::{theme, FONT_UI};
 use made::{Asked, Opens, Row, Tone};
 
@@ -30,6 +32,8 @@ pub(crate) struct SessionPanelState {
     waiting: bool,
     /// The answer, and the session it is about.
     made: Option<(String, Vec<Row>)>,
+    /// The purpose being typed, and the session it is for.
+    typing: Option<(String, Entity<TextInput>)>,
 }
 
 /// Whether to ask now.
@@ -169,6 +173,22 @@ impl AppState {
             asks.push(render_question(&question, cx));
         }
 
+        let frame = self
+            .active
+            .and_then(|at| self.rich_view_at(at))
+            .and_then(|view| view.read(cx).agent_status().cloned());
+        let typed = session.purpose.as_deref();
+        let purpose = now::purpose(typed, frame.as_ref());
+        let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        let unix = unix.map_or(0, |d| d.as_secs());
+        let now = now::now(frame.as_ref(), session.status, &wants, unix);
+        let typing = self.session_panel.typing.as_ref();
+        let typing = typing.filter(|(id, _)| *id == session_id);
+        let purpose = match typing {
+            Some((_, input)) => Some(render_typing(input, cx)),
+            None => purpose.map(|purpose| render_purpose(purpose, cx)),
+        };
+
         let made = self.session_panel.made.as_ref();
         let made = made.filter(|(id, _)| *id == session_id);
         let mut rows: Vec<Row> = made.map(|(_, rows)| rows.clone()).unwrap_or_default();
@@ -197,6 +217,8 @@ impl AppState {
                 .font_family(FONT_UI)
                 .text_size(px(12.0))
                 .children(asks)
+                .children(purpose)
+                .children(now.map(render_now))
                 .child(
                     section()
                         .child(heading("Made so far", theme().text_secondary))
@@ -209,6 +231,46 @@ impl AppState {
                 )
                 .into_any_element(),
         )
+    }
+
+    /// Let the user type what the active session is for.
+    fn type_purpose(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = self.active_session() else {
+            return;
+        };
+        let id = session.id.clone();
+        let view = self.active.and_then(|at| self.rich_view_at(at));
+        let frame = view.and_then(|view| view.read(cx).agent_status().cloned());
+        let current = now::purpose(session.purpose.as_deref(), frame.as_ref());
+        let current = current.map(|p| p.text).unwrap_or_default();
+        let input = cx.new(|cx| TextInput::new(cx, current, "What is this session for?"));
+        cx.subscribe(&input, |this: &mut Self, _input, event, cx| {
+            if matches!(event, TextInputEvent::Submitted) {
+                this.keep_typed_purpose(cx);
+            }
+        })
+        .detach();
+        window.focus(&input.focus_handle(cx), cx);
+        self.session_panel.typing = Some((id, input));
+        cx.notify();
+    }
+
+    fn keep_typed_purpose(&mut self, cx: &mut Context<Self>) {
+        if let Some((id, input)) = self.session_panel.typing.take() {
+            let text = input.read(cx).text().to_string();
+            self.set_purpose(&id, &text);
+        }
+        cx.notify();
+    }
+
+    /// An empty one hands the purpose back to the agent.
+    fn set_purpose(&mut self, session_id: &str, text: &str) {
+        let text = text.trim();
+        let mut sessions = self.projects.iter_mut().flat_map(|p| &mut p.sessions);
+        if let Some(session) = sessions.find(|s| s.id == session_id) {
+            session.purpose = (!text.is_empty()).then(|| text.to_string());
+            self.mark_state_dirty();
+        }
     }
 
     /// Shows or hides the panel, from the tab strip.
@@ -292,6 +354,125 @@ fn heading(text: &'static str, colour: Hsla) -> Div {
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(colour)
         .child(text)
+}
+
+/// A heading with something small at the other end of its line.
+fn heading_row(text: &'static str, end: impl IntoElement) -> Div {
+    div()
+        .flex()
+        .flex_row()
+        .justify_between()
+        .child(heading(text, theme().text_secondary))
+        .child(div().text_size(px(11.0)).child(end))
+}
+
+fn link(
+    id: &'static str,
+    label: &'static str,
+    cx: &mut Context<AppState>,
+    act: impl Fn(&mut AppState, &mut Window, &mut Context<AppState>) + 'static,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .text_size(px(11.0))
+        .text_color(theme().text_secondary)
+        .cursor_pointer()
+        .hover(|s| s.text_color(theme().text_primary))
+        .child(label)
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this: &mut AppState, _e, window, cx| {
+                // Or the click would take the focus the text field just got.
+                window.prevent_default();
+                act(this, window, cx);
+            }),
+        )
+}
+
+fn wrapped(text: String, colour: Hsla) -> Div {
+    div().w_full().min_w_0().text_color(colour).child(text)
+}
+
+fn render_purpose(purpose: now::Purpose, cx: &mut Context<AppState>) -> AnyElement {
+    let edit = link("panel-purpose-edit", "Edit", cx, |this, window, cx| {
+        this.type_purpose(window, cx);
+    });
+    section()
+        .child(heading_row("Purpose", edit))
+        .child(wrapped(purpose.text, theme().text_primary).text_size(px(13.0)))
+        .when(purpose.typed, |d| {
+            d.child(wrapped("Written by you".into(), theme().text_dim).text_size(px(11.0)))
+        })
+        .into_any_element()
+}
+
+fn render_typing(input: &Entity<TextInput>, cx: &mut Context<AppState>) -> AnyElement {
+    let cancel = link("panel-purpose-cancel", "Cancel", cx, |this, _w, cx| {
+        this.session_panel.typing = None;
+        cx.notify();
+    });
+    let save = button("panel-purpose-save", "Save".into(), true).on_mouse_down(
+        MouseButton::Left,
+        cx.listener(|this: &mut AppState, _e, _w, cx| this.keep_typed_purpose(cx)),
+    );
+    section()
+        .child(heading_row("Purpose", cancel))
+        .child(
+            div()
+                .w_full()
+                .px(px(8.0))
+                .py(px(5.0))
+                .rounded(px(6.0))
+                .border_1()
+                .border_color(theme().border_default)
+                .bg(theme().bg_sunken)
+                .overflow_hidden()
+                .child(input.clone()),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .child(wrapped("Empty: the agent's own".into(), theme().text_dim))
+                .child(save.flex_shrink_0()),
+        )
+        .into_any_element()
+}
+
+fn render_now(now: now::Now) -> AnyElement {
+    let age = now.sent_at.map_or("age unknown".into(), ago);
+    let state = if now.waits {
+        theme().attention
+    } else {
+        theme().text_primary
+    };
+    let line = [now.step, now.progress];
+    let line = line.into_iter().flatten().collect::<Vec<_>>().join(" · ");
+    // What Allele sees is current, however old the agent's own words are.
+    section()
+        .child(heading_row(
+            "Now",
+            div().text_color(theme().text_dim).child(age),
+        ))
+        .child(wrapped(now.state.into(), state).text_size(px(13.0)))
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .when(now.faded, |d| d.opacity(0.5))
+                .when(!line.is_empty(), |d| {
+                    d.child(wrapped(line, theme().text_secondary))
+                })
+                .children(
+                    now.next
+                        .map(|next| wrapped(format!("Next: {next}"), theme().text_secondary)),
+                ),
+        )
+        .into_any_element()
 }
 
 fn needs_you(waiting: Option<String>) -> Div {
@@ -573,6 +754,39 @@ mod tests {
             state.answer_decision(&asked[0].id, 1, cx);
             assert!(state.questions_from("a").is_empty());
             assert_eq!(state.questions_from("b").len(), 1);
+        });
+    }
+
+    #[gpui::test]
+    fn a_typed_purpose_is_saved_for_its_session_and_can_be_cleared(cx: &mut TestAppContext) {
+        let fx = two_sessions(cx);
+        let saved = |fx: &Fixture| {
+            let sessions = fx.state.snapshot().sessions;
+            sessions
+                .iter()
+                .map(|s| s.purpose.clone())
+                .collect::<Vec<_>>()
+        };
+        fx.update(cx, |state, window, cx| {
+            state.active = Some(FIRST);
+            state.type_purpose(window, cx);
+            let (_, input) = state.session_panel.typing.clone().unwrap();
+            input.update(cx, |input, cx| input.set_text_silent("  Bake bread ", cx));
+            // Looking at another session meanwhile changes nothing.
+            state.active = Some(SessionCursor {
+                project_idx: 0,
+                session_idx: 1,
+            });
+            state.keep_typed_purpose(cx);
+        });
+        fx.checkpoint(cx);
+        assert_eq!(saved(&fx), [Some("Bake bread".into()), None]);
+        // A second save this soon would wait its turn, so only what it would save.
+        fx.update(cx, |state, _w, _cx| {
+            state.state_dirty = false;
+            state.set_purpose("a", " ");
+            assert_eq!(state.projects[0].sessions[0].purpose, None);
+            assert!(state.state_dirty);
         });
     }
 

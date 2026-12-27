@@ -20,7 +20,7 @@
 //! ledger operate. It is deliberately pure (no rendering, no GPUI) so it can
 //! be unit-tested against representative sessions.
 
-use crate::rich::locus_status::{FrameOutcome, Stage, StatusTracker};
+use crate::rich::locus_status::{FrameOutcome, Stage, StatusFrame, StatusTracker};
 use crate::stream::RichEvent;
 
 /// Where the stage shown for an event came from.
@@ -201,6 +201,11 @@ impl NarrativeProjector {
     /// prose parsing is no longer consulted for the stage.
     pub fn has_contract(&self) -> bool {
         self.tracker.has_contract()
+    }
+
+    /// The last status frame a producer sent, if any.
+    pub fn status(&self) -> Option<&StatusFrame> {
+        self.tracker.frame()
     }
 
     fn stage_fields(&self) -> (Option<Stage>, Option<StageSource>) {

@@ -335,6 +335,11 @@ impl RichView {
         &self.conversation.pull_requests
     }
 
+    /// The last status the session's agent sent about itself, if any.
+    pub fn agent_status(&self) -> Option<&super::locus_status::StatusFrame> {
+        self.conversation.document.agent_status()
+    }
+
     /// Counts of navigable points, for the navigation strip.
     #[allow(dead_code)]
     pub fn nav_counts(&self) -> NavCounts {

@@ -587,11 +587,17 @@ impl RichDocument {
         self.blocks.get_mut(idx)
     }
 
+    /// The last status frame a producer sent, if any.
+    pub fn agent_status(&self) -> Option<&crate::rich::locus_status::StatusFrame> {
+        self.projector.status()
+    }
+
     /// Apply a RichEvent to the document, mutating in place.
     /// Returns the index of any newly created block (for scroll-to-bottom).
     pub fn apply_event(&mut self, event: RichEvent) -> Option<BlockId> {
         // Advance the narrative projection (phase/turn/role) for this event
         // before it is consumed by the match below (DEV-29).
+        let refused = self.projector.degraded_badge();
         let annotation = self.projector.on_event(&event);
         if let Some(kept) = self.floor_turns.get_mut(&annotation.turn) {
             *kept |= is_consequential(&event);
@@ -845,7 +851,14 @@ impl RichDocument {
             // here would look exactly like "no producer running" (DEV-514).
             RichEvent::AgentStatus { outcome } => match outcome {
                 crate::rich::locus_status::FrameOutcome::Accepted(_) => None,
+                // A producer sends the same thing after each tool call: once is enough.
+                crate::rich::locus_status::FrameOutcome::Unsupported(reason)
+                    if refused.as_ref() == Some(&reason.badge_text()) =>
+                {
+                    None
+                }
                 crate::rich::locus_status::FrameOutcome::Unsupported(reason) => {
+                    tracing::warn!("allele: agent status ignored: {}", reason.badge_text());
                     self.close_text_stream();
                     let id = self.push_block(Block {
                         id: self.next_id,
@@ -1773,5 +1786,13 @@ mod status_contract_tests {
         assert_eq!(notice.0, NoticeKind::StatusUnsupported);
         assert!(notice.0.is_error());
         assert!(notice.1.contains("v2 unsupported"), "{}", notice.1);
+
+        // A producer sends one after each step. Saying it once is enough.
+        let before = doc.blocks().len();
+        doc.apply_event(status_event(
+            r#"{"agent.status":{"contract":"agent.status/2"}}"#,
+        ));
+        assert_eq!(doc.blocks().len(), before);
+        assert!(doc.agent_status().is_none(), "and none of it is shown");
     }
 }

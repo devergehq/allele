@@ -13,6 +13,13 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+### Added
+- **What a session is for, and where it is** (DEV-1916). The Session tab's panel
+  shows the purpose, step, progress and next action that the agent reports, and how
+  old that is. It fades after 15 minutes. You can write the purpose yourself, and
+  leave it empty to get the agent's back. Needs an agent that sends `agent.status`,
+  as Locus does from its next release.
+
 ## [0.18.0] - 2026-12-27
 
 ### Added

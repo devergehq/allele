@@ -237,6 +237,10 @@ impl LineFeed {
         }
 
         for mut event in events {
+            // A subagent's frame is about the subagent, not about the session.
+            if agent.is_some() && matches!(event, RichEvent::AgentStatus { .. }) {
+                continue;
+            }
             if let Some(agent) = &agent {
                 stamp_parent_agent(&mut event, agent.clone());
             }
@@ -578,6 +582,14 @@ mod tests {
     #[test]
     fn a_subagents_prompt_is_not_shown_as_yours() {
         let line = r#"{"type":"user","message":{"role":"user","content":"look into it"}}"#;
+        let mut feeds = LineFeeds::new(AgentKind::Claude);
+        assert!(feeds.apply("agent-a1.jsonl", line).is_empty());
+        assert_eq!(feeds.apply("", line).len(), 1);
+    }
+
+    #[test]
+    fn a_subagents_status_is_not_the_sessions() {
+        let line = r#"{"type":"attachment","attachment":{"type":"hook_success","stdout":"{\"agent.status\":{\"contract\":\"agent.status/1\"}}"}}"#;
         let mut feeds = LineFeeds::new(AgentKind::Claude);
         assert!(feeds.apply("agent-a1.jsonl", line).is_empty());
         assert_eq!(feeds.apply("", line).len(), 1);

@@ -206,8 +206,17 @@ impl StreamParser {
                 };
                 Some((NoticeKind::HookError, text, None))
             }
-            // Context plumbing — task reminders, skill/agent/MCP listings, hook
-            // success, date changes. Retained by the ledger, rendered nowhere.
+            Attachment::HookSuccess { stdout } => {
+                return match stdout
+                    .as_deref()
+                    .and_then(crate::rich::locus_status::parse_stdout)
+                {
+                    Some(outcome) => ParsedLine::full(vec![RichEvent::AgentStatus { outcome }]),
+                    None => ParsedLine::new(Vec::new(), Coverage::Ignored),
+                };
+            }
+            // Context plumbing — task reminders, skill/agent/MCP listings, date
+            // changes. Retained by the ledger, rendered nowhere.
             Attachment::Other => None,
         };
 
@@ -498,6 +507,27 @@ fn extract_edit_diff(
 mod tests {
     use super::*;
     use crate::rich::locus_status::{FrameOutcome, RejectReason};
+
+    /// The line Claude Code 2.1.358 writes for a hook in an interactive session.
+    #[test]
+    fn a_frame_in_a_transcript_attachment_is_read() {
+        let line = |stdout: &str| {
+            serde_json::json!({ "type": "attachment", "attachment": {
+                "type": "hook_success", "hookName": "PostToolUse:Write",
+                "hookEvent": "PostToolUse", "content": "", "stdout": stdout, "exitCode": 0 } })
+            .to_string()
+        };
+        let frame = r#"{"agent.status":{"contract":"agent.status/1","brief":{"purpose":"Bake"}}}"#;
+        let events = StreamParser::new().feed_line(&line(frame));
+        let [RichEvent::AgentStatus {
+            outcome: FrameOutcome::Accepted(frame),
+        }] = events.as_slice()
+        else {
+            panic!("expected one frame, got {events:?}")
+        };
+        assert_eq!(frame.brief.display_purpose().as_deref(), Some("Bake"));
+        assert!(StreamParser::new().feed_line(&line("all good")).is_empty());
+    }
 
     #[test]
     fn a_picture_in_a_result_never_becomes_text() {

@@ -2372,6 +2372,7 @@ fn session_from_persisted(persisted: &crate::state::PersistedSession) -> Session
     .with_claude_session_id(persisted.claude_session_id.clone());
     session.pinned = persisted.pinned;
     session.comment = persisted.comment.clone();
+    session.purpose = persisted.purpose.clone();
     session.branch_name = persisted.branch_name.clone();
     session.branch_locked = persisted.branch_locked;
     session.origin = persisted.origin.clone();
