@@ -676,7 +676,8 @@ impl RichDocument {
                     id: self.next_id,
                     kind: BlockKind::Thinking { content: thinking },
                     parent_agent_id,
-                    collapsed: true, // collapsed by default
+                    // Open: it says where the work is going (DEV-1936).
+                    collapsed: false,
                     cached_height: None,
                 });
                 Some(id)
@@ -1301,6 +1302,19 @@ mod rail_tests {
             doc.apply_event(says("Done."));
         }
         assert_eq!(doc.left_out_count(), 0);
+    }
+
+    #[test]
+    fn thinking_is_open_until_the_reader_folds_it() {
+        let mut doc = RichDocument::new();
+        let thought = RichEvent::ThinkingBlock {
+            thinking: "First the test, then the fix.".into(),
+            parent_agent_id: None,
+        };
+        let id = doc.apply_event(thought).unwrap();
+        assert!(!collapsed_of(&doc, id));
+        doc.toggle_collapsed(id);
+        assert!(collapsed_of(&doc, id));
     }
 
     #[test]
