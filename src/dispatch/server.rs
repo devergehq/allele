@@ -101,6 +101,9 @@ pub enum AnswerOutcome {
     NeedsControl,
     /// The session is gone.
     Gone,
+    /// Its terminal doesn't show the menu that was answered. Nothing was
+    /// typed. Only an answer from a panel gets this one (DEV-1920).
+    NotOnScreen,
 }
 
 impl AnswerOutcome {
@@ -112,6 +115,9 @@ impl AnswerOutcome {
             Self::Stale => Some("had already moved on from that prompt, so nothing was sent"),
             Self::NeedsControl => Some("hasn't given this Mac control, so it can't answer"),
             Self::Gone => Some("no longer has this session"),
+            Self::NotOnScreen => {
+                Some("isn't showing that menu, so nothing was sent. Answer it on its screen")
+            }
         }
     }
 }
@@ -143,7 +149,20 @@ pub enum ConversationCall {
         text: String,
         reply: std::sync::mpsc::Sender<Response>,
     },
+    /// What the side panel shows of a session (DEV-1920).
+    Panel {
+        session_id: String,
+        reply: std::sync::mpsc::Sender<Option<PanelFacts>>,
+    },
+    /// An answer given in that panel.
+    AnswerPanel {
+        session_id: String,
+        answer: PanelAnswer,
+        reply: std::sync::mpsc::Sender<AnswerOutcome>,
+    },
 }
+
+pub use crate::session_panel::facts::{PanelAnswer, PanelFacts};
 
 /// File name of the control socket under `<root>/.allele`.
 const SOCKET_NAME: &str = "control.sock";

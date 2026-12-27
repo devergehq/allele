@@ -1,14 +1,13 @@
 //! The line above the message field that says what the session is doing
 //! (DEV-1930).
 
-use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 
 use crate::catch_up::facts::{duration_short, TerminalAsk, WantsNow};
 use crate::icon::{icon, name as icons};
 use crate::theme::theme;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Working {
     pub text: String,
     /// When it began to work (Unix seconds). `None` while it waits for a
@@ -55,7 +54,13 @@ impl Working {
     }
 
     /// `stop` is what stops it, drawn at the end of the line while it works.
-    pub(super) fn render(&self, now: u64, font_size: f32, stop: Stateful<Div>) -> AnyElement {
+    /// `None` for a session on another Mac, which can't be stopped from here.
+    pub(super) fn render(
+        &self,
+        now: u64,
+        font_size: f32,
+        stop: Option<Stateful<Div>>,
+    ) -> AnyElement {
         let colour = if self.since.is_some() {
             theme().text_secondary
         } else {
@@ -112,7 +117,7 @@ impl Working {
                     .child(time)
             }))
             .child(div().flex_1())
-            .when(self.since.is_some(), |d| d.child(stop))
+            .children(stop.filter(|_| self.since.is_some()))
             .into_any_element()
     }
 }

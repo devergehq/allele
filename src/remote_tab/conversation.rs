@@ -64,9 +64,7 @@ impl Lock {
             }
             Lock::NotConnected => format!("Not connected to {host}. You can send once it's back."),
             Lock::Sending => "Sending…".into(),
-            Lock::Blocked => {
-                "It's waiting on you above. Answer that before sending a prompt.".into()
-            }
+            Lock::Blocked => "It's waiting on you. Answer that before sending a prompt.".into(),
             Lock::Working => "It's working. You can send when it finishes.".into(),
         }
     }
@@ -141,15 +139,19 @@ pub enum ConversationEvent {
 }
 
 pub struct ConversationPane {
-    conversation: RemoteConversation,
-    host_name: SharedString,
+    pub(super) conversation: RemoteConversation,
+    pub(super) host_name: SharedString,
     font_size: f32,
     tool_visibility: std::collections::HashMap<String, bool>,
-    rich: Entity<RichView>,
+    pub(super) rich: Entity<RichView>,
     feeds: Option<LineFeeds>,
     compose: Entity<ComposeBar>,
     /// The host said, in its hello, that this Mac holds `control`.
-    can_control: bool,
+    pub(super) can_control: bool,
+    /// Whether the side panel belongs on screen: this tab is, the user wants
+    /// the panel and there is room.
+    pub(super) panel_shown: bool,
+    pub(super) panel_ui: crate::session_panel::draw::Ui,
     /// The text of a prompt on its way, put back if it does not go.
     sending: Option<String>,
     notice: Option<(SharedString, Instant)>,
@@ -207,10 +209,12 @@ impl ConversationPane {
             cx.spawn(async move |this, cx| loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 let working = this.update(cx, |v, cx| {
-                    let working = v
-                        .conversation
-                        .status()
-                        .is_some_and(|s| matches!(s.facts.wants, WantsNow::Working { .. }));
+                    v.watch_panel(cx);
+                    // How old it is, too, once it is.
+                    let working = v.conversation.live_until().is_some()
+                        || v.conversation
+                            .status()
+                            .is_some_and(|s| matches!(s.facts.wants, WantsNow::Working { .. }));
                     if working {
                         cx.notify();
                     }
@@ -236,6 +240,8 @@ impl ConversationPane {
             feeds: None,
             compose,
             can_control: false,
+            panel_shown: false,
+            panel_ui: Default::default(),
             sending: None,
             notice: None,
             _redraw: redraw,
@@ -285,6 +291,17 @@ impl ConversationPane {
         self.can_control = can_control;
     }
 
+    pub fn show_panel(&mut self, shown: bool, cx: &App) {
+        self.panel_shown = shown;
+        self.watch_panel(cx);
+    }
+
+    /// The host gathers for the panel only while somebody can see it.
+    fn watch_panel(&self, cx: &App) {
+        let seen = self.panel_shown && cx.active_window().is_some();
+        self.conversation.watch_panel(seen);
+    }
+
     pub fn phase(&self) -> ConversationPhase {
         self.conversation.phase()
     }
@@ -297,7 +314,7 @@ impl ConversationPane {
         self.compose.read(cx).focus_handle(cx)
     }
 
-    fn show_notice(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+    pub(super) fn show_notice(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.notice = Some((text.into(), Instant::now()));
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(NOTICE_FOR).await;
@@ -315,6 +332,11 @@ impl ConversationPane {
             self.apply(feed, cx);
         }
         for (_, outcome) in self.conversation.take_answers() {
+            if let Some(complaint) = outcome.complaint() {
+                self.show_notice(format!("{} {complaint}.", self.host_name), cx);
+            }
+        }
+        for outcome in self.conversation.take_panel_answers() {
             if let Some(complaint) = outcome.complaint() {
                 self.show_notice(format!("{} {complaint}.", self.host_name), cx);
             }
@@ -357,9 +379,9 @@ impl ConversationPane {
                         cx,
                     );
                 }
-                Feed::Line { file, text } => {
+                Feed::Line { file, text, sender } => {
                     let feeds = self.feeds.get_or_insert_with(|| LineFeeds::new(agent));
-                    events.extend(feeds.apply(&file, &text));
+                    events.extend(feeds.apply(&file, &text, sender));
                 }
             }
         }
@@ -410,7 +432,7 @@ impl ConversationPane {
         cx.notify();
     }
 
-    fn answer(&mut self, allow: bool, cx: &mut Context<Self>) {
+    pub(super) fn answer(&mut self, allow: bool, cx: &mut Context<Self>) {
         let Some(prompt_id) = self.conversation.status().and_then(|s| s.prompt_id) else {
             return;
         };
@@ -464,6 +486,13 @@ impl ConversationPane {
                 true,
             ),
         };
+        let text = match self.conversation.live_until() {
+            Some(at) => format!(
+                "{text} This is from {}.",
+                crate::decisions::ago(gather::epoch_secs(at))
+            ),
+            None => text,
+        };
         Some(
             div()
                 .flex()
@@ -504,6 +533,15 @@ impl Render for ConversationPane {
         self.compose
             .update(cx, |bar, cx| bar.set_lock(lock_text, cx));
         let font_size = self.font_size;
+        // The panel says what the rows around the conversation would.
+        let panel = self.render_side_panel(cx);
+        let around = panel.is_none();
+        let live = self.conversation.phase() == ConversationPhase::Live;
+        // The host's own words. An old one would count on for ever.
+        let working = self.conversation.panel().and_then(|facts| facts.working);
+        let working = working.filter(|_| live && !around);
+        self.rich
+            .update(cx, |rich, cx| rich.set_working(working, cx));
 
         let caption = div()
             .text_size(px(11.5))
@@ -525,6 +563,7 @@ impl Render for ConversationPane {
                 .facts
                 .changes
                 .as_ref()
+                .filter(|_| around)
                 .and_then(|c| parts::change_summary(c, working))
             {
                 bottom = bottom.child(summary);
@@ -532,9 +571,15 @@ impl Render for ConversationPane {
             }
             // Finished wants nothing, and says so by leaving the row out,
             // as the pop-over does.
-            if !matches!(status.facts.wants, WantsNow::Nothing { .. }) {
+            let in_panel = matches!(
+                status.facts.wants,
+                WantsNow::Permission { .. }
+                    | WantsNow::TerminalOnly { .. }
+                    | WantsNow::Working { .. }
+            );
+            let wants = !matches!(status.facts.wants, WantsNow::Nothing { .. });
+            if wants && (around || !in_panel) {
                 let actions = self.actions(cx);
-                let live = self.conversation.phase() == ConversationPhase::Live;
                 // View only, or not connected: the row reads, but offers only
                 // the screen, which works either way.
                 let actions = if self.can_control && live {
@@ -582,23 +627,22 @@ impl Render for ConversationPane {
                     .child(text.clone())
             });
 
-        div()
-            .id("remote-conversation")
+        let conversation = div()
             .flex_1()
-            .min_h(px(0.0))
+            .min_w_0()
+            .h_full()
             .flex()
             .flex_col()
-            .bg(theme().bg_base)
-            .children(self.render_banner(cx))
-            .children(notice)
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .px(px(12.0))
-                    .pt(px(10.0))
-                    .pb(px(4.0))
-                    .child(framed(font_size, top)),
-            )
+            .when(around, |d| {
+                d.child(
+                    div()
+                        .flex_shrink_0()
+                        .px(px(12.0))
+                        .pt(px(10.0))
+                        .pb(px(4.0))
+                        .child(framed(font_size, top)),
+                )
+            })
             .child(
                 div()
                     .flex_1()
@@ -618,7 +662,25 @@ impl Render for ConversationPane {
                         .child(framed(font_size, bottom)),
                 )
             })
-            .child(self.compose.clone())
+            .child(self.compose.clone());
+        div()
+            .id("remote-conversation")
+            .flex_1()
+            .min_h(px(0.0))
+            .flex()
+            .flex_col()
+            .bg(theme().bg_base)
+            .children(self.render_banner(cx))
+            .children(notice)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .flex()
+                    .flex_row()
+                    .child(conversation)
+                    .children(panel),
+            )
     }
 }
 
@@ -708,6 +770,14 @@ mod tests {
         // The host refuses anything it cannot take, so a box that opens a
         // moment early costs nothing.
         assert_eq!(compose_lock(true, true, false, None), None);
+    }
+
+    #[test]
+    fn the_panel_says_why_it_takes_no_answer() {
+        let cannot = |live, control| super::super::panel::cannot_answer(live, control, "Studio");
+        assert_eq!(cannot(true, true), None);
+        assert!(cannot(true, false).unwrap().contains("View only"));
+        assert!(cannot(false, true).unwrap().contains("Not connected"));
     }
 
     #[test]

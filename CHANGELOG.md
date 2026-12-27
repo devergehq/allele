@@ -13,6 +13,18 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+### Added
+- **A session on another Mac shows the same side panel as a local one** (DEV-1920):
+  what needs you, its purpose, what it does now, what it has made and its Floor notices.
+  With control permission you can answer its questions from here. Both Macs need this
+  version for the panel; with an older one you still get the conversation.
+
+### Fixed
+- **Prompts typed by another agent or program are labelled as such in a session on
+  another Mac** (DEV-1920). They showed as if you wrote them.
+- **When the connection to another Mac drops, its conversation says how old it is**
+  (DEV-1920).
+
 ## [0.24.0] - 2026-12-28
 
 ### Added

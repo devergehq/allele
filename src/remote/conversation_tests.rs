@@ -24,6 +24,13 @@
 //! | a prompt with `control` arrives once | `a_prompt_with_control_arrives_once` |
 //! | a prompt without `control` is refused | `a_prompt_from_a_view_only_mac_is_refused_and_never_typed` |
 //! | the host refuses a prompt while blocked | `a_prompt_while_blocked_is_refused_by_the_host` |
+//! | a client that doesn't ask gets no panel | `an_older_viewer_is_never_sent_a_panel` |
+//! | the panel follows the session while watched | `the_panel_is_sent_while_it_is_watched` |
+//! | an answer in the panel needs `control` | `an_answer_in_the_panel_needs_control` |
+//! | an older host's opening still reads | `an_older_hosts_messages_still_read` |
+//! | the client asks again on a new link | `the_viewer_asks_for_the_panel_on_every_link` |
+//! | the client sends an older host nothing new | `an_older_host_is_never_asked_for_a_panel` |
+//! | who sent a prompt crosses the link | `who_sent_a_prompt_crosses_the_link` |
 
 #![cfg(test)]
 
@@ -42,6 +49,8 @@ use crate::catch_up::facts::{CatchUpFacts, TerminalAsk, WantsNow};
 use crate::dispatch::protocol::{ErrorCode, InterruptedSession, Request, Response, SessionState};
 use crate::errors::Result;
 use crate::remote::control::{ControlContext, HostName, RemoteDispatch};
+use crate::remote::conversation_client::{ConversationPhase, RemoteConversation};
+use crate::remote::follow::ScreenLink;
 use crate::remote::listener::{self, Gate};
 use crate::remote::pairing::HostPairing;
 use crate::remote::peers::{PeerPermissions, TrustedPeer};
@@ -55,6 +64,7 @@ use crate::remote::wire::{
 };
 use crate::repositories::fakes::InMemoryPeersRepository;
 use crate::settings::AgentKind;
+use crate::stream::Sender;
 use crate::terminal::mirror::MirrorTerm;
 
 const WAIT: Duration = Duration::from_secs(5);
@@ -127,6 +137,18 @@ fn every_conversation_frame_round_trips_through_json() {
             agent: AgentKind::Claude,
             started_at_ms: 42,
             fresh: true,
+            panel: true,
+        },
+        Frame::WatchPanel { on: true },
+        Frame::ConversationPanel { panel: panel() },
+        Frame::AnswerPanel {
+            answer: PanelAnswer::Menu {
+                prompt_id: 7,
+                option: 1,
+            },
+        },
+        Frame::PanelAnswered {
+            outcome: AnswerOutcome::NotOnScreen,
         },
         Frame::ConversationStatus { status },
         Frame::TranscriptLines {
@@ -136,12 +158,14 @@ fn every_conversation_frame_round_trips_through_json() {
                     end: 0,
                     text: "half".into(),
                     more: true,
+                    sender: None,
                 },
                 WireLine {
                     file: MAIN_FILE.into(),
                     end: 9,
                     text: " a line".into(),
                     more: false,
+                    sender: None,
                 },
             ],
         },
@@ -245,6 +269,7 @@ fn a_line_at_or_before_the_recorded_position_is_dropped() {
         end,
         text: text.into(),
         more: false,
+        sender: None,
     };
     let feed = viewer.lines(vec![wire(10, "one"), wire(20, "two")]);
     assert_eq!(shown(&feed), vec!["one", "two"]);
@@ -266,6 +291,7 @@ fn a_line_over_the_cap_is_left_out_and_the_next_one_shows() {
             end: 0,
             text: piece.clone(),
             more: true,
+            sender: None,
         }]);
         assert!(feed.is_empty(), "piece {i}");
     }
@@ -275,12 +301,14 @@ fn a_line_over_the_cap_is_left_out_and_the_next_one_shows() {
             end: 1_000,
             text: "tail".into(),
             more: false,
+            sender: None,
         },
         WireLine {
             file: MAIN_FILE.into(),
             end: 1_010,
             text: line(2),
             more: false,
+            sender: None,
         },
     ]);
     assert_eq!(shown(&feed), vec![line(2)]);
@@ -331,6 +359,28 @@ struct Sessions {
     looks: Mutex<HashMap<String, SessionLook>>,
     answered: Mutex<Vec<(String, u64, bool)>>,
     prompted: Mutex<Vec<(String, String)>>,
+    panel: Mutex<PanelFacts>,
+    /// How often the panel was asked for.
+    panel_asks: std::sync::atomic::AtomicUsize,
+    panel_answers: Mutex<Vec<PanelAnswer>>,
+}
+
+/// Everything a panel can hold.
+fn panel() -> PanelFacts {
+    serde_json::from_value(serde_json::json!({
+        "purpose": "Bake bread",
+        "ended": false,
+        "working": {"text": "Run the tests", "since": 9},
+        "menu": {"prompt_id": 7, "menu": {"question": "Which?", "options": ["Rye", "Wheat"], "more": 0}},
+        "questions": [{"id": "d1", "session_id": "s-1", "session_label": "bread", "question": "Salt?",
+            "options": ["Yes", "No"], "assumed": 0, "posted_at": 5, "state": "open"}],
+        "made": {
+            "rows": [{"label": "Pull request 1", "value": "Merged", "tone": "Good",
+                "opens": {"Url": "https://github.com/o/r/pull/1"}}],
+            "posts": {"Known": {"count": 1, "newest": [{"id": 1, "kind": "Post", "body": "warm"}]}}
+        }
+    }))
+    .unwrap()
 }
 
 impl Sessions {
@@ -406,6 +456,17 @@ impl ConversationSource for Sessions {
             }
             None => Ok(crate::dispatch::protocol::no_such_session(session_id)),
         }
+    }
+
+    async fn panel(&self, _: &str) -> Result<Option<PanelFacts>> {
+        self.panel_asks
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(Some(self.panel.lock().unwrap().clone()))
+    }
+
+    async fn answer_panel(&self, _: &str, answer: PanelAnswer) -> Result<AnswerOutcome> {
+        self.panel_answers.lock().unwrap().push(answer);
+        Ok(AnswerOutcome::Answered)
     }
 }
 
@@ -546,6 +607,8 @@ struct Viewer {
     answers: Vec<(u64, AnswerOutcome)>,
     prompts: Vec<Response>,
     fresh: Option<bool>,
+    panels: Vec<PanelFacts>,
+    panel_answers: Vec<AnswerOutcome>,
 }
 
 impl Viewer {
@@ -558,6 +621,8 @@ impl Viewer {
             answers: Vec::new(),
             prompts: Vec::new(),
             fresh: None,
+            panels: Vec::new(),
+            panel_answers: Vec::new(),
         }
     }
 
@@ -601,6 +666,8 @@ impl Viewer {
                 self.answers.push((prompt_id, outcome))
             }
             Frame::PromptSent { result } => self.prompts.push(result),
+            Frame::ConversationPanel { panel } => self.panels.push(panel),
+            Frame::PanelAnswered { outcome } => self.panel_answers.push(outcome),
             other => panic!("unexpected frame {other:?}"),
         }
     }
@@ -951,4 +1018,263 @@ async fn a_prompt_while_blocked_is_refused_by_the_host() {
         }
     ));
     assert!(host.sessions.prompted.lock().unwrap().is_empty());
+}
+
+// ── the side panel (DEV-1920) ────────────────────────────────────────────
+
+async fn watch_panel(stream: &mut PeerStream, on: bool) {
+    let frame = Frame::WatchPanel { on };
+    write_frame(&mut stream.send, &frame).await.unwrap();
+}
+
+/// An older Allele ends the stream on a frame it doesn't know.
+#[tokio::test]
+async fn an_older_viewer_is_never_sent_a_panel() {
+    let net = MemNet::new();
+    let host = Host::start(&net);
+    let (_laptop, conn, _control) = host.peer(&net, VIEW).await;
+    let mut viewer = Viewer::new();
+    let mut stream = watch(&conn, None).await;
+    for n in 1..=5 {
+        append_lines(&host.path, n..=n);
+        viewer
+            .until(&mut stream, "a line", |v| v.shown.len() == n as usize)
+            .await;
+        tokio::time::sleep(Duration::from_millis(120)).await;
+    }
+    assert!(viewer.panels.is_empty());
+    let asks = &host.sessions.panel_asks;
+    assert_eq!(asks.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn the_panel_is_sent_while_it_is_watched() {
+    let net = MemNet::new();
+    let host = Host::start(&net);
+    let (_laptop, conn, _control) = host.peer(&net, VIEW).await;
+    let mut viewer = Viewer::new();
+    let mut stream = watch(&conn, None).await;
+    watch_panel(&mut stream, true).await;
+    viewer
+        .until(&mut stream, "a panel", |v| v.panels.len() == 1)
+        .await;
+
+    *host.sessions.panel.lock().unwrap() = panel();
+    viewer
+        .until(&mut stream, "the change", |v| v.panels.len() == 2)
+        .await;
+    assert_eq!(viewer.panels[1], panel());
+
+    // Off: nothing more, and nobody asks the tools either.
+    watch_panel(&mut stream, false).await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let asks = || {
+        let asks = &host.sessions.panel_asks;
+        asks.load(std::sync::atomic::Ordering::SeqCst)
+    };
+    let before = asks();
+    *host.sessions.panel.lock().unwrap() = PanelFacts::default();
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    assert_eq!(asks(), before);
+
+    // Back on screen: sent whole, changed or not.
+    *host.sessions.panel.lock().unwrap() = panel();
+    watch_panel(&mut stream, true).await;
+    viewer
+        .until(&mut stream, "it again", |v| v.panels.len() == 3)
+        .await;
+}
+
+#[tokio::test]
+async fn a_panel_too_large_to_send_leaves_the_conversation_going() {
+    let net = MemNet::new();
+    let host = Host::start(&net);
+    let (_laptop, conn, _control) = host.peer(&net, VIEW).await;
+    let mut viewer = Viewer::new();
+    let mut stream = watch(&conn, None).await;
+    host.sessions.panel.lock().unwrap().purpose = Some("x".repeat(MAX_PEER_FRAME));
+    watch_panel(&mut stream, true).await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    append_lines(&host.path, 1..=2);
+    viewer
+        .until(&mut stream, "the lines", |v| v.shown.len() == 2)
+        .await;
+    assert!(viewer.panels.is_empty());
+}
+
+#[tokio::test]
+async fn an_answer_in_the_panel_needs_control() {
+    let answer = PanelAnswer::Question {
+        id: "d1".into(),
+        choice: 1,
+    };
+    for (permissions, outcome, taken) in [
+        (VIEW, AnswerOutcome::NeedsControl, vec![]),
+        (CONTROL, AnswerOutcome::Answered, vec![answer.clone()]),
+    ] {
+        let net = MemNet::new();
+        let host = Host::start(&net);
+        let (_laptop, conn, _control) = host.peer(&net, permissions).await;
+        let mut viewer = Viewer::new();
+        let mut stream = watch(&conn, None).await;
+        let frame = Frame::AnswerPanel {
+            answer: answer.clone(),
+        };
+        write_frame(&mut stream.send, &frame).await.unwrap();
+        viewer
+            .until(&mut stream, "what came of it", |v| {
+                !v.panel_answers.is_empty()
+            })
+            .await;
+        assert_eq!(viewer.panel_answers, [outcome]);
+        assert_eq!(*host.sessions.panel_answers.lock().unwrap(), taken);
+    }
+}
+
+#[test]
+fn an_older_hosts_messages_still_read() {
+    let open = r#"{"type":"conversation_open","transcript":"abc","agent":"claude",
+        "started_at_ms":1,"fresh":true}"#;
+    let Ok(Frame::ConversationOpen { panel, .. }) = serde_json::from_str(open) else {
+        panic!("not read")
+    };
+    assert!(!panel, "it offers no panel");
+    let lines = r#"{"type":"transcript_lines","lines":[{"file":"","end":3,"text":"{}"}]}"#;
+    let Ok(Frame::TranscriptLines { lines }) = serde_json::from_str(lines) else {
+        panic!("not read")
+    };
+    assert_eq!(lines[0].sender, None);
+    // A newer one may know more about a panel than this one does.
+    let facts: PanelFacts = serde_json::from_str(r#"{"ended":true,"weather":"rain"}"#).unwrap();
+    assert!(facts.ended && facts.made.is_none());
+}
+
+/// The real viewing side, on a link this test holds.
+struct Watching {
+    remote: RemoteConversation,
+    links: tokio::sync::watch::Sender<Option<Arc<ScreenLink>>>,
+}
+
+impl Watching {
+    fn start(conn: Arc<dyn PeerConnection>) -> Self {
+        let (links, rx) = tokio::sync::watch::channel(Some(ScreenLink::over(conn)));
+        let rt = tokio::runtime::Handle::current();
+        let remote = RemoteConversation::open(&rt, rx, "s-1");
+        Self { remote, links }
+    }
+
+    async fn until(&self, what: &str, done: impl Fn(&RemoteConversation) -> bool) {
+        let waited = timeout(WAIT, async {
+            while !done(&self.remote) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        });
+        assert!(waited.await.is_ok(), "timed out: {what}");
+    }
+}
+
+#[tokio::test]
+async fn the_viewer_asks_for_the_panel_on_every_link() {
+    let net = MemNet::new();
+    let host = Host::start(&net);
+    *host.sessions.panel.lock().unwrap() = panel();
+    let (_laptop, conn, _control) = host.peer(&net, CONTROL).await;
+    let watching = Watching::start(conn);
+    // Before the stream is open, as when the tab has just been opened.
+    watching.remote.watch_panel(true);
+    let first = |r: &RemoteConversation| r.panel() == Some(panel());
+    watching.until("the panel", first).await;
+    assert_eq!(watching.remote.live_until(), None);
+
+    watching.links.send_replace(None);
+    let gone = |r: &RemoteConversation| r.phase() == ConversationPhase::Unreachable;
+    watching.until("the link to go", gone).await;
+    assert_eq!(watching.remote.panel(), Some(panel()), "still shown");
+    assert!(watching.remote.live_until().is_some(), "and how old it is");
+
+    host.sessions.panel.lock().unwrap().purpose = Some("Eat bread".into());
+    let (_laptop, conn, _control) = host.peer(&net, CONTROL).await;
+    watching.links.send_replace(Some(ScreenLink::over(conn)));
+    let changed = |r: &RemoteConversation| {
+        r.panel()
+            .is_some_and(|p| p.purpose.as_deref() == Some("Eat bread"))
+    };
+    watching.until("the change", changed).await;
+    assert_eq!(watching.remote.live_until(), None);
+
+    let menu = PanelAnswer::Menu {
+        prompt_id: 7,
+        option: 1,
+    };
+    watching.remote.answer_panel(menu.clone()).unwrap();
+    let taken = |_: &RemoteConversation| !host.sessions.panel_answers.lock().unwrap().is_empty();
+    watching.until("the answer", taken).await;
+    assert_eq!(*host.sessions.panel_answers.lock().unwrap(), [menu]);
+}
+
+#[tokio::test]
+async fn an_older_host_is_never_asked_for_a_panel() {
+    let net = MemNet::new();
+    let (host, laptop) = (net.endpoint(), net.endpoint());
+    let dialled = laptop.dial_mem(host.local_id()).await;
+    let accepted = host.accept().await.unwrap();
+    let watching = Watching::start(dialled);
+    watching.remote.watch_panel(true);
+
+    let mut stream = accepted.accept_stream().await.unwrap();
+    for _ in 0..2 {
+        read(&mut stream).await; // watch_conversation, resume_from
+    }
+    let open = r#"{"type":"conversation_open","transcript":"abc","agent":"claude",
+        "started_at_ms":1,"fresh":true}"#;
+    let open: Frame = serde_json::from_str(open).unwrap();
+    write_frame(&mut stream.send, &open).await.unwrap();
+    let live = |r: &RemoteConversation| r.phase() == ConversationPhase::Live;
+    watching.until("it to be live", live).await;
+
+    watching.remote.watch_panel(false);
+    watching.remote.watch_panel(true);
+    let answer = PanelAnswer::Menu {
+        prompt_id: 1,
+        option: 0,
+    };
+    assert!(watching.remote.answer_panel(answer).is_err());
+    let sent = read_frame_within(&mut stream.recv, MAX_PEER_FRAME);
+    let sent = timeout(Duration::from_millis(400), sent).await;
+    assert!(sent.is_err(), "sent {sent:?}");
+    assert_eq!(watching.remote.panel(), None);
+}
+
+#[test]
+fn who_sent_a_prompt_crosses_the_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let senders = dir.path().join("senders");
+    crate::senders::TEST_DIR.set(Some(senders));
+    let baker = Sender::Program(Some("baker".into()));
+    crate::senders::record("s-1", &baker, "bake it");
+    let path = transcript(dir.path(), "abc");
+    let said = |text: &str| {
+        format!(r#"{{"type":"user","message":{{"role":"user","content":"{text}"}}}}"#) + "\n"
+    };
+    append(&path, &(said("bake it") + &said("eat it")));
+
+    let host = HostTranscript::open(path, None).0;
+    let mut host = host.with_senders(crate::senders::Senders::of("s-1"));
+    crate::senders::TEST_DIR.set(None);
+    let mut viewer = ViewerTranscript::default();
+    viewer.open("abc", 0, true);
+    let mut feeds = crate::transcript::LineFeeds::new(AgentKind::Claude);
+    let mut from = Vec::new();
+    for feed in viewer.lines(read_all(&mut host)) {
+        let Feed::Line { file, text, sender } = feed else {
+            continue;
+        };
+        for event in feeds.apply(&file, &text, sender) {
+            if let crate::transcript::TranscriptEvent::UserPrompt(prompt) = event {
+                from.push((prompt.text, prompt.sender));
+            }
+        }
+    }
+    let expected = [("bake it", baker), ("eat it", Sender::You)];
+    assert_eq!(from, expected.map(|(text, who)| (text.to_string(), who)));
 }

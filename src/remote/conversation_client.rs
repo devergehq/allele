@@ -23,13 +23,15 @@
 //! session.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use tokio::io::AsyncWriteExt;
 use tokio::sync::{mpsc, watch};
 use tokio::time::{sleep, timeout};
 
-use super::conversation::{AnswerOutcome, ConversationStatus, Feed, ViewerTranscript};
+use super::conversation::{
+    AnswerOutcome, ConversationStatus, Feed, PanelAnswer, PanelFacts, ViewerTranscript,
+};
 use super::follow::ScreenLink;
 use super::screen::AbortOnDrop;
 use super::wire::{read_frame_within, write_frame, Frame, MAX_PEER_FRAME};
@@ -70,12 +72,31 @@ pub enum ConversationPhase {
     Unsupported,
 }
 
+impl Shared {
+    fn enter(&mut self, phase: ConversationPhase) {
+        if phase == ConversationPhase::Live {
+            self.live_until = None;
+        } else if self.phase == Some(ConversationPhase::Live) {
+            self.live_until = Some(SystemTime::now());
+        }
+        self.phase = Some(phase);
+    }
+}
+
 #[derive(Default)]
 struct Shared {
     phase: Option<ConversationPhase>,
     transcript: ViewerTranscript,
     agent: Option<AgentKind>,
     status: Option<ConversationStatus>,
+    /// The host's Allele can send what the side panel shows (DEV-1920).
+    panel_offered: bool,
+    /// The panel is on screen here.
+    panel_wanted: bool,
+    panel: Option<PanelFacts>,
+    panel_answers: Vec<AnswerOutcome>,
+    /// When the stream stopped being live, so what is shown is from then.
+    live_until: Option<SystemTime>,
     /// Lines and clears not yet taken by the view, in order.
     feed: Vec<Feed>,
     /// Answers to this tab's Allow / Deny clicks, not yet taken.
@@ -177,6 +198,52 @@ impl RemoteConversation {
             .map_err(|_| AlleleError::Remote("the link to the other Mac isn't keeping up".into()))
     }
 
+    /// What the side panel shows, as last received. `None` from a host whose
+    /// Allele is too old to send it.
+    pub fn panel(&self) -> Option<PanelFacts> {
+        self.lock().panel.clone()
+    }
+
+    /// Whether the host can send what the side panel shows.
+    pub fn offers_panel(&self) -> bool {
+        self.lock().panel_offered
+    }
+
+    /// Say whether the side panel is on screen. The host gathers what it
+    /// shows only meanwhile.
+    pub fn watch_panel(&self, on: bool) {
+        let mut shared = self.lock();
+        if std::mem::replace(&mut shared.panel_wanted, on) == on || !shared.panel_offered {
+            return;
+        }
+        // With no stream open, the next one starts by asking.
+        if let Some(outbox) = &shared.outbox {
+            if outbox.try_send(Frame::WatchPanel { on }).is_err() {
+                shared.panel_wanted = !on; // asked again at the next call
+            }
+        }
+    }
+
+    /// Send an answer given in the side panel. What came of it arrives
+    /// through [`Self::take_panel_answers`].
+    pub fn answer_panel(&self, answer: PanelAnswer) -> Result<()> {
+        if !self.lock().panel_offered {
+            let old = "the other Mac's Allele can't take this answer";
+            return Err(AlleleError::Remote(old.into()));
+        }
+        self.send(Frame::AnswerPanel { answer })
+    }
+
+    pub fn take_panel_answers(&self) -> Vec<AnswerOutcome> {
+        std::mem::take(&mut self.lock().panel_answers)
+    }
+
+    /// When what is shown was last current. `None` while it is, and before
+    /// anything arrived.
+    pub fn live_until(&self) -> Option<SystemTime> {
+        self.lock().live_until
+    }
+
     /// Ticks on everything received and every phase change.
     pub fn ticks(&self) -> watch::Receiver<u64> {
         self.ticks.clone()
@@ -207,7 +274,7 @@ fn update(shared: &Mutex<Shared>, ticks: &watch::Sender<u64>, f: impl FnOnce(&mu
 fn set_phase(shared: &Mutex<Shared>, ticks: &watch::Sender<u64>, phase: ConversationPhase) {
     let mut s = shared.lock().unwrap_or_else(PoisonError::into_inner);
     if s.phase.as_ref() != Some(&phase) {
-        s.phase = Some(phase);
+        s.enter(phase);
         drop(s);
         tick(ticks);
     }
@@ -330,7 +397,14 @@ async fn watch_once(
     if let Some(ended) = apply(opened, shared, ticks) {
         return ended;
     }
-    shared.lock().unwrap_or_else(PoisonError::into_inner).outbox = Some(out_tx);
+    {
+        let mut s = shared.lock().unwrap_or_else(PoisonError::into_inner);
+        if s.panel_offered && s.panel_wanted {
+            // The channel is new, so there is room.
+            let _ = out_tx.try_send(Frame::WatchPanel { on: true });
+        }
+        s.outbox = Some(out_tx);
+    }
 
     loop {
         tokio::select! {
@@ -362,11 +436,16 @@ fn apply(frame: Frame, shared: &Mutex<Shared>, ticks: &watch::Sender<u64>) -> Op
             agent,
             started_at_ms,
             fresh,
+            panel,
         } => update(shared, ticks, |s| {
             let feed = s.transcript.open(&transcript, started_at_ms, fresh);
             s.feed.extend(feed);
             s.agent = Some(agent);
-            s.phase = Some(ConversationPhase::Live);
+            s.enter(ConversationPhase::Live);
+            s.panel_offered = panel;
+            if !panel {
+                s.panel = None;
+            }
         }),
         Frame::ConversationStatus { status } => update(shared, ticks, |s| s.status = Some(status)),
         Frame::TranscriptLines { lines } => update(shared, ticks, |s| {
@@ -382,6 +461,10 @@ fn apply(frame: Frame, shared: &Mutex<Shared>, ticks: &watch::Sender<u64>) -> Op
         }),
         Frame::PermissionAnswered { prompt_id, outcome } => {
             update(shared, ticks, |s| s.answers.push((prompt_id, outcome)))
+        }
+        Frame::ConversationPanel { panel } => update(shared, ticks, |s| s.panel = Some(panel)),
+        Frame::PanelAnswered { outcome } => {
+            update(shared, ticks, |s| s.panel_answers.push(outcome))
         }
         Frame::PromptSent { result } => update(shared, ticks, |s| s.prompts.push(result)),
         Frame::ConversationRefused { message, .. } => {

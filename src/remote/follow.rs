@@ -92,6 +92,16 @@ impl ScreenLink {
         Some(pending)
     }
 
+    /// A link over `conn` with no control stream behind it.
+    #[cfg(test)]
+    pub fn over(conn: Arc<dyn PeerConnection>) -> Arc<Self> {
+        Arc::new(Self {
+            client: ScreenClient::new(Arc::clone(&conn)),
+            outbox: mpsc::channel(1).0,
+            conn,
+        })
+    }
+
     /// Direct or relayed, and the RTT, right now.
     pub fn path(&self) -> Option<PathInfo> {
         self.conn.path()

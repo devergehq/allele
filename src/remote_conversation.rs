@@ -82,7 +82,7 @@ pub(crate) fn check_answer(session: &Session, prompt_id: u64) -> Result<(), Answ
 }
 
 impl AppState {
-    fn find_session(&self, session_id: &str) -> Option<(SessionCursor, &Session)> {
+    pub(crate) fn find_session(&self, session_id: &str) -> Option<(SessionCursor, &Session)> {
         self.projects.iter().enumerate().find_map(|(p, project)| {
             project
                 .sessions

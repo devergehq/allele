@@ -23,6 +23,7 @@
 
 mod actions;
 mod conversation;
+mod panel;
 mod view;
 
 use gpui::Entity;

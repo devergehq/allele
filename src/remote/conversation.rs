@@ -18,6 +18,10 @@
 //!                                       ◄───      permission_answered {prompt_id, outcome}
 //!   send_prompt {text}                  ───►      control? (read now) → type and confirm
 //!                                       ◄───      prompt_sent {result}
+//!   watch_panel {on}                    ───►      only if the open offered it (DEV-1920)
+//!                                       ◄───      conversation_panel {…} (while on, on change)
+//!   answer_panel {answer}               ───►      control? (read now) still asked?
+//!                                       ◄───      panel_answered {outcome}
 //!   close the stream                    ───►      stops
 //! ```
 //!
@@ -66,9 +70,11 @@ use super::control::{allows, Need};
 use super::registry::PeerRegistry;
 use super::screen::AbortOnDrop;
 use super::transport::{PeerConnection, PeerStream};
-use super::wire::{read_frame_within, write_frame, Frame, MAX_PEER_FRAME};
+use super::wire::{encode, read_frame_within, write_body, write_frame, Frame, MAX_PEER_FRAME};
 use crate::dispatch::protocol::{ErrorCode, Response};
 use crate::errors::{AlleleError, Result};
+use crate::senders::Senders;
+use crate::stream::{Prompt, Sender};
 use crate::transcript::RawTail;
 
 /// The name a line's file goes by on the wire: empty for the main transcript,
@@ -113,7 +119,7 @@ const PROMPT_TIMEOUT: Duration = Duration::from_secs(60);
 // Owned by `dispatch::server`, next to `ScreenLookup`: what the foreground
 // drain answers about this Mac's own sessions.
 pub use crate::dispatch::server::{
-    AnswerOutcome, ConversationCall, ConversationStatus, SessionLook,
+    AnswerOutcome, ConversationCall, ConversationStatus, PanelAnswer, PanelFacts, SessionLook,
 };
 
 /// Where the viewing Mac is up to in one transcript.
@@ -142,6 +148,10 @@ pub struct WireLine {
     /// More of this line follows in the next piece for the same file.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub more: bool,
+    /// Who sent this prompt, when the host typed it and wrote that down: the
+    /// line itself doesn't say. On the last piece.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender: Option<Sender>,
 }
 
 fn now_ms() -> u64 {
@@ -175,6 +185,8 @@ pub struct HostTranscript {
     subagents: BTreeMap<String, Option<RawTail>>,
     /// Where the viewing Mac said it was, for subagent files not seen yet.
     resume: BTreeMap<String, u64>,
+    /// Who sent the prompts that this Mac typed.
+    senders: Senders,
 }
 
 impl HostTranscript {
@@ -201,6 +213,7 @@ impl HostTranscript {
                         subagents_dir,
                         subagents: BTreeMap::new(),
                         resume,
+                        senders: Senders::default(),
                     },
                     false,
                 )
@@ -213,10 +226,17 @@ impl HostTranscript {
                     subagents_dir,
                     subagents: BTreeMap::new(),
                     resume: BTreeMap::new(),
+                    senders: Senders::default(),
                 },
                 true,
             ),
         }
+    }
+
+    /// Name the senders of prompts that this Mac typed.
+    pub fn with_senders(mut self, senders: Senders) -> Self {
+        self.senders = senders;
+        self
     }
 
     pub fn id(&self) -> &str {
@@ -286,7 +306,12 @@ impl HostTranscript {
         let mut taken: u64 = 0;
         for line in main.lines {
             taken += line.text.len() as u64;
+            let prompt = Prompt::read(&line.text);
+            let sender = prompt.and_then(|p| self.senders.claim(&p.text));
             push_pieces(&mut lines, MAIN_FILE, line.end, line.text);
+            if let Some(last) = lines.last_mut() {
+                last.sender = sender;
+            }
         }
         self.discover();
         for (name, tail) in self.subagents.iter_mut() {
@@ -316,6 +341,7 @@ pub(super) fn push_pieces(out: &mut Vec<WireLine>, file: &str, end: u64, text: S
             end,
             text,
             more: false,
+            sender: None,
         });
         return;
     }
@@ -331,6 +357,7 @@ pub(super) fn push_pieces(out: &mut Vec<WireLine>, file: &str, end: u64, text: S
             end: if tail.is_empty() { end } else { 0 },
             text: piece.to_string(),
             more: !tail.is_empty(),
+            sender: None,
         });
         rest = tail;
     }
@@ -363,8 +390,12 @@ pub fn frames(lines: Vec<WireLine>) -> Vec<Vec<WireLine>> {
 pub enum Feed {
     /// Start again: forget every line shown so far.
     Clear,
-    /// One complete line from `file`.
-    Line { file: String, text: String },
+    /// One complete line from `file`, and who sent it when the host knows.
+    Line {
+        file: String,
+        text: String,
+        sender: Option<Sender>,
+    },
 }
 
 /// The viewing Mac's record of where it is up to, and pieces of a line
@@ -451,6 +482,7 @@ impl ViewerTranscript {
             out.push(Feed::Line {
                 file: line.file,
                 text,
+                sender: line.sender,
             });
         }
         out
@@ -472,6 +504,13 @@ pub trait ConversationSource: Send + Sync {
 
     /// Type `text` into the session and submit it, as a person would.
     async fn prompt(&self, session_id: &str, text: String) -> Result<Response>;
+
+    /// What the side panel shows. `Ok(None)` when there is no such session.
+    async fn panel(&self, session_id: &str) -> Result<Option<PanelFacts>>;
+
+    /// Take an answer given in the side panel, if the session still waits
+    /// for it.
+    async fn answer_panel(&self, session_id: &str, answer: PanelAnswer) -> Result<AnswerOutcome>;
 }
 
 /// No sessions at all (fixtures).
@@ -489,6 +528,12 @@ impl ConversationSource for NoConversations {
     }
     async fn prompt(&self, _: &str, _: String) -> Result<Response> {
         Err(AlleleError::Remote("no sessions".into()))
+    }
+    async fn panel(&self, _: &str) -> Result<Option<PanelFacts>> {
+        Ok(None)
+    }
+    async fn answer_panel(&self, _: &str, _: PanelAnswer) -> Result<AnswerOutcome> {
+        Ok(AnswerOutcome::Gone)
     }
 }
 
@@ -546,6 +591,25 @@ impl ConversationSource for ConversationQueue {
         self.ask(PROMPT_TIMEOUT, move |reply| ConversationCall::Prompt {
             session_id,
             text,
+            reply,
+        })
+        .await
+    }
+
+    async fn panel(&self, session_id: &str) -> Result<Option<PanelFacts>> {
+        let session_id = session_id.to_string();
+        self.ask(LOOKUP_TIMEOUT, move |reply| ConversationCall::Panel {
+            session_id,
+            reply,
+        })
+        .await
+    }
+
+    async fn answer_panel(&self, session_id: &str, answer: PanelAnswer) -> Result<AnswerOutcome> {
+        let session_id = session_id.to_string();
+        self.ask(LOOKUP_TIMEOUT, move |reply| ConversationCall::AnswerPanel {
+            session_id,
+            answer,
             reply,
         })
         .await
@@ -678,7 +742,7 @@ impl Watch {
         resume: Option<TranscriptCursor>,
     ) -> Option<String> {
         let PeerStream { mut send, recv } = stream;
-        let (mut reader, fresh) = open_transcript(look.transcript.clone(), resume.as_ref());
+        let (mut reader, fresh) = self.open_transcript(look.transcript.clone(), resume.as_ref());
         let open = Frame::ConversationOpen {
             transcript: reader
                 .as_ref()
@@ -687,6 +751,7 @@ impl Watch {
             agent: look.agent,
             started_at_ms: reader.as_ref().map(|r| r.started_at_ms()).unwrap_or(0),
             fresh,
+            panel: true,
         };
         write_frame(&mut send, &open).await.ok()?;
         let mut status = look.status;
@@ -708,7 +773,10 @@ impl Watch {
             while let Ok(frame) = read_frame_within(&mut recv, MAX_PEER_FRAME).await {
                 if matches!(
                     frame,
-                    Frame::AnswerPermission { .. } | Frame::SendPrompt { .. }
+                    Frame::AnswerPermission { .. }
+                        | Frame::SendPrompt { .. }
+                        | Frame::WatchPanel { .. }
+                        | Frame::AnswerPanel { .. }
                 ) && requests_tx.send(frame).await.is_err()
                 {
                     return;
@@ -723,6 +791,9 @@ impl Watch {
         let mut tick = interval(LINE_POLL);
         tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let mut polls: u32 = 0;
+        // What the client's side panel shows, while it is on screen.
+        let mut panel_on = false;
+        let mut panel: Option<PanelFacts> = None;
         loop {
             tokio::select! {
                 _ = tick.tick() => {}
@@ -745,6 +816,17 @@ impl Watch {
                         } else {
                             prompting = Some(self.prompt(text, sent_tx.clone()));
                         }
+                    }
+                    Frame::WatchPanel { on } => {
+                        panel_on = on;
+                        // Sent whole when it comes back on screen.
+                        panel = None;
+                        polls = STATUS_EVERY - 1;
+                    }
+                    Frame::AnswerPanel { answer } => {
+                        let outcome = self.answer_panel(answer).await;
+                        write_frame(&mut send, &Frame::PanelAnswered { outcome }).await.ok()?;
+                        polls = STATUS_EVERY - 1;
                     }
                     _ => {}
                 },
@@ -781,7 +863,7 @@ impl Watch {
                 if look.transcript != transcript {
                     // A `/clear`: a new transcript file. Start again on it.
                     transcript = look.transcript.clone();
-                    reader = open_transcript(transcript.clone(), None).0;
+                    reader = self.open_transcript(transcript.clone(), None).0;
                     let reset = Frame::TranscriptReset {
                         transcript: reader
                             .as_ref()
@@ -802,6 +884,21 @@ impl Watch {
                     .await
                     .ok()?;
                 }
+                // A busy foreground, or no session: the look says so next.
+                let now = match panel_on {
+                    true => self.source.panel(&self.session_id).await.ok().flatten(),
+                    false => None,
+                };
+                if now.is_some() && now != panel {
+                    panel = now.clone();
+                    let frame = now.map(|panel| Frame::ConversationPanel { panel });
+                    // One too large to send must not end the conversation.
+                    match frame.as_ref().map(encode) {
+                        Some(Ok(body)) => write_body(&mut send, &body).await.ok()?,
+                        Some(Err(e)) => tracing::warn!("remote: panel not sent: {e}"),
+                        None => {}
+                    }
+                }
             }
 
             for _ in 0..FRAMES_PER_POLL {
@@ -815,7 +912,7 @@ impl Watch {
                 .ok()?;
                 match batch {
                     Batch::Rewritten => {
-                        let fresh = r.restart();
+                        let fresh = r.restart().with_senders(Senders::of(&self.session_id));
                         let reset = Frame::TranscriptReset {
                             transcript: fresh.id().to_string(),
                             started_at_ms: fresh.started_at_ms(),
@@ -897,17 +994,37 @@ impl Watch {
         );
         outcome
     }
-}
 
-fn open_transcript(
-    path: Option<PathBuf>,
-    cursor: Option<&TranscriptCursor>,
-) -> (Option<HostTranscript>, bool) {
-    match path {
-        Some(path) => {
-            let (r, fresh) = HostTranscript::open(path, cursor);
-            (Some(r), fresh)
+    /// An answer given in the client's side panel: needs `control`, read
+    /// now, like every other answer.
+    async fn answer_panel(&self, answer: PanelAnswer) -> AnswerOutcome {
+        let outcome = if self.permitted(Need::Control) {
+            let taken = self.source.answer_panel(&self.session_id, answer).await;
+            taken.unwrap_or(AnswerOutcome::Stale)
+        } else {
+            AnswerOutcome::NeedsControl
+        };
+        tracing::info!(
+            "remote: {} answered in the panel of {}: {:?}",
+            self.peer.short(),
+            self.session_id,
+            outcome
+        );
+        outcome
+    }
+
+    fn open_transcript(
+        &self,
+        path: Option<PathBuf>,
+        cursor: Option<&TranscriptCursor>,
+    ) -> (Option<HostTranscript>, bool) {
+        match path {
+            Some(path) => {
+                let (r, fresh) = HostTranscript::open(path, cursor);
+                let senders = Senders::of(&self.session_id);
+                (Some(r.with_senders(senders)), fresh)
+            }
+            None => (None, true),
         }
-        None => (None, true),
     }
 }

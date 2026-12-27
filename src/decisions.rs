@@ -778,24 +778,37 @@ impl AppState {
         let note = note_input
             .as_ref()
             .map(|input| input.read(cx).text().to_string());
+        let answered = self.answer_decision_with(id, choice, note, cx);
+        // Cleared only once the answer is taken, so a refused click
+        // (the question expired a moment ago) keeps what was typed.
+        if let Some(input) = note_input.filter(|_| answered) {
+            input.update(cx, |input, cx| input.set_text_silent("", cx));
+        }
+    }
+
+    /// [`Self::answer_decision`] with a note of the caller's. Whether the
+    /// answer was taken.
+    pub(crate) fn answer_decision_with(
+        &mut self,
+        id: &str,
+        choice: usize,
+        note: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let answered = self
             .decisions
             .borrow_mut()
             .book
             .answer(id, choice, note, now_secs());
-        match answered {
+        match &answered {
             Ok(()) => {
-                // Cleared only once the answer is taken, so a refused click
-                // (the question expired a moment ago) keeps what was typed.
-                if let Some(input) = note_input {
-                    input.update(cx, |input, cx| input.set_text_silent("", cx));
-                }
                 self.mark_decisions_dirty();
                 self.sweep_decisions(cx);
             }
             Err(e) => tracing::warn!("decisions: {e}"),
         }
         cx.notify();
+        answered.is_ok()
     }
 
     /// Expire stale questions and send waiting answers to sessions that are

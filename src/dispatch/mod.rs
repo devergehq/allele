@@ -337,6 +337,32 @@ fn spawn_control_loop(
                             .unwrap_or(AnswerOutcome::Gone);
                         let _ = reply.send(outcome);
                     }
+                    ConversationCall::Panel { session_id, reply } => {
+                        let facts = cx
+                            .update(|cx| crate::open_windows::owner(cx, &session_id))
+                            .and_then(|this| {
+                                this.update(cx, |state, cx| state.watched_panel(&session_id, cx))
+                                    .ok()
+                                    .flatten()
+                            });
+                        let _ = reply.send(facts);
+                    }
+                    ConversationCall::AnswerPanel {
+                        session_id,
+                        answer,
+                        reply,
+                    } => {
+                        let outcome = cx
+                            .update(|cx| crate::open_windows::owner(cx, &session_id))
+                            .and_then(|this| {
+                                this.update(cx, |state, cx| {
+                                    state.answer_watched_panel(&session_id, answer, cx)
+                                })
+                                .ok()
+                            })
+                            .unwrap_or(AnswerOutcome::Gone);
+                        let _ = reply.send(outcome);
+                    }
                     // Waits to see the session start on it: answered later.
                     ConversationCall::Prompt {
                         session_id,

@@ -56,7 +56,7 @@
 //!     client → host  watch_conversation { session_id }   first frame; needs view
 //!     client → host  resume_from { cursor? }
 //!     host → client  conversation_refused { code, message }   then the stream ends
-//!                  | conversation_open { transcript, agent, started_at_ms, fresh }
+//!                  | conversation_open { transcript, agent, started_at_ms, fresh, panel? }
 //!     host → client  conversation_status { status }    on open and on change
 //!     host → client  transcript_lines { lines }        complete lines, or pieces
 //!     host → client  transcript_reset { transcript, started_at_ms }
@@ -64,6 +64,10 @@
 //!     host → client  permission_answered { prompt_id, outcome }
 //!     client → host  send_prompt { text }                     needs control
 //!     host → client  prompt_sent { result: <dispatch Response> }
+//!     client → host  watch_panel { on }          only if conversation_open had `panel`
+//!     host → client  conversation_panel { panel }     while watched, on change
+//!     client → host  answer_panel { answer }                  needs control
+//!     host → client  panel_answered { outcome }
 //! ```
 //!
 //! `op` and `result` are `crate::dispatch::protocol`'s own types, nested
@@ -261,6 +265,11 @@ pub enum Frame {
         agent: crate::settings::AgentKind,
         started_at_ms: u64,
         fresh: bool,
+        /// This host can send what the side panel shows, and understands
+        /// `watch_panel`. An Allele from before that ends the stream on a
+        /// frame it doesn't know, so none is sent to one that didn't say.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        panel: bool,
     },
     /// Host → client: what the session is doing and wants, on open and
     /// whenever it changes.
@@ -295,6 +304,23 @@ pub enum Frame {
     /// Host → client: how the prompt went — `prompted` once the session has
     /// visibly started on it, or an error saying why nothing was sent.
     PromptSent { result: Response },
+    /// Client → host, on a conversation stream: its side panel is on screen,
+    /// or no longer (DEV-1920). Only to a host that offered it.
+    WatchPanel { on: bool },
+    /// Host → client: what the side panel shows, when it is first watched
+    /// and whenever it changes. Only to a client that watches it.
+    ConversationPanel {
+        panel: crate::remote::conversation::PanelFacts,
+    },
+    /// Client → host: an answer given in the side panel. Needs `control`,
+    /// read now.
+    AnswerPanel {
+        answer: crate::remote::conversation::PanelAnswer,
+    },
+    /// Host → client: what happened to that answer.
+    PanelAnswered {
+        outcome: crate::remote::conversation::AnswerOutcome,
+    },
     // ── status feed (DEV-1162) ────────────────────────────────────────────
     /// Client → host: send me every session, then every change. Sent again
     /// after a gap, it replaces the subscription with a fresh snapshot.

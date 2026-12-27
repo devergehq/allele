@@ -9,8 +9,8 @@ use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::term::Term;
 use serde_json::Value;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Menu {
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Menu {
     /// The first question.
     pub question: String,
     /// Its options, when one of them answers the whole menu.

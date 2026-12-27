@@ -85,10 +85,13 @@ impl AppState {
         cx.subscribe(
             &view,
             move |this: &mut Self, _view, event: &RemoteTabEvent, cx: &mut Context<Self>| {
-                let action = match event {
-                    RemoteTabEvent::Close => RemoteTabAction::Close(event_key.clone()),
-                };
-                this.pending_action = Some(action.into());
+                match event {
+                    RemoteTabEvent::Close => {
+                        let close = RemoteTabAction::Close(event_key.clone());
+                        this.pending_action = Some(close.into());
+                    }
+                    RemoteTabEvent::TogglePanel => this.toggle_session_panel(),
+                }
                 cx.notify();
             },
         )
@@ -129,7 +132,9 @@ impl AppState {
     /// shown tab's titles, and close tabs with nothing left to show — their
     /// host was unpaired, or a connected host no longer lists the session.
     /// An unreachable host's tabs stay: that is the last-frame overlay.
-    pub(crate) fn settle_remote_tabs(&mut self, cx: &mut Context<Self>) {
+    ///
+    /// `width` is what the tab has: the changes panel is not beside it.
+    pub(crate) fn settle_remote_tabs(&mut self, width: f32, cx: &mut Context<Self>) {
         if self.remote_tabs.is_empty() {
             return;
         }
@@ -156,6 +161,16 @@ impl AppState {
             let (host, label) = self.remote_titles(&key);
             let can_control = self.remote_can_control(key.peer);
             view.update(cx, |v, cx| v.set_titles(&host, &label, can_control, cx));
+        }
+        let (fits, label) = (
+            self.shows_session_panel(width),
+            self.session_panel_label(width),
+        );
+        let shown = self.remote_tabs.shown_key().cloned();
+        for tab in self.remote_tabs.iter() {
+            let on_screen = shown.as_ref() == Some(&tab.key);
+            tab.view
+                .update(cx, |v, cx| v.show_panel(on_screen && fits, label, cx));
         }
     }
 }
@@ -277,7 +292,7 @@ mod tests {
 
         // Nothing in the fixture is paired, as after "Remove machine".
         let count = fx.update(cx, |state, _w, cx| {
-            state.settle_remote_tabs(cx);
+            state.settle_remote_tabs(1500.0, cx);
             state.remote_tabs.iter().count()
         });
         assert_eq!(count, 0);

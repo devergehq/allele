@@ -493,6 +493,8 @@ impl RichView {
                 MouseButton::Left,
                 cx.listener(|_this, _event, _window, cx| cx.emit(RichViewEvent::Stop)),
             );
+        // A conversation without its own message field is another Mac's.
+        let stop = self.compose_visible.then_some(stop);
         Some(working.render(unix.map_or(0, |d| d.as_secs()), self.font_size, stop))
     }
 

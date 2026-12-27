@@ -1195,7 +1195,11 @@ impl Render for AppState {
         self.track_overview_project();
 
         // Hide a remote tab once a local session is selected (DEV-1167).
-        self.settle_remote_tabs(cx);
+        let mut tab_width = f32::from(window.viewport_size().width);
+        if self.sidebar.visible {
+            tab_width -= self.sidebar.width;
+        }
+        self.settle_remote_tabs(tab_width, cx);
 
         if self.capture_ui_requested {
             self.capture_ui_requested = false;
