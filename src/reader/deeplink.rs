@@ -12,6 +12,8 @@
 //! assistant text today, session faces later — may only open files inside the
 //! clone of the session that wrote it, checked against the canonical path at
 //! click time so a symlink planted after the text was written cannot escape.
+//! Outside it, a picture opens in the image app and anything else is only
+//! pointed at in Finder, never opened (DEV-1942).
 
 use std::path::{Path, PathBuf};
 
@@ -271,7 +273,27 @@ impl AppState {
             );
             return;
         };
-        match confine_to_workspace(&root, &path) {
+        let path = with_home(path);
+        let target = confine_to_workspace(&root, &path);
+        if !is_diff {
+            if let Some(file) = target.as_ref().ok().filter(|t| is_picture(t)) {
+                self.platform.shell.open_url(&file.to_string_lossy());
+                return;
+            }
+            if let Some(dir) = target.as_ref().ok().filter(|t| t.is_dir()) {
+                self.platform.shell.reveal_in_files(dir);
+                return;
+            }
+            if target == Err(LinkRefusal::OutsideWorkspace) {
+                self.show_outside(&root.join(&path), cx);
+                return;
+            }
+            if target == Err(LinkRefusal::Missing) && path.is_relative() {
+                self.find_named(root, path, line, session_id.to_string(), cx);
+                return;
+            }
+        }
+        match target {
             Ok(abs) => {
                 self.activate_session_by_id(session_id);
                 if is_diff {
@@ -281,6 +303,65 @@ impl AppState {
             }
             Err(refusal) => self.refuse_link(&path, refusal.reason(), cx),
         }
+    }
+
+    /// A file an agent named outside its clone. Showing a picture runs nothing
+    /// and tells nobody anything; opening other files could.
+    fn show_outside(&mut self, path: &Path, cx: &mut Context<Self>) {
+        // What a symlink leads to decides, not what it is called.
+        let Ok(file) = path.canonicalize() else {
+            self.refuse_link(path, LinkRefusal::Missing.reason(), cx);
+            return;
+        };
+        if is_picture(&file) {
+            self.platform.shell.open_url(&file.to_string_lossy());
+            return;
+        }
+        self.platform.shell.reveal_in_files(&file);
+        self.sync_notice = Some(format!(
+            "\u{201c}{}\u{201d} is outside this session\u{2019}s folder, so it is shown in Finder.",
+            path.display()
+        ));
+        cx.notify();
+    }
+
+    /// Agents often shorten a path to its end, such as `main.rs`. Open the
+    /// one file of the clone that it can be. Looked up away from the UI thread.
+    fn find_named(
+        &mut self,
+        root: PathBuf,
+        path: PathBuf,
+        line: Option<usize>,
+        session: String,
+        cx: &mut Context<Self>,
+    ) {
+        let wanted = path.clone();
+        let look = cx.background_executor().spawn(async move {
+            let files = crate::file_search::collect_files_result(&root).unwrap_or_default();
+            let same = files.into_iter().filter(|file| file.ends_with(&wanted));
+            same.collect::<Vec<_>>()
+        });
+        cx.spawn(async move |this, cx| {
+            let found = look.await;
+            let _ = this.update(cx, |this, cx| match found.as_slice() {
+                [] => this.refuse_link(&path, LinkRefusal::Missing.reason(), cx),
+                // Through the same checks as any other link.
+                [file] => {
+                    let link = DeepLink::File {
+                        project: None,
+                        session: None,
+                        path: file.clone(),
+                        line,
+                    };
+                    this.navigate(link, LinkOrigin::Agent { session }, cx);
+                }
+                several => {
+                    let count = several.len();
+                    this.refuse_link(&path, format!("{count} files here have that name"), cx);
+                }
+            });
+        })
+        .detach();
     }
 
     /// Show why an agent link did not open. Non-modal: the dismissible notice
@@ -382,6 +463,22 @@ impl AppState {
                 });
             }
         }
+    }
+}
+
+/// A picture by its name, and a file. Not SVG: that can hold scripts, and
+/// opens in a browser.
+fn is_picture(path: &Path) -> bool {
+    let ending = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+    let known = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "tiff", "heic"];
+    known.iter().any(|k| ending.eq_ignore_ascii_case(k)) && path.is_file()
+}
+
+/// `~/x` as the shell reads it.
+fn with_home(path: PathBuf) -> PathBuf {
+    match (path.strip_prefix("~"), dirs::home_dir()) {
+        (Ok(rest), Some(home)) => home.join(rest),
+        _ => path,
     }
 }
 
@@ -670,6 +767,102 @@ mod confinement_tests {
         (fx, tmp, clone1, clone2)
     }
 
+    /// Notes what would open, so a test opens nothing on the Mac it runs on.
+    #[derive(Default)]
+    struct Noted(std::sync::Mutex<Vec<String>>);
+
+    impl Noted {
+        fn note(&self, what: String) {
+            self.0.lock().unwrap().push(what);
+        }
+
+        fn all(&self) -> Vec<String> {
+            self.0.lock().unwrap().clone()
+        }
+    }
+
+    impl crate::platform::SystemShell for Noted {
+        fn open_url(&self, url: &str) {
+            self.note(format!("open {url}"));
+        }
+        fn reveal_in_files(&self, path: &Path) {
+            self.note(format!("show {}", path.display()));
+        }
+        fn play_sound(&self, _: &str) {}
+        fn show_fatal_dialog(&self, _: &str, _: &str) {}
+        fn computer_name(&self) -> Option<String> {
+            None
+        }
+    }
+
+    fn noted(fx: &Fixture, cx: &mut gpui::TestAppContext) -> std::sync::Arc<Noted> {
+        let shell = std::sync::Arc::new(Noted::default());
+        let own = shell.clone();
+        fx.update(cx, |state, _w, _cx| state.platform.shell = own);
+        shell
+    }
+
+    #[gpui::test]
+    fn a_picture_opens_in_its_app_and_a_folder_in_finder(cx: &mut gpui::TestAppContext) {
+        let (fx, tmp, clone1, _c2) = fixture(cx);
+        let shell = noted(&fx, cx);
+        let clone1 = clone1.canonicalize().unwrap();
+        let outer = tmp.path().canonicalize().unwrap();
+        fs::write(clone1.join("in.png"), "x").unwrap();
+        fs::write(outer.join("out.PNG"), "x").unwrap();
+        // Called a picture, but it leads to a program.
+        fs::write(outer.join("run.command"), "x").unwrap();
+        std::os::unix::fs::symlink(outer.join("run.command"), clone1.join("trick.png")).unwrap();
+        fx.update(cx, |state, _w, cx| {
+            state.open_deep_link("in.png", agent(), cx);
+            state.open_deep_link(&outer.join("out.PNG").to_string_lossy(), agent(), cx);
+            state.open_deep_link("trick.png", agent(), cx);
+            state.open_deep_link("src/", agent(), cx);
+            state.open_deep_link("https://a.b/c", agent(), cx);
+        });
+        assert_eq!(
+            shell.all(),
+            [
+                format!("open {}", clone1.join("in.png").display()),
+                format!("open {}", outer.join("out.PNG").display()),
+                format!("show {}", outer.join("run.command").display()),
+                format!("show {}", clone1.join("src").display()),
+                "open https://a.b/c".to_string(),
+            ]
+        );
+    }
+
+    #[gpui::test]
+    fn a_shortened_path_opens_the_one_file_it_can_be(cx: &mut gpui::TestAppContext) {
+        let (fx, _tmp, clone1, _c2) = fixture(cx);
+        fs::create_dir_all(clone1.join("deep/a")).unwrap();
+        fs::create_dir_all(clone1.join("deep/b")).unwrap();
+        fs::write(clone1.join("deep/a/only.rs"), "x").unwrap();
+        fs::write(clone1.join("deep/a/twice.rs"), "x").unwrap();
+        fs::write(clone1.join("deep/b/twice.rs"), "x").unwrap();
+        let mut click = |url: &str| {
+            fx.update(cx, |state, _w, cx| {
+                state.sync_notice = None;
+                state.reader.selected_path = None;
+                state.open_deep_link(url, agent(), cx);
+            });
+            cx.run_until_parked();
+            fx.update(cx, |state, _w, _cx| {
+                (
+                    state.reader.selected_path.clone(),
+                    state.reader.reveal_line,
+                    state.sync_notice.clone().unwrap_or_default(),
+                )
+            })
+        };
+        let only = clone1.canonicalize().unwrap().join("deep/a/only.rs");
+        assert_eq!(click("only.rs:7"), (Some(only), Some(7), String::new()));
+        let (opened, _, why) = click("twice.rs");
+        assert!(opened.is_none() && why.contains("2 files"), "{why}");
+        let (opened, _, why) = click("none.rs");
+        assert!(opened.is_none() && why.contains("does not exist"), "{why}");
+    }
+
     fn agent() -> LinkOrigin {
         LinkOrigin::Agent {
             session: "s-1".into(),
@@ -677,8 +870,9 @@ mod confinement_tests {
     }
 
     #[gpui::test]
-    fn an_agent_link_to_etc_hosts_is_refused_with_the_reason_shown(cx: &mut gpui::TestAppContext) {
+    fn an_agent_link_to_etc_hosts_is_only_shown_in_finder(cx: &mut gpui::TestAppContext) {
         let (fx, _tmp, _c1, _c2) = fixture(cx);
+        let shell = noted(&fx, cx);
         let (selected, notice) = fx.update(cx, |state, _w, cx| {
             state.open_deep_link("/etc/hosts", agent(), cx);
             (
@@ -687,7 +881,9 @@ mod confinement_tests {
             )
         });
         assert_eq!(selected, None, "nothing outside the clone is revealed");
-        let notice = notice.expect("a refusal is shown, not dropped");
+        let hosts = Path::new("/etc/hosts").canonicalize().unwrap();
+        assert_eq!(shell.all(), [format!("show {}", hosts.display())]);
+        let notice = notice.expect("the reason is shown");
         assert!(notice.contains("/etc/hosts"), "{notice}");
         assert!(notice.contains("outside this session"), "{notice}");
     }
@@ -716,6 +912,7 @@ mod confinement_tests {
     #[gpui::test]
     fn an_agent_cannot_borrow_another_sessions_clone(cx: &mut gpui::TestAppContext) {
         let (fx, _tmp, _c1, clone2) = fixture(cx);
+        let shell = noted(&fx, cx);
         let url = DeepLink::File {
             project: Some("alpha".into()),
             session: Some("s-2".into()),
@@ -732,6 +929,7 @@ mod confinement_tests {
         });
         assert_eq!(selected, None);
         assert!(notice.is_some());
+        assert!(shell.all().iter().all(|did| did.starts_with("show ")));
     }
 
     #[gpui::test]

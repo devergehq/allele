@@ -20,13 +20,14 @@ use std::hash::{Hash as _, Hasher as _};
 use std::ops::Range;
 use std::rc::Rc;
 
+use super::links;
 use crate::rich::column::{mono_width, prose_width, scroll_x, terminal_prose_width};
 use crate::syntax::{self, HlLine, TokenColors};
 use crate::theme::{theme, with_alpha};
 use gpui::{
-    div, px, AnyElement, App, AppContext as _, Div, ElementId, Font, FontFeatures, FontStyle,
-    FontWeight, Hsla, InteractiveText, IntoElement as _, ParentElement as _, SharedString,
-    Styled as _, StyledText, TextRun, UnderlineStyle, Window,
+    div, px, AnyElement, App, Div, ElementId, Font, FontFeatures, FontStyle, FontWeight, Hsla,
+    IntoElement as _, ParentElement as _, SharedString, Styled as _, StyledText, TextRun,
+    UnderlineStyle, Window,
 };
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
@@ -162,15 +163,7 @@ impl InlineStyle {
         } else {
             None
         };
-        let underline = if self.link {
-            Some(UnderlineStyle {
-                color: Some(theme().accent),
-                thickness: px(1.0),
-                wavy: false,
-            })
-        } else {
-            None
-        };
+        let underline = if self.link { Some(link_line()) } else { None };
         let strikethrough = if self.strike {
             Some(gpui::StrikethroughStyle {
                 color: Some(base_color),
@@ -307,48 +300,87 @@ struct LinkCtx {
 }
 
 impl LinkCtx {
+    /// One line of a code block.
+    fn line(&self, text: SharedString, runs: Vec<TextRun>, files: bool) -> AnyElement {
+        let inline = InlineText {
+            text,
+            runs,
+            links: Vec::new(),
+        };
+        match &self.sink {
+            Some(_) => self.element(with_plain_links(inline, files), false),
+            None => self.element(inline, false),
+        }
+    }
+
     /// Build the text element for `inline`: plain `StyledText` when there is
     /// nothing to click, otherwise an `InteractiveText` whose link ranges
     /// call the sink and show their destination on hover.
-    fn element(&self, inline: InlineText) -> AnyElement {
-        let styled = StyledText::new(inline.text).with_runs(inline.runs);
+    fn element(&self, inline: InlineText, find: bool) -> AnyElement {
         let Some(sink) = self.sink.clone() else {
-            return styled.into_any_element();
+            return StyledText::new(inline.text)
+                .with_runs(inline.runs)
+                .into_any_element();
         };
+        let inline = if find {
+            with_plain_links(inline, true)
+        } else {
+            inline
+        };
+        let styled = StyledText::new(inline.text).with_runs(inline.runs);
         if inline.links.is_empty() {
             return styled.into_any_element();
         }
         let ix = self.serial.get();
         self.serial.set(ix + 1);
         let id = ElementId::Name(format!("md-links-{}-{ix}", self.seed).into());
-        let (ranges, dests): (Vec<_>, Vec<_>) = inline.links.into_iter().unzip();
-        let dests = Rc::new(dests);
-        let click_dests = dests.clone();
-        let tip_ranges = ranges.clone();
-        InteractiveText::new(id, styled)
-            .on_click(ranges, move |range_ix, window, cx| {
-                if let Some(dest) = click_dests.get(range_ix) {
-                    sink(dest, window, cx);
-                }
-            })
-            .tooltip(move |char_ix, _window, cx| {
-                let dest = link_at(&tip_ranges, &dests, char_ix)?;
-                Some(cx.new(|_| crate::SimpleTooltip { text: dest }).into())
-            })
-            .into_any_element()
+        links::live(id, styled, inline.links, sink)
     }
 }
 
-/// The destination of the link covering byte `char_ix`, if any.
-fn link_at(
-    ranges: &[Range<usize>],
-    dests: &[SharedString],
-    char_ix: usize,
-) -> Option<SharedString> {
-    ranges
-        .iter()
-        .position(|r| r.contains(&char_ix))
-        .and_then(|i| dests.get(i).cloned())
+/// Add the addresses, and with `files` the files, that are written out rather
+/// than linked (DEV-1942).
+fn with_plain_links(mut inline: InlineText, files: bool) -> InlineText {
+    for (at, target) in links::find(&inline.text, files) {
+        let taken = |link: &Range<usize>| link.start < at.end && at.start < link.end;
+        if inline.links.iter().any(|(link, _)| taken(link)) {
+            continue;
+        }
+        inline.runs = underlined(inline.runs, &at);
+        inline.links.push((at, target));
+    }
+    inline
+}
+
+/// `runs` with the bytes of `at` in the look of a link.
+fn underlined(runs: Vec<TextRun>, at: &Range<usize>) -> Vec<TextRun> {
+    let mut out = Vec::with_capacity(runs.len() + 2);
+    let mut start = 0;
+    for run in runs {
+        let end = start + run.len;
+        let (from, to) = (at.start.clamp(start, end), at.end.clamp(start, end));
+        for (len, inside) in [(from - start, false), (to - from, true), (end - to, false)] {
+            if len == 0 {
+                continue;
+            }
+            let mut part = TextRun { len, ..run.clone() };
+            if inside {
+                part.color = theme().accent;
+                part.underline = Some(link_line());
+            }
+            out.push(part);
+        }
+        start = end;
+    }
+    out
+}
+
+fn link_line() -> UnderlineStyle {
+    UnderlineStyle {
+        color: Some(theme().accent),
+        thickness: px(1.0),
+        wavy: false,
+    }
 }
 
 /// Accumulates a single paragraph/heading's worth of inline text + runs.
@@ -440,7 +472,7 @@ fn flush_inline(
     let Some(text) = std::mem::replace(inline, InlineBuilder::new(type_style)).finish() else {
         return container;
     };
-    let text = links.element(text);
+    let text = links.element(text, true);
     if list_depth > 0 {
         container.child(list_item_element(
             marker.take(),
@@ -555,8 +587,11 @@ pub fn render(
                 if let Some(text) =
                     std::mem::replace(&mut inline, InlineBuilder::new(type_style)).finish()
                 {
-                    container =
-                        container.child(heading_element(level, links.element(text), type_style));
+                    container = container.child(heading_element(
+                        level,
+                        links.element(text, true),
+                        type_style,
+                    ));
                 }
             }
             Event::Start(Tag::CodeBlock(kind)) => {
@@ -582,6 +617,7 @@ pub fn render(
                     std::mem::take(&mut code_lang),
                     type_style,
                     fence_id(id_seed, &mut fence_ix),
+                    &links,
                 ));
             }
             Event::Start(Tag::List(first_number)) => {
@@ -778,7 +814,7 @@ pub fn render(
     // terminated yet because the assistant is still generating).
     if !inline.is_empty() {
         if let Some(text) = inline.finish() {
-            container = container.child(paragraph_element(links.element(text), type_style));
+            container = container.child(paragraph_element(links.element(text, true), type_style));
         }
     }
 
@@ -790,6 +826,7 @@ pub fn render(
             std::mem::take(&mut code_lang),
             type_style,
             fence_id(id_seed, &mut fence_ix),
+            &links,
         ));
     }
 
@@ -1001,7 +1038,13 @@ fn fence_id(seed: u64, ix: &mut u64) -> ElementId {
     id
 }
 
-fn code_block_element(code: String, lang: String, type_style: TypeStyle, id: ElementId) -> Div {
+fn code_block_element(
+    code: String,
+    lang: String,
+    type_style: TypeStyle,
+    id: ElementId,
+    links: &LinkCtx,
+) -> Div {
     let font_size = type_style.size();
     let code_size = type_style.code_size();
     let trimmed = if code.ends_with('\n') {
@@ -1099,7 +1142,9 @@ fn code_block_element(code: String, lang: String, type_style: TypeStyle, id: Ele
                     div()
                         .flex_shrink_0()
                         .text_size(px(code_size))
-                        .child(StyledText::new(line.text.clone()).with_runs(line.runs.clone())),
+                        // A name in quotes is an import more often than a file to
+                        // open, so code has addresses only.
+                        .child(links.line(line.text.clone(), line.runs.clone(), false)),
                 );
             }
         }
@@ -1113,9 +1158,12 @@ fn code_block_element(code: String, lang: String, type_style: TypeStyle, id: Ele
                     underline: None,
                     strikethrough: None,
                 };
-                content = content.child(div().flex_shrink_0().text_size(px(code_size)).child(
-                    StyledText::new(SharedString::from(line.to_string())).with_runs(vec![run]),
-                ));
+                content = content.child(
+                    div()
+                        .flex_shrink_0()
+                        .text_size(px(code_size))
+                        .child(links.line(line.to_string().into(), vec![run], true)),
+                );
             }
         }
     }
@@ -1220,7 +1268,7 @@ fn table_element(
                     .text_size(px(cell_size))
                     .text_color(theme().text_secondary)
                     .font_weight(FontWeight::BOLD)
-                    .child(links.element(text))
+                    .child(links.element(text, true))
             } else {
                 div().flex_1().min_w_0().px(px(8.0)).py(px(5.0))
             };
@@ -1244,7 +1292,7 @@ fn table_element(
                     .py(px(4.0))
                     .text_size(px(cell_size))
                     .text_color(theme().text_primary)
-                    .child(links.element(text))
+                    .child(links.element(text, true))
             } else {
                 div().flex_1().min_w_0().px(px(8.0)).py(px(4.0))
             };
@@ -1667,14 +1715,14 @@ prose measure and must hang under its own text\n  - nested\n    - deeper\n\n\
         let range = text.links[0].0.clone();
         assert_eq!(&text.text[range.clone()], "Review Desk");
         let (ranges, dests): (Vec<_>, Vec<_>) = text.links.into_iter().unzip();
-        let hovered = link_at(&ranges, &dests, range.start + 3);
+        let hovered = links::link_at(&ranges, &dests, range.start + 3);
         assert_eq!(
             hovered.as_ref().map(|d| d.as_ref()),
             Some("https://evil.example/review-desk?x=1"),
             "hovering the link text shows the whole URL"
         );
         assert_eq!(
-            link_at(&ranges, &dests, 0),
+            links::link_at(&ranges, &dests, 0),
             None,
             "plain text has no tooltip"
         );

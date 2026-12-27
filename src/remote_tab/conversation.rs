@@ -31,7 +31,7 @@ use crate::remote::conversation::Feed;
 use crate::remote::conversation_client::{ConversationPhase, RemoteConversation};
 use crate::rich::column::framed;
 use crate::rich::compose_bar::{ComposeBar, ComposeBarEvent};
-use crate::rich::RichView;
+use crate::rich::{RichView, RichViewEvent};
 use crate::settings::AgentKind;
 use crate::theme::{theme, with_alpha};
 use crate::transcript::{LineFeeds, TranscriptEvent};
@@ -253,12 +253,29 @@ impl ConversationPane {
         let empty =
             format!("Nothing in this conversation yet. It shows here as {host_name} writes it.");
         let visibility = tool_visibility.clone();
-        cx.new(|cx| {
+        let rich = cx.new(|cx| {
             // The id scopes attachment storage, unused without a compose bar.
             RichView::new(cx, String::new(), font_size, visibility, agent)
                 .without_compose()
                 .with_empty_message(empty)
-        })
+        });
+        cx.subscribe(
+            &rich,
+            |this: &mut Self, _rich, event: &RichViewEvent, cx| {
+                let RichViewEvent::OpenLink { url } = event else {
+                    return;
+                };
+                if url.starts_with("https://") || url.starts_with("http://") {
+                    cx.open_url(url);
+                } else {
+                    // The same path here could be another file (DEV-1942).
+                    let text = format!("{url} is on {}, so it can't open here.", this.host_name);
+                    this.show_notice(text, cx);
+                }
+            },
+        )
+        .detach();
+        rich
     }
 
     pub fn set_titles(&mut self, host_name: &str, can_control: bool) {
