@@ -20,6 +20,10 @@ Changes on `master` awaiting the next tagged release.
 - **A pull request is named once in the Session tab** (DEV-1958), where it first
   appears. Claude Code writes the same one over and over, and each used to get a line.
 
+### Changed
+- **Images pasted into the Session tab are numbered and show a preview** (DEV-1959).
+  Claude gets the same numbers, so "look at Image 2" means the same to both of you.
+
 ## [0.20.0] - 2026-12-27
 
 ### Added

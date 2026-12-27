@@ -243,7 +243,11 @@ impl AppState {
                 &entity,
                 |this: &mut Self, _pad, event: &scratch_pad::ScratchPadEvent, cx| match event {
                     scratch_pad::ScratchPadEvent::Send { text, attachments } => {
-                        this.scratch_pad_send(text.clone(), attachments.clone(), cx);
+                        let mentions = attachments
+                            .iter()
+                            .map(|path| format!("@{}", path.to_string_lossy()))
+                            .collect();
+                        this.scratch_pad_send(text.clone(), mentions, cx);
                         this.scratch_pad = None;
                         this.pending_action = Some(SessionAction::FocusActive.into());
                         cx.notify();
@@ -280,12 +284,7 @@ impl AppState {
     /// used to claim the logic was mirrored here while omitting that check —
     /// a doc asserting a mirror that is not there tells the next reader not
     /// to look (DEV-603).
-    fn scratch_pad_send(
-        &mut self,
-        text: String,
-        attachments: Vec<std::path::PathBuf>,
-        cx: &mut Context<Self>,
-    ) {
+    fn scratch_pad_send(&mut self, text: String, mentions: Vec<String>, cx: &mut Context<Self>) {
         let Some(session) = self.active_session() else {
             return;
         };
@@ -321,12 +320,11 @@ impl AppState {
             }
         }
 
-        // Prefix each attachment with `@` so Claude Code treats it as a file
-        // mention (reads the file) rather than literal text.
+        // A line for each attachment. The `@` before its path is what makes
+        // Claude Code read the file rather than take it as text.
         let mut payload = String::new();
-        for p in &attachments {
-            payload.push('@');
-            payload.push_str(&p.to_string_lossy());
+        for mention in &mentions {
+            payload.push_str(mention);
             payload.push('\n');
         }
         payload.push_str(&text);
@@ -525,8 +523,8 @@ impl AppState {
             &view,
             move |this: &mut Self, _v, event: &rich::RichViewEvent, cx| match event {
                 rich::RichViewEvent::Submit { text, attachments } => {
-                    let paths: Vec<PathBuf> = attachments.iter().map(|a| a.path.clone()).collect();
-                    this.scratch_pad_send(text.clone(), paths, cx);
+                    let mentions = attachments.iter().map(|a| a.mention()).collect();
+                    this.scratch_pad_send(text.clone(), mentions, cx);
                     // A menu it opens is drawn only there (DEV-1934).
                     if rich::completion::answers_in_terminal(text) {
                         this.main_tab = MainTab::Claude;

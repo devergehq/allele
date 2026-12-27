@@ -137,6 +137,9 @@ pub struct ComposeBar {
     /// No `Arc<Mutex<...>>` needed. If this field ever gets touched from a
     /// background thread, that invariant breaks.
     attachments: Vec<Attachment>,
+    /// How many images were pasted into this message. One that is taken out
+    /// keeps its number to itself: the text may name the others already.
+    pasted_images: u32,
     /// Attachments that failed to prepare, surfaced inline as dismissable
     /// error chips instead of vanishing silently (DEV-30/79). These are never
     /// submitted — they only inform the user.
@@ -172,6 +175,9 @@ struct PastedChunk {
 /// Line-count threshold at which a paste gets collapsed into a token.
 const LONG_PASTE_THRESHOLD: usize = 20;
 
+/// The side of the square an attached picture's preview fits in.
+const PREVIEW: f32 = 36.0;
+
 impl EventEmitter<ComposeBarEvent> for ComposeBar {}
 
 impl ComposeBar {
@@ -197,6 +203,7 @@ impl ComposeBar {
             font_size,
             session_id,
             attachments: Vec::new(),
+            pasted_images: 0,
             attachment_failures: Vec::new(),
             attachment_error: None,
             clearance: 28.0,
@@ -444,6 +451,8 @@ impl ComposeBar {
             original_name: "loaf.png".into(),
             path: file.into(),
             is_image: true,
+            picture: None,
+            number: None,
         });
     }
 
@@ -769,8 +778,13 @@ impl ComposeBar {
                     // Fall through to any text on the clipboard.
                     continue;
                 }
-                match attachments::save_image(image, &self.session_id) {
+                if self.content.is_empty() && self.attachments.is_empty() {
+                    self.pasted_images = 0;
+                }
+                let number = self.pasted_images + 1;
+                match attachments::save_image(image, &self.session_id, number) {
                     Ok(attachment) => {
+                        self.pasted_images = number;
                         self.attachments.push(attachment);
                         self.attachment_error = None;
                         cx.notify();
@@ -827,6 +841,7 @@ impl ComposeBar {
             return;
         }
         let attachments = std::mem::take(&mut self.attachments);
+        self.pasted_images = 0;
         self.pasted_chunks.clear();
         self.attachment_failures.clear();
         cx.emit(ComposeBarEvent::Submit { text, attachments });
@@ -1605,7 +1620,17 @@ impl Render for ComposeBar {
                     .py(px(4.0))
                     .rounded(px(6.0))
                     .bg(with_alpha(theme().bg_hover, 0.5))
-                    .child(icon(kind_icon, font_size - 2.0, theme().text_secondary))
+                    .child(match &attachment.picture {
+                        Some(picture) => {
+                            super::tool_output::scaled(picture.clone(), (PREVIEW, PREVIEW))
+                                .size(px(PREVIEW))
+                                .object_fit(gpui::ObjectFit::Contain)
+                                .rounded(px(3.0))
+                                .into_any_element()
+                        }
+                        None => icon(kind_icon, font_size - 2.0, theme().text_secondary)
+                            .into_any_element(),
+                    })
                     .child(
                         gpui::div()
                             .text_size(px(font_size - 2.0))
@@ -1977,6 +2002,51 @@ mod tests {
         });
         cx.dispatch_action(Submit);
         assert_eq!(sent.borrow().len(), 2);
+    }
+
+    #[gpui::test]
+    fn pasted_images_are_numbered_within_their_message(cx: &mut gpui::TestAppContext) {
+        let session = format!("test-paste-{}", Uuid::new_v4());
+        let id = session.clone();
+        let (bar, cx) = cx.add_window_view(|_, cx| ComposeBar::new(cx, 13.0, id));
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::RgbImage::new(4, 2)
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        let image = gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes.into_inner());
+        let paste = |cx: &mut gpui::VisualTestContext| {
+            cx.write_to_clipboard(ClipboardItem::new_image(&image));
+            bar.update_in(cx, |bar, window, cx| bar.paste(&Paste, window, cx));
+        };
+        let names = |cx: &mut gpui::VisualTestContext| {
+            bar.read_with(cx, |bar, _| {
+                let names = bar.attachments.iter().map(|a| a.original_name.clone());
+                names.collect::<Vec<_>>()
+            })
+        };
+        paste(cx);
+        paste(cx);
+        assert_eq!(names(cx), ["Image 1", "Image 2"]);
+        bar.read_with(cx, |bar, _| {
+            let second = &bar.attachments[1];
+            assert_eq!(second.picture.as_ref().map(|p| p.width), Some(4));
+            // The agent hears the same number, next to the file.
+            let path = second.path.display();
+            assert_eq!(second.mention(), format!("Image 2: @{path}"));
+        });
+
+        // The text may say "Image 2" by now, so it stays Image 2.
+        bar.update(cx, |bar, cx| {
+            let first = bar.attachments[0].id;
+            bar.remove_attachment(first, cx);
+        });
+        paste(cx);
+        assert_eq!(names(cx), ["Image 2", "Image 3"]);
+
+        bar.update_in(cx, |bar, window, cx| bar.submit(&Submit, window, cx));
+        paste(cx);
+        assert_eq!(names(cx), ["Image 1"], "a new message starts again");
+        attachments::cleanup_session(&session);
     }
 
     #[test]
