@@ -767,6 +767,8 @@ pub struct Session {
     /// The tools the session's own agent runs right now, oldest first: several
     /// can run side by side. Not a subagent's.
     pub running_tools: Vec<PreToolUseContext>,
+    /// How many tokens fit in its context, once Claude Code has said.
+    pub context_window: Option<u64>,
     /// Rich context about what this session is waiting for. Populated from
     /// the hook payload when a Notification fires (AwaitingInput), cleared
     /// when the session transitions to Running or any non-attention state.
@@ -876,6 +878,7 @@ impl Session {
             naming_suggestions: None,
             last_pre_tool_use: None,
             running_tools: Vec::new(),
+            context_window: None,
             attention_context: None,
             remote_control: RemoteControlState::default(),
             startup_status: None,
@@ -952,6 +955,7 @@ impl Session {
             naming_suggestions: None,
             last_pre_tool_use: None,
             running_tools: Vec::new(),
+            context_window: None,
             attention_context: None,
             remote_control: RemoteControlState::default(),
             startup_status: None,
@@ -1113,7 +1117,11 @@ impl Session {
 
     /// Keep [`Session::running_tools`] true to what the agent reports.
     pub fn note_tool_event(&mut self, kind: &str, payload: Option<&crate::hooks::HookPayload>) {
-        let tool = payload.filter(|p| !p.by_subagent).and_then(|p| {
+        let own = payload.filter(|p| !p.by_subagent);
+        if let Some(tokens) = own.and_then(|p| p.context_window) {
+            self.context_window = Some(tokens);
+        }
+        let tool = own.and_then(|p| {
             Some(PreToolUseContext {
                 tool_name: p.tool_name.clone()?,
                 tool_input: p.tool_input.clone(),

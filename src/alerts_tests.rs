@@ -193,6 +193,7 @@ fn hook(id: &str, kind: &str, message: Option<&str>) -> HookEvent {
             tool_name: None,
             tool_input: None,
             by_subagent: false,
+            context_window: None,
         }),
     }
 }

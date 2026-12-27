@@ -176,6 +176,8 @@ if command -v jq >/dev/null 2>&1; then
     # Set when a subagent does this, under the id of the session it works for.
     agent_id=$(printf '%s' "$payload" | jq -r '.agent_id // empty' 2>/dev/null)
 
+    context_window=$(printf '%s' "$payload" | jq -r '.context_window.context_window_size? // empty' 2>/dev/null)
+
     # Construct JSON with only non-empty fields to keep lines compact.
     # All string values go through jq -Rs for proper JSON escaping.
     line=$(printf '{"ts":%s,"kind":"%s"' "$ts" "$kind")
@@ -185,6 +187,10 @@ if command -v jq >/dev/null 2>&1; then
     [ -n "$title" ] && line="$line,\"title\":$(printf '%s' "$title" | jq -Rs .)"
     [ -n "$cwd" ] && line="$line,\"cwd\":$(printf '%s' "$cwd" | jq -Rs .)"
     [ -n "$agent_id" ] && line="$line,\"agent_id\":$(printf '%s' "$agent_id" | jq -Rs .)"
+    case "$context_window" in
+        ''|*[!0-9]*) ;;
+        *) line="$line,\"context_window\":$context_window" ;;
+    esac
     line="$line}"
 
     printf '%s\n' "$line" >> "$out"
@@ -355,6 +361,9 @@ pub struct HookEventLine {
     /// The subagent the event came from, if it was one.
     #[serde(default)]
     pub agent_id: Option<String>,
+    /// How many tokens fit in the context of the agent the event came from.
+    #[serde(default)]
+    pub context_window: Option<u64>,
 }
 
 /// A fully-resolved agent event ready for the main thread to consume.
@@ -386,6 +395,7 @@ pub struct HookPayload {
     pub tool_input: Option<serde_json::Value>,
     /// A subagent did this, not the session's own agent.
     pub by_subagent: bool,
+    pub context_window: Option<u64>,
 }
 
 /// How often the events directory is swept. The poller ticks four times a
@@ -520,6 +530,7 @@ impl EventWatcher {
                                 tool_name: parsed.tool_name,
                                 tool_input: parsed.tool_input,
                                 by_subagent: parsed.agent_id.is_some(),
+                                context_window: parsed.context_window,
                             })
                         } else {
                             None
@@ -928,7 +939,10 @@ mod tests {
             "pre_tool_use",
             r#"{"session_id":"s","tool_name":"Read","agent_id":"a1"}"#,
         );
-        send("pre_tool_use", r#"{"session_id":"s","tool_name":"Read"}"#);
+        send(
+            "pre_tool_use",
+            r#"{"session_id":"s","tool_name":"Read","context_window":{"context_window_size":200000}}"#,
+        );
         send(
             "post_tool_batch",
             r#"{"session_id":"s","tool_calls":[{"tool_response":"a long result"}]}"#,
@@ -942,6 +956,8 @@ mod tests {
             .collect();
         assert_eq!(lines[0].agent_id.as_deref(), Some("a1"));
         assert_eq!(lines[1].agent_id, None);
+        assert_eq!(lines[1].context_window, Some(200_000));
+        assert_eq!(lines[0].context_window, None);
         assert_eq!(lines[2].kind, "post_tool_batch");
         let hooks = build_hooks_json(&receiver_script_path_in(&base));
         assert!(hooks["hooks"]["PostToolBatch"].is_array());

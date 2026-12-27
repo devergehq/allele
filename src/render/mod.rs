@@ -505,7 +505,11 @@ impl AppState {
         let working = self
             .active_session()
             .and_then(crate::rich::working::Working::of_session);
-        view.update(cx, |view, cx| view.set_working(working, cx));
+        let context_window = self.active_session().and_then(|s| s.context_window);
+        view.update(cx, |view, cx| {
+            view.set_working(working, cx);
+            view.set_context_window(context_window, cx);
+        });
         div()
             .size_full()
             .flex()

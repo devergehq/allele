@@ -23,6 +23,7 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
+use crate::rich::vitals::Vitals;
 use crate::senders::Senders;
 use crate::settings::AgentKind;
 use crate::stream::{
@@ -38,6 +39,8 @@ pub enum TranscriptEvent {
     /// tool_result/edit_diff/session_result). Already carries a
     /// `parent_agent_id` stamp for subagent records.
     Rich(RichEvent),
+    /// What the session runs on, when a line said something new about it.
+    Vitals(Vitals),
 }
 
 /// Convert an absolute cwd path into Claude Code's dashed form used as
@@ -176,6 +179,8 @@ pub struct LineFeed {
     emit_live: bool,
     /// Who sent the prompts that Allele typed (DEV-1911).
     senders: Senders,
+    /// What was last said about the session, so only news is passed on.
+    vitals: Vitals,
 }
 
 impl LineFeed {
@@ -186,12 +191,14 @@ impl LineFeed {
             source,
             emit_live,
             senders: Senders::default(),
+            vitals: Vitals::default(),
         }
     }
 
     /// The file was rewritten: forget what the adapter learned from it.
     pub fn restart(&mut self) {
         self.adapter = normalizer_for(self.kind);
+        self.vitals = Vitals::default();
     }
 
     /// Agent id to stamp on emitted events, or `None` for the main transcript.
@@ -226,6 +233,14 @@ impl LineFeed {
         }
 
         let agent = self.agent_id();
+        if let Some(said) = Vitals::read(line).filter(|_| agent.is_none()) {
+            let mut now = self.vitals.clone();
+            now.update(said);
+            if now != self.vitals {
+                self.vitals = now.clone();
+                out.push(TranscriptEvent::Vitals(now));
+            }
+        }
         if let Some(prompt) = Prompt::read(line) {
             // A subagent's prompt was written by Claude, and its Agent call
             // already shows it.

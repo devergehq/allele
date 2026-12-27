@@ -178,6 +178,7 @@ mod tests {
             tool_name: Some("Bash".into()),
             tool_input: Some(serde_json::json!({ "command": "x", "description": name })),
             by_subagent,
+            context_window: None,
         }
     }
 

@@ -19,6 +19,8 @@ pub struct Conversation {
     unindexed: Vec<BlockId>,
     /// The pull requests it names, oldest first.
     pub(super) pull_requests: Vec<String>,
+    /// The model, branch, context and mode it last named.
+    pub vitals: super::vitals::Vitals,
 }
 
 impl Conversation {
@@ -30,6 +32,7 @@ impl Conversation {
             index: NarrativeIndex::new(),
             unindexed: Vec::new(),
             pull_requests: Vec::new(),
+            vitals: Default::default(),
         }
     }
 
