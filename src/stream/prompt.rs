@@ -56,18 +56,52 @@ const FLOOR_LINE: &str = "[From the Floor, the agents' message board. Not from t
 /// (`dispatch::mcp::sender_line`).
 const SESSION_LINE: &str = "[allele] This message is from ";
 
+const PASTE_TAG: &str = "<pasted_content id=\"";
+
 /// `text` without the wrapper Claude Code puts around a paste, when that
 /// wrapper is around all of it. A paste inside a longer message stays.
 pub fn unwrapped(text: &str) -> &str {
     let text = text.trim();
     let inner = || {
-        let (id, rest) = text
-            .strip_prefix("<pasted_content id=\"")?
-            .split_once("\">")?;
+        let (id, rest) = text.strip_prefix(PASTE_TAG)?.split_once("\">")?;
         let rest = rest.strip_suffix(&format!("</pasted_content id=\"{id}\">"))?;
         Some(rest.trim())
     };
     inner().unwrap_or(text)
+}
+
+/// `text` without the tags Claude Code puts around each paste in it. They tell
+/// Claude what was pasted, and mean nothing to a reader (DEV-1962).
+///
+/// Only a pair goes: a tag alone may be something the user wrote.
+fn without_paste_tags(text: &str) -> String {
+    let mut shown = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find(PASTE_TAG) {
+        let (before, tagged) = rest.split_at(at);
+        shown.push_str(before);
+        let pair = || {
+            let (id, after) = tagged[PASTE_TAG.len()..].split_once('"')?;
+            // A long paste can also name the file it was saved to.
+            let (more, after) = after.split_once('>')?;
+            if id.is_empty() || more.contains('\n') {
+                return None;
+            }
+            after.split_once(&format!("</pasted_content id=\"{id}\">"))
+        };
+        match pair() {
+            Some((pasted, after)) => {
+                shown.push_str(pasted.trim_matches('\n'));
+                rest = after;
+            }
+            None => {
+                shown.push_str(PASTE_TAG);
+                rest = &tagged[PASTE_TAG.len()..];
+            }
+        }
+    }
+    shown.push_str(rest);
+    shown.trim().to_string()
 }
 
 impl Sender {
@@ -173,10 +207,9 @@ impl Prompt {
         if self.sender != Sender::You {
             return self;
         }
-        if recorded == Some(Sender::You) {
-            return self;
-        }
-        let Some(sender) = recorded.or_else(|| Sender::from_first_line(&self.text)) else {
+        let sender = recorded.or_else(|| Sender::from_first_line(&self.text));
+        let Some(sender) = sender.filter(|sender| *sender != Sender::You) else {
+            self.text = without_paste_tags(&self.text);
             return self;
         };
         let text = unwrapped(&self.text);
@@ -363,7 +396,36 @@ mod tests {
             format!("{pasted}\nwhat is this?"),
         ] {
             let prompt = Prompt::from(text.as_str()).sent_by(None);
-            assert_eq!((prompt.sender, prompt.text), (Sender::You, text));
+            assert_eq!(prompt.sender, Sender::You);
+            assert!(prompt.text.contains(NOTICE) && prompt.text.contains("what is this?"));
+        }
+    }
+
+    #[test]
+    fn the_tags_around_a_paste_are_not_shown() {
+        let tag = |id: &str, text: &str| {
+            format!("<pasted_content id=\"{id}\">{text}</pasted_content id=\"{id}\">")
+        };
+        let shown = |text: &str| Prompt::from(text).sent_by(None).text;
+
+        let said = "Bake it.\n\nThen slice it.";
+        assert_eq!(shown(&tag("7e30", &format!("\n{said}\n"))), said);
+        let recorded = Prompt::from(tag("7e30", said).as_str()).sent_by(Some(Sender::You));
+        assert_eq!(recorded.text, said);
+
+        // Typed text around two pastes stays where it was.
+        let mixed = format!("one\n{}\ntwo {}\nthree", tag("a1", "\nA\n"), tag("b2", "B"));
+        assert_eq!(shown(&mixed), "one\nA\ntwo B\nthree");
+        let filed = "<pasted_content id=\"c3\" path=\"/x/y.txt\">\nC\n</pasted_content id=\"c3\">";
+        assert_eq!(shown(filed), "C");
+
+        // Not a pair, so perhaps the user's own words.
+        for own in [
+            "what is <pasted_content id=\"9\"> for?",
+            "<pasted_content id=\"9\">x</pasted_content id=\"8\">",
+            "the pasted_content tag",
+        ] {
+            assert_eq!(shown(own), own);
         }
     }
 

@@ -13,6 +13,10 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+### Fixed
+- **Pasted messages show without tags in the Session tab** (DEV-1962). Claude Code
+  puts `pasted_content` tags around pasted text for Claude; they are no longer shown.
+
 ## [0.20.0] - 2026-12-27
 
 ### Added
