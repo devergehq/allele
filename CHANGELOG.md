@@ -13,6 +13,17 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+### Changed
+
+- **The conversation reads like the terminal** (DEV-1909). It uses the terminal's
+  typeface, size and line height, with one empty line between blocks, and follows
+  the font size setting while open.
+
+### Fixed
+
+- Bold text and headings are bold again in the conversation and in Reader
+  previews (DEV-1909).
+
 ## [0.17.0] - 2026-12-26
 
 ### Changed

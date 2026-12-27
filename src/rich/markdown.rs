@@ -5,7 +5,7 @@
 //! sibling divs. Inline elements (bold, italic, inline code, links) become
 //! `TextRun`s inside a `StyledText` line.
 //!
-//! Pure function: `render(content, streaming, font_size, id_seed, links) -> Div`.
+//! Pure function: `render(content, streaming, type_style, id_seed, links) -> Div`.
 //! No memoisation, no `Window` parameter — fonts are constructed inline.
 //!
 //! Links are inert unless the caller passes a [`LinkSink`]. With one, each
@@ -20,7 +20,7 @@ use std::hash::{Hash as _, Hasher as _};
 use std::ops::Range;
 use std::rc::Rc;
 
-use crate::rich::column::{mono_width, prose_width, scroll_x};
+use crate::rich::column::{mono_width, prose_width, scroll_x, terminal_prose_width};
 use crate::syntax::{self, HlLine, TokenColors};
 use crate::theme::{theme, with_alpha};
 use gpui::{
@@ -38,9 +38,69 @@ const MONO_FAMILY: &str = crate::theme::FONT_MONO;
 /// against this — a heading that does not clear it separates nothing.
 const PARAGRAPH_GAP: f32 = 8.0;
 
+/// The Reader's body face. Named, not left empty: an empty name resolves to
+/// GPUI's fallback, which is this same face but only ever its regular weight,
+/// so bold text lost its bold (DEV-1909).
+const DOCUMENT_FAMILY: &str = "Helvetica";
+
+/// How a render is set: the face and the space around each block.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TypeStyle {
+    /// A previewed file in the Reader: proportional, headings in larger sizes.
+    Document { size: f32 },
+    /// The conversation: the terminal's face, size and line height, with one
+    /// empty line between blocks (DEV-1909).
+    ///
+    /// Every block keeps half a line above and below itself, so any two of
+    /// them are a full line apart, whichever kinds they are and whether or not
+    /// they come from the same message.
+    Terminal { size: f32 },
+}
+
+impl TypeStyle {
+    fn size(self) -> f32 {
+        match self {
+            Self::Document { size } | Self::Terminal { size } => size,
+        }
+    }
+
+    /// Half a line in the conversation; `document` pixels in the Reader.
+    fn margin(self, document: f32) -> f32 {
+        match self {
+            Self::Document { .. } => document,
+            Self::Terminal { size } => half_line(size),
+        }
+    }
+
+    /// Code and tables: a point smaller in the Reader, on the grid in the
+    /// conversation.
+    fn code_size(self) -> f32 {
+        match self {
+            Self::Document { size } => size - 1.0,
+            Self::Terminal { size } => size,
+        }
+    }
+
+    fn measure(self) -> gpui::Pixels {
+        match self {
+            Self::Document { size } => prose_width(size),
+            Self::Terminal { size } => terminal_prose_width(size),
+        }
+    }
+
+    fn is_terminal(self) -> bool {
+        matches!(self, Self::Terminal { .. })
+    }
+}
+
+/// Half the empty line between two blocks of the conversation.
+pub fn half_line(font_size: f32) -> f32 {
+    crate::terminal::line_height(font_size) / 2.0
+}
+
 fn body_font(bold: bool, italic: bool) -> Font {
     Font {
-        family: "".into(),
+        family: DOCUMENT_FAMILY.into(),
         weight: if bold {
             FontWeight::BOLD
         } else {
@@ -86,13 +146,13 @@ struct InlineStyle {
 }
 
 impl InlineStyle {
-    fn to_run(self, len: usize, base_color: Hsla) -> TextRun {
+    fn to_run(self, len: usize, base_color: Hsla, type_style: TypeStyle) -> TextRun {
         let color = if self.link {
             theme().accent
         } else {
             base_color
         };
-        let font = if self.code {
+        let font = if self.code || type_style.is_terminal() {
             mono_font(self.bold, self.italic)
         } else {
             body_font(self.bold, self.italic)
@@ -293,6 +353,7 @@ fn link_at(
 
 /// Accumulates a single paragraph/heading's worth of inline text + runs.
 struct InlineBuilder {
+    type_style: TypeStyle,
     text: String,
     runs: Vec<TextRun>,
     style: InlineStyle,
@@ -302,8 +363,9 @@ struct InlineBuilder {
 }
 
 impl InlineBuilder {
-    fn new() -> Self {
+    fn new(type_style: TypeStyle) -> Self {
         Self {
+            type_style,
             text: String::new(),
             runs: Vec::new(),
             style: InlineStyle::default(),
@@ -333,7 +395,8 @@ impl InlineBuilder {
         let start = self.text.len();
         self.text.push_str(segment);
         let len = self.text.len() - start;
-        self.runs.push(self.style.to_run(len, base_color));
+        self.runs
+            .push(self.style.to_run(len, base_color, self.type_style));
     }
 
     fn is_empty(&self) -> bool {
@@ -371,10 +434,10 @@ fn flush_inline(
     inline: &mut InlineBuilder,
     list_depth: usize,
     marker: &mut Option<ListMarker>,
-    font_size: f32,
+    type_style: TypeStyle,
     links: &LinkCtx,
 ) -> Div {
-    let Some(text) = std::mem::replace(inline, InlineBuilder::new()).finish() else {
+    let Some(text) = std::mem::replace(inline, InlineBuilder::new(type_style)).finish() else {
         return container;
     };
     let text = links.element(text);
@@ -383,10 +446,10 @@ fn flush_inline(
             marker.take(),
             list_depth,
             text,
-            font_size,
+            type_style,
         ))
     } else {
-        container.child(paragraph_element(text, font_size))
+        container.child(paragraph_element(text, type_style))
     }
 }
 
@@ -404,7 +467,7 @@ fn flush_inline(
 pub fn render(
     content: &str,
     streaming: bool,
-    font_size: f32,
+    type_style: TypeStyle,
     id_seed: u64,
     link_sink: Option<LinkSink>,
 ) -> Div {
@@ -413,6 +476,7 @@ pub fn render(
         seed: id_seed,
         serial: Cell::new(0),
     };
+    let font_size = type_style.size();
     let base_color = if streaming {
         theme().text_body
     } else {
@@ -426,6 +490,11 @@ pub fn render(
     let parser = Parser::new_ext(content, opts);
 
     let mut container = div().flex().flex_col();
+    if type_style.is_terminal() {
+        container = container
+            .font_family(MONO_FAMILY)
+            .line_height(px(crate::terminal::line_height(font_size)));
+    }
     // Parent containers while inside blockquotes: on BlockQuote start we swap
     // `container` for a fresh body and push the parent here; on end we wrap the
     // body and append it back to the popped parent. Supports nesting.
@@ -436,7 +505,7 @@ pub fn render(
     let mut image_alt = String::new();
     let mut image_dest = String::new();
 
-    let mut inline = InlineBuilder::new();
+    let mut inline = InlineBuilder::new(type_style);
     let mut current_heading: Option<HeadingLevel> = None;
     let mut in_code_block = false;
     let mut code_buffer = String::new();
@@ -464,7 +533,7 @@ pub fn render(
                     &mut inline,
                     list_stack.len(),
                     &mut pending_marker,
-                    font_size,
+                    type_style,
                     &links,
                 );
             }
@@ -474,7 +543,7 @@ pub fn render(
                     &mut inline,
                     list_stack.len(),
                     &mut pending_marker,
-                    font_size,
+                    type_style,
                     &links,
                 );
                 current_heading = Some(level);
@@ -483,9 +552,11 @@ pub fn render(
             Event::End(TagEnd::Heading(_)) => {
                 let level = current_heading.take().unwrap_or(HeadingLevel::H6);
                 inline.style.bold = false;
-                if let Some(text) = std::mem::replace(&mut inline, InlineBuilder::new()).finish() {
+                if let Some(text) =
+                    std::mem::replace(&mut inline, InlineBuilder::new(type_style)).finish()
+                {
                     container =
-                        container.child(heading_element(level, links.element(text), font_size));
+                        container.child(heading_element(level, links.element(text), type_style));
                 }
             }
             Event::Start(Tag::CodeBlock(kind)) => {
@@ -494,7 +565,7 @@ pub fn render(
                     &mut inline,
                     list_stack.len(),
                     &mut pending_marker,
-                    font_size,
+                    type_style,
                     &links,
                 );
                 in_code_block = true;
@@ -509,7 +580,7 @@ pub fn render(
                 container = container.child(code_block_element(
                     std::mem::take(&mut code_buffer),
                     std::mem::take(&mut code_lang),
-                    font_size,
+                    type_style,
                     fence_id(id_seed, &mut fence_ix),
                 ));
             }
@@ -519,13 +590,19 @@ pub fn render(
                     &mut inline,
                     list_stack.len(),
                     &mut pending_marker,
-                    font_size,
+                    type_style,
                     &links,
                 );
+                if list_stack.is_empty() {
+                    container = list_edge(container, type_style);
+                }
                 list_stack.push(first_number);
             }
             Event::End(TagEnd::List(_)) => {
                 list_stack.pop();
+                if list_stack.is_empty() {
+                    container = list_edge(container, type_style);
+                }
             }
             Event::Start(Tag::Item) => {
                 pending_marker = list_marker(&mut list_stack, base_color);
@@ -539,7 +616,7 @@ pub fn render(
                     &mut inline,
                     list_stack.len(),
                     &mut pending_marker,
-                    font_size,
+                    type_style,
                     &links,
                 );
                 pending_marker = None;
@@ -599,12 +676,12 @@ pub fn render(
                     &mut inline,
                     list_stack.len(),
                     &mut pending_marker,
-                    font_size,
+                    type_style,
                     &links,
                 );
                 container = container.child(
                     div()
-                        .my(px(6.0))
+                        .my(px(type_style.margin(6.0)))
                         .h(px(1.0))
                         .bg(with_alpha(theme().text_secondary, 0.25)),
                 );
@@ -616,24 +693,24 @@ pub fn render(
                     &mut inline,
                     list_stack.len(),
                     &mut pending_marker,
-                    font_size,
+                    type_style,
                     &links,
                 );
                 table.start_table();
             }
             Event::End(TagEnd::Table) => {
                 let (header, rows) = table.finish();
-                container = container.child(table_element(header, rows, font_size, &links));
+                container = container.child(table_element(header, rows, type_style, &links));
             }
             Event::Start(Tag::TableHead) => table.start_head(),
             Event::End(TagEnd::TableHead) => table.end_head(),
             Event::Start(Tag::TableRow) => table.start_row(),
             Event::End(TagEnd::TableRow) => table.end_row(),
             Event::Start(Tag::TableCell) => {
-                inline = InlineBuilder::new();
+                inline = InlineBuilder::new(type_style);
             }
             Event::End(TagEnd::TableCell) => {
-                let cell = std::mem::replace(&mut inline, InlineBuilder::new()).finish();
+                let cell = std::mem::replace(&mut inline, InlineBuilder::new(type_style)).finish();
                 table.push_cell(cell);
             }
             // ── Blockquotes ───────────────────────────────────────
@@ -643,7 +720,7 @@ pub fn render(
                     &mut inline,
                     list_stack.len(),
                     &mut pending_marker,
-                    font_size,
+                    type_style,
                     &links,
                 );
                 // Start a fresh body for the quote; remember the parent.
@@ -655,13 +732,13 @@ pub fn render(
                     &mut inline,
                     list_stack.len(),
                     &mut pending_marker,
-                    font_size,
+                    type_style,
                     &links,
                 );
                 let body = std::mem::replace(&mut container, div());
                 let parent = parents.pop().unwrap_or_else(|| div().flex().flex_col());
                 let quoted = div()
-                    .my(px(8.0))
+                    .my(px(quote_margin(type_style)))
                     .pl(px(12.0))
                     .border_l_2()
                     .border_color(with_alpha(theme().text_secondary, 0.4))
@@ -682,7 +759,7 @@ pub fn render(
                     &mut inline,
                     list_stack.len(),
                     &mut pending_marker,
-                    font_size,
+                    type_style,
                     &links,
                 );
                 container = container.child(image_element(
@@ -701,7 +778,7 @@ pub fn render(
     // terminated yet because the assistant is still generating).
     if !inline.is_empty() {
         if let Some(text) = inline.finish() {
-            container = container.child(paragraph_element(links.element(text), font_size));
+            container = container.child(paragraph_element(links.element(text), type_style));
         }
     }
 
@@ -711,7 +788,7 @@ pub fn render(
         container = container.child(code_block_element(
             code_buffer,
             std::mem::take(&mut code_lang),
-            font_size,
+            type_style,
             fence_id(id_seed, &mut fence_ix),
         ));
     }
@@ -720,7 +797,7 @@ pub fn render(
     while let Some(parent) = parents.pop() {
         let body = std::mem::replace(&mut container, div());
         let quoted = div()
-            .my(px(8.0))
+            .my(px(quote_margin(type_style)))
             .pl(px(12.0))
             .border_l_2()
             .border_color(with_alpha(theme().text_secondary, 0.4))
@@ -770,14 +847,31 @@ fn image_element(alt: String, dest: String, font_size: f32) -> Div {
 
 // ── Block builders ────────────────────────────────────────────────
 
-fn paragraph_element(text: AnyElement, font_size: f32) -> Div {
+/// Space between a list and what is around it. Its items sit on consecutive
+/// lines, so in the conversation the list carries the half line, not the item.
+fn list_edge(container: Div, type_style: TypeStyle) -> Div {
+    match type_style {
+        TypeStyle::Document { .. } => container,
+        TypeStyle::Terminal { size } => container.child(div().h(px(half_line(size)))),
+    }
+}
+
+/// The paragraphs inside a quote bring their own half line in the conversation.
+fn quote_margin(type_style: TypeStyle) -> f32 {
+    match type_style {
+        TypeStyle::Document { .. } => 8.0,
+        TypeStyle::Terminal { .. } => 0.0,
+    }
+}
+
+fn paragraph_element(text: AnyElement, type_style: TypeStyle) -> Div {
     // DEV-571: running text wraps at the prose measure, not the block frame.
     // Code blocks and tables deliberately keep the full frame — their width is
     // determined by their content, and clamping them loses information.
     div()
-        .max_w(prose_width(font_size))
-        .py(px(PARAGRAPH_GAP / 2.0))
-        .text_size(px(font_size))
+        .max_w(type_style.measure())
+        .py(px(type_style.margin(PARAGRAPH_GAP / 2.0)))
+        .text_size(px(type_style.size()))
         .child(text)
 }
 
@@ -788,7 +882,14 @@ fn paragraph_element(text: AnyElement, font_size: f32) -> Div {
 /// top-margin separated nothing — hierarchy did not read at all. Top space now
 /// clearly exceeds inter-paragraph space, and stays larger than the bottom, so
 /// a heading binds to the text it introduces rather than to the text above it.
-fn heading_spacing(level: HeadingLevel, font_size: f32) -> (f32, f32, f32) {
+///
+/// The conversation has one size, as the terminal does: bold carries the
+/// heading, and the space around it is the same as around anything else.
+fn heading_spacing(level: HeadingLevel, type_style: TypeStyle) -> (f32, f32, f32) {
+    let font_size = match type_style {
+        TypeStyle::Document { size } => size,
+        TypeStyle::Terminal { size } => return (size, half_line(size), half_line(size)),
+    };
     match level {
         HeadingLevel::H1 => (font_size + 8.0, 22.0, 6.0),
         HeadingLevel::H2 => (font_size + 5.0, 18.0, 5.0),
@@ -799,10 +900,10 @@ fn heading_spacing(level: HeadingLevel, font_size: f32) -> (f32, f32, f32) {
     }
 }
 
-fn heading_element(level: HeadingLevel, text: AnyElement, font_size: f32) -> Div {
-    let (size, top, bottom) = heading_spacing(level, font_size);
+fn heading_element(level: HeadingLevel, text: AnyElement, type_style: TypeStyle) -> Div {
+    let (size, top, bottom) = heading_spacing(level, type_style);
     let text_div = div()
-        .max_w(prose_width(font_size))
+        .max_w(type_style.measure())
         .text_size(px(size))
         .child(text);
 
@@ -900,8 +1001,9 @@ fn fence_id(seed: u64, ix: &mut u64) -> ElementId {
     id
 }
 
-fn code_block_element(code: String, lang: String, font_size: f32, id: ElementId) -> Div {
-    let code_size = font_size - 1.0;
+fn code_block_element(code: String, lang: String, type_style: TypeStyle, id: ElementId) -> Div {
+    let font_size = type_style.size();
+    let code_size = type_style.code_size();
     let trimmed = if code.ends_with('\n') {
         &code[..code.len() - 1]
     } else {
@@ -914,7 +1016,7 @@ fn code_block_element(code: String, lang: String, font_size: f32, id: ElementId)
     // encoding a single bit, with none left over for syntax. Highlighting
     // needs those channels back.
     let mut block = div()
-        .my(px(10.0))
+        .my(px(type_style.margin(10.0)))
         .rounded(px(6.0))
         .bg(with_alpha(theme().bg_raised, 0.6))
         .flex()
@@ -1033,16 +1135,26 @@ fn list_item_element(
     marker: Option<ListMarker>,
     depth: usize,
     text: AnyElement,
-    font_size: f32,
+    type_style: TypeStyle,
 ) -> Div {
+    let font_size = type_style.size();
+    let (gap_above, gap_below) = match type_style {
+        TypeStyle::Document { .. } => (1.0, 1.0),
+        // Without a marker this is a later paragraph of the same item.
+        TypeStyle::Terminal { size } if marker.is_none() => {
+            (crate::terminal::line_height(size), 0.0)
+        }
+        TypeStyle::Terminal { .. } => (0.0, 0.0),
+    };
     // Wide enough for "10." at the body size, so ordered lists do not shift
     // their content column as they pass nine items.
     let marker_w = px(font_size * 1.7);
     let indent = px(depth.saturating_sub(1) as f32 * font_size * 1.2);
 
     div()
-        .max_w(prose_width(font_size))
-        .py(px(1.0))
+        .max_w(type_style.measure())
+        .pt(px(gap_above))
+        .pb(px(gap_below))
         .pl(indent)
         .flex()
         .items_start()
@@ -1067,10 +1179,10 @@ fn list_item_element(
 fn table_element(
     header: Vec<TableCell>,
     rows: Vec<Vec<TableCell>>,
-    font_size: f32,
+    type_style: TypeStyle,
     links: &LinkCtx,
 ) -> Div {
-    let cell_size = font_size - 1.0;
+    let cell_size = type_style.code_size();
 
     // DEV-573: rows are separated by a hairline rule, not by alternating
     // backgrounds. Row parity carries almost no signal at transcript density,
@@ -1082,7 +1194,7 @@ fn table_element(
     let rule = with_alpha(theme().text_faint, 0.35);
 
     let mut table = div()
-        .my(px(8.0))
+        .my(px(type_style.margin(8.0)))
         .w_full()
         .min_w_0()
         .rounded(px(6.0))
@@ -1147,6 +1259,49 @@ fn table_element(
 mod tests {
     use super::*;
 
+    const DOC: TypeStyle = TypeStyle::Document { size: 14.0 };
+    const TERMINAL: TypeStyle = TypeStyle::Terminal { size: 13.0 };
+
+    /// The font of a run in `type_style`, bold or not.
+    fn run_font(type_style: TypeStyle, bold: bool) -> Font {
+        let style = InlineStyle {
+            bold,
+            ..Default::default()
+        };
+        style.to_run(1, theme().text_primary, type_style).font
+    }
+
+    /// DEV-1909: both faces are named. An empty family falls back to a face
+    /// that only ever comes in its regular weight.
+    #[test]
+    fn prose_names_its_face_and_keeps_bold() {
+        assert_eq!(run_font(TERMINAL, false).family, crate::theme::FONT_MONO);
+        assert_eq!(run_font(DOC, false).family, DOCUMENT_FAMILY);
+        for type_style in [TERMINAL, DOC] {
+            assert_eq!(run_font(type_style, true).weight, FontWeight::BOLD);
+            assert_ne!(run_font(type_style, true).family, "");
+        }
+    }
+
+    #[test]
+    fn a_conversation_heading_has_the_size_and_space_of_a_paragraph() {
+        let line = crate::terminal::line_height(13.0);
+        for level in [HeadingLevel::H1, HeadingLevel::H3, HeadingLevel::H6] {
+            let (size, top, bottom) = heading_spacing(level, TERMINAL);
+            assert_eq!(size, 13.0);
+            assert_eq!(top + bottom, line, "one empty line, split in two");
+        }
+        assert_eq!(TERMINAL.margin(PARAGRAPH_GAP) * 2.0, line);
+        assert_eq!(TERMINAL.code_size(), 13.0, "code stays on the grid");
+    }
+
+    #[test]
+    fn the_conversation_setting_leaves_the_reader_alone() {
+        assert_eq!(DOC.margin(PARAGRAPH_GAP / 2.0), 4.0);
+        assert_eq!(DOC.code_size(), 13.0);
+        assert_eq!(DOC.measure(), prose_width(14.0));
+    }
+
     /// A table cell with plain text and no links.
     fn cell(text: &str) -> InlineText {
         InlineText {
@@ -1203,8 +1358,8 @@ fn main() {
 Mid-stream **unterminated
 "#;
         // Streaming = true, then false. Both paths must not panic.
-        let _ = render(sample, true, 14.0, 0, None);
-        let _ = render(sample, false, 14.0, 0, None);
+        let _ = render(sample, true, DOC, 0, None);
+        let _ = render(sample, false, DOC, 0, None);
     }
 
     #[test]
@@ -1219,7 +1374,7 @@ Mid-stream **unterminated
             HeadingLevel::H5,
             HeadingLevel::H6,
         ] {
-            let (_, top, _) = heading_spacing(level, 14.0);
+            let (_, top, _) = heading_spacing(level, DOC);
             assert!(
                 top > PARAGRAPH_GAP,
                 "{level:?} top margin {top} must exceed the {PARAGRAPH_GAP}px paragraph gap"
@@ -1237,7 +1392,7 @@ Mid-stream **unterminated
             HeadingLevel::H5,
             HeadingLevel::H6,
         ] {
-            let (_, top, bottom) = heading_spacing(level, 14.0);
+            let (_, top, bottom) = heading_spacing(level, DOC);
             assert!(
                 top > bottom,
                 "{level:?} must sit closer to what follows it than to what precedes it"
@@ -1256,8 +1411,8 @@ Mid-stream **unterminated
             HeadingLevel::H6,
         ];
         for pair in levels.windows(2) {
-            let (size_a, top_a, _) = heading_spacing(pair[0], 14.0);
-            let (size_b, top_b, _) = heading_spacing(pair[1], 14.0);
+            let (size_a, top_a, _) = heading_spacing(pair[0], DOC);
+            let (size_b, top_b, _) = heading_spacing(pair[1], DOC);
             assert!(size_a >= size_b, "type size must not grow as depth grows");
             assert!(top_a >= top_b, "top margin must not grow as depth grows");
         }
@@ -1286,8 +1441,8 @@ Mid-stream **unterminated
         let plain = "```brainfuck\n+++++[->+++<]\n```\n";
         let untagged = "```\nno language tag\n```\n";
         for sample in [highlighted, plain, untagged] {
-            let _ = render(sample, false, 14.0, 0, None);
-            let _ = render(sample, true, 14.0, 0, None);
+            let _ = render(sample, false, DOC, 0, None);
+            let _ = render(sample, true, DOC, 0, None);
         }
     }
 
@@ -1382,8 +1537,8 @@ Mid-stream **unterminated
 prose measure and must hang under its own text\n  - nested\n    - deeper\n\n\
 1. one\n2. two\n\n- [ ] open\n- [x] done\n\n\
 - loose item\n\n  second paragraph of the same item\n";
-        let _ = render(sample, false, 14.0, 0, None);
-        let _ = render(sample, true, 14.0, 0, None);
+        let _ = render(sample, false, DOC, 0, None);
+        let _ = render(sample, true, DOC, 0, None);
     }
 
     #[test]
@@ -1479,8 +1634,8 @@ prose measure and must hang under its own text\n  - nested\n    - deeper\n\n\
 
     #[test]
     fn empty_input_does_not_panic() {
-        let _ = render("", false, 14.0, 0, None);
-        let _ = render("", true, 14.0, 0, None);
+        let _ = render("", false, DOC, 0, None);
+        let _ = render("", true, DOC, 0, None);
     }
 
     #[test]
@@ -1488,7 +1643,7 @@ prose measure and must hang under its own text\n  - nested\n    - deeper\n\n\
         let _ = render(
             "Just some normal text without any markdown.",
             false,
-            14.0,
+            DOC,
             0,
             None,
         );
@@ -1499,7 +1654,7 @@ prose measure and must hang under its own text\n  - nested\n    - deeper\n\n\
     /// as the URL it really is.
     #[test]
     fn a_link_records_its_text_range_and_full_destination() {
-        let mut b = InlineBuilder::new();
+        let mut b = InlineBuilder::new(TERMINAL);
         let base = theme().text_primary;
         b.push("See ", base);
         b.begin_link("https://evil.example/review-desk?x=1");
@@ -1526,7 +1681,7 @@ prose measure and must hang under its own text\n  - nested\n    - deeper\n\n\
 
     #[test]
     fn a_link_still_streaming_covers_what_has_arrived() {
-        let mut b = InlineBuilder::new();
+        let mut b = InlineBuilder::new(TERMINAL);
         b.begin_link("https://example.com");
         b.push("partial", theme().text_primary);
         let text = b.finish().unwrap();
@@ -1539,8 +1694,8 @@ prose measure and must hang under its own text\n  - nested\n    - deeper\n\n\
         let sink: LinkSink = Rc::new(|_url, _w, _cx| {});
         let md = "A [link](https://example.com) and [file](src/main.rs:10).\n\n\
                   - [item](x)\n\n| a | b |\n|---|---|\n| [c](y) | d |\n\n# [H](z)\n";
-        let _ = render(md, false, 14.0, 0, Some(sink.clone()));
-        let _ = render(md, true, 14.0, 0, Some(sink));
+        let _ = render(md, false, DOC, 0, Some(sink.clone()));
+        let _ = render(md, true, DOC, 0, Some(sink));
     }
 
     #[test]
@@ -1548,10 +1703,10 @@ prose measure and must hang under its own text\n  - nested\n    - deeper\n\n\
         let _ = render(
             "- [ ] open\n- [x] done\n- [ ] another\n",
             false,
-            14.0,
+            DOC,
             0,
             None,
         );
-        let _ = render("- [ ] streaming\n- [x] done\n", true, 14.0, 0, None);
+        let _ = render("- [ ] streaming\n- [x] done\n", true, DOC, 0, None);
     }
 }

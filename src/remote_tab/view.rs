@@ -113,7 +113,6 @@ impl RemoteSessionView {
         host_name: String,
         label: String,
         font_size: f32,
-        transcript_font_size: f32,
         tool_visibility: std::collections::HashMap<String, bool>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -121,13 +120,7 @@ impl RemoteSessionView {
         let (w, h) = TerminalGridElement::measure_cell(window, &mono(), px(font_size));
         let remote = service.open_conversation(peer, &session_id);
         let conversation = cx.new(|cx| {
-            ConversationPane::new(
-                remote,
-                host_name.clone(),
-                transcript_font_size,
-                tool_visibility,
-                cx,
-            )
+            ConversationPane::new(remote, host_name.clone(), font_size, tool_visibility, cx)
         });
         cx.subscribe(
             &conversation,

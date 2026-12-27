@@ -611,7 +611,11 @@ impl AppState {
             // No link sink: a previewed file's links stay inert (DEV-1252
             // confines agent-written links in rich mode only).
             rendered = rendered.child(crate::rich::markdown::render(
-                chunk, false, font_size, ix as u64, None,
+                chunk,
+                false,
+                crate::rich::markdown::TypeStyle::Document { size: font_size },
+                ix as u64,
+                None,
             ));
         }
 

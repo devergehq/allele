@@ -65,9 +65,6 @@ impl AppState {
     ) -> Entity<RemoteSessionView> {
         let (host_name, label) = self.remote_titles(&key);
         let font_size = crate::terminal::clamp_font_size(self.user_settings.font_size);
-        // As the local conversation view: a size up from the terminal's,
-        // never below 15 pt.
-        let transcript_font_size = (self.user_settings.font_size + 2.0).max(15.0);
         let tool_visibility = self.user_settings.tool_visibility.clone();
         let service = self.remote.clone();
         let (peer, session_id) = (key.peer, key.session_id.clone());
@@ -79,7 +76,6 @@ impl AppState {
                 host_name,
                 label,
                 font_size,
-                transcript_font_size,
                 tool_visibility,
                 window,
                 cx,
