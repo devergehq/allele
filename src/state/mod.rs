@@ -101,6 +101,10 @@ pub struct PersistedSession {
     /// Optional user comment displayed as a subtitle on the session row.
     #[serde(default)]
     pub comment: Option<String>,
+    /// What the user says the session is for, in place of what its agent says
+    /// (DEV-1916).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purpose: Option<String>,
     /// Sidebar group name, in the owning project's spelling (DEV-853).
     ///
     /// `serde(default)` so a `state.json` written before groups existed loads
@@ -245,6 +249,7 @@ impl PersistedSession {
             agent_id: session.agent_id.clone(),
             pinned: session.pinned,
             comment: session.comment.clone(),
+            purpose: session.purpose.clone(),
             group: session.group.clone(),
             branch_name: session.branch_name.clone(),
             branch_locked: session.branch_locked,

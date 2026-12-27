@@ -6,7 +6,7 @@
 //! an undocumented API: renaming a phase silently broke this view.
 //!
 //! This module consumes the versioned replacement instead. The contract is
-//! specified in `docs/locus-status-contract.md` and is **owned by Locus**;
+//! specified in `docs/agent-status-contract.md` of `devergehq/locus` and is **owned by Locus**;
 //! Allele implements the consumer side only.
 //!
 //! Three properties matter, and the types below exist to enforce them:
@@ -49,6 +49,9 @@ const MAX_LABEL_CHARS: usize = 24;
 /// Display budget for the free-form detail line.
 const MAX_DETAIL_CHARS: usize = 120;
 
+/// Display budget for each text in `brief`.
+const MAX_BRIEF_CHARS: usize = 200;
+
 // ── Wire types ────────────────────────────────────────────────────
 //
 // Every field but `contract` is optional at every level, and unknown fields are
@@ -73,6 +76,8 @@ pub struct StatusFrame {
     pub session: Session,
     #[serde(default)]
     pub run: Run,
+    #[serde(default)]
+    pub brief: Brief,
     #[serde(default)]
     pub usage: Usage,
 }
@@ -103,6 +108,29 @@ pub struct Run {
     #[serde(default)]
     pub progress: Progress,
     pub detail: Option<String>,
+}
+
+/// What the session is for, and what comes next (DEV-1916).
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+pub struct Brief {
+    pub purpose: Option<String>,
+    pub next: Option<String>,
+}
+
+impl Brief {
+    pub fn display_purpose(&self) -> Option<String> {
+        shown(self.purpose.as_deref(), MAX_BRIEF_CHARS)
+    }
+
+    pub fn display_next(&self) -> Option<String> {
+        shown(self.next.as_deref(), MAX_BRIEF_CHARS)
+    }
+}
+
+/// A producer's text made safe to show, or `None` when nothing is left of it.
+fn shown(raw: Option<&str>, max_chars: usize) -> Option<String> {
+    let clean = sanitise(raw?, max_chars);
+    (!clean.is_empty()).then_some(clean)
 }
 
 /// A producer stage. **`label` is deliberately a string, not an enum.**
@@ -154,17 +182,24 @@ impl Stage {
     /// The label to show, sanitised and truncated. `None` when the stage
     /// carries no displayable label at all.
     pub fn display_label(&self) -> Option<String> {
-        let raw = self.label.as_deref().or(self.id.as_deref())?;
-        let clean = sanitise(raw, MAX_LABEL_CHARS);
-        (!clean.is_empty()).then_some(clean)
+        shown(
+            self.label.as_deref().or(self.id.as_deref()),
+            MAX_LABEL_CHARS,
+        )
+    }
+}
+
+impl Progress {
+    /// What is being counted, sanitised and truncated.
+    pub fn display_label(&self) -> Option<String> {
+        shown(self.label.as_deref(), MAX_LABEL_CHARS)
     }
 }
 
 impl Run {
     /// The detail line to show, sanitised and truncated.
     pub fn display_detail(&self) -> Option<String> {
-        let clean = sanitise(self.detail.as_deref()?, MAX_DETAIL_CHARS);
-        (!clean.is_empty()).then_some(clean)
+        shown(self.detail.as_deref(), MAX_DETAIL_CHARS)
     }
 }
 

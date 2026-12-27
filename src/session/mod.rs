@@ -696,6 +696,8 @@ pub struct Session {
     pub pinned: bool,
     /// Optional user comment displayed as a subtitle on the session row.
     pub comment: Option<String>,
+    /// What the user says the session is for, in place of what its agent says.
+    pub purpose: Option<String>,
     /// Optional group name this session sits under in the sidebar (DEV-853).
     ///
     /// Free text, trimmed, at most [`crate::sidebar::groups::GROUP_NAME_MAX_LEN`]
@@ -859,6 +861,7 @@ impl Session {
             agent_id: None,
             pinned: false,
             comment: None,
+            purpose: None,
             group: None,
             git_dirty_count: None,
             resumable: None,
@@ -933,6 +936,7 @@ impl Session {
             agent_id: None,
             pinned: false,
             comment: None,
+            purpose: None,
             group: None,
             git_dirty_count: None,
             resumable: None,

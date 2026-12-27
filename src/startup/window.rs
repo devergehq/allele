@@ -408,6 +408,7 @@ fn open(cx: &mut App, seed: Seed) -> WindowHandle<AppState> {
                         .with_conversation_choice_explicit(persisted.conversation_choice_explicit);
                         session.pinned = persisted.pinned;
                         session.comment = persisted.comment.clone();
+                        session.purpose = persisted.purpose.clone();
                         session.viewed = catch_up::ViewedMark {
                             at: persisted.last_viewed_at,
                             tree: persisted.viewed_tree.clone(),

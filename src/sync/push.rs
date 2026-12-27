@@ -150,6 +150,7 @@ mod tests {
             agent_id: None,
             pinned: false,
             comment: None,
+            purpose: None,
             group: None,
             branch_name: Some("fix-auth".into()),
             branch_locked: false,

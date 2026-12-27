@@ -67,6 +67,9 @@ pub struct SessionBundleMeta {
     /// Optional user comment shown as a row subtitle.
     #[serde(default)]
     pub comment: Option<String>,
+    /// What the user says the session is for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purpose: Option<String>,
     /// Git branch backing the session (the target rematerializes code from it).
     #[serde(default)]
     pub branch_name: Option<String>,
@@ -133,6 +136,7 @@ impl SessionBundleMeta {
             conversation_choice_explicit: session.conversation_choice_explicit,
             label: session.label.clone(),
             comment: session.comment.clone(),
+            purpose: session.purpose.clone(),
             branch_name: session.branch_name.clone(),
             clone_rel,
             agent_id: session.agent_id.clone(),
@@ -178,6 +182,7 @@ impl SessionBundleMeta {
             agent_id: self.agent_id.clone(),
             pinned: self.pinned,
             comment: self.comment.clone(),
+            purpose: self.purpose.clone(),
             // A pulled session arrives ungrouped (DEV-853). Groups are scoped
             // to one project on one machine, and the bundle carries no group —
             // so the alternative would be inventing a group on the target
@@ -284,6 +289,7 @@ mod tests {
             agent_id: Some("claude".into()),
             pinned: true,
             comment: Some("wip on auth".into()),
+            purpose: Some("Sign in with a passkey".into()),
             group: Some("review".into()),
             branch_name: Some("fix-auth-5dc47535".into()),
             branch_locked: true,
@@ -364,6 +370,7 @@ mod tests {
         assert_eq!(back.label, "My session");
         assert!(back.pinned);
         assert_eq!(back.comment.as_deref(), Some("wip on auth"));
+        assert_eq!(back.purpose.as_deref(), Some("Sign in with a passkey"));
         assert_eq!(back.agent_id.as_deref(), Some("claude"));
         assert_eq!(back.active_runtime_secs, 120);
         assert_eq!(back.project_id, "some-project");
