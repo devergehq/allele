@@ -192,6 +192,7 @@ fn hook(id: &str, kind: &str, message: Option<&str>) -> HookEvent {
             message: Some(m.into()),
             tool_name: None,
             tool_input: None,
+            by_subagent: false,
         }),
     }
 }

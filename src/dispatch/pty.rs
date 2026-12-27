@@ -40,7 +40,7 @@ pub(super) fn submit(state: &AppState, session_id: &str, cx: &Context<AppState>)
 }
 
 /// Press Escape — stop whatever the agent is currently doing.
-pub(super) fn interrupt(state: &AppState, session_id: &str, cx: &Context<AppState>) -> bool {
+pub(crate) fn interrupt(state: &AppState, session_id: &str, cx: &Context<AppState>) -> bool {
     with_terminal(state, session_id, cx, |t| {
         t.write(INTERRUPT);
     })

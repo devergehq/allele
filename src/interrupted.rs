@@ -39,7 +39,7 @@ use crate::session::SessionStatus;
 /// the check runs against every new byte of every running session's
 /// transcript, and parsing that JSON to find one sentinel would be a lot of
 /// work to reach the same answer.
-const MARKER: &str = "[Request interrupted by user]";
+pub(crate) const MARKER: &str = "[Request interrupted by user]";
 
 /// Watches running sessions' transcripts for interruptions.
 ///

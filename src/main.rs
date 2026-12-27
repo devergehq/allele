@@ -511,6 +511,15 @@ impl AppState {
                     this.main_tab = MainTab::Claude;
                     cx.notify();
                 }
+                rich::RichViewEvent::Stop => {
+                    let working = this.active_session().filter(|s| {
+                        s.id == link_session_id && s.status == session::SessionStatus::Running
+                    });
+                    // Escape would do something else in a session that waits.
+                    if let Some(id) = working.map(|s| s.id.clone()) {
+                        dispatch::pty::interrupt(this, &id, cx);
+                    }
+                }
                 rich::RichViewEvent::OpenLink { url } => {
                     // The agent wrote this link, so it is confined to the clone
                     // of the session the view belongs to — not whichever
