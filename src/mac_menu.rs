@@ -25,6 +25,7 @@ pub(crate) const MENUS: &[(&str, &[Option<&str>])] = &[
         "Allele",
         &[
             Some("allele.about"),
+            Some("allele.check_for_updates"),
             None,
             Some("allele.open_settings"),
             None,
@@ -228,6 +229,13 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn check_for_updates_is_under_about() {
+        let (_, items) = MENUS[0];
+        assert_eq!(items[0], Some("allele.about"));
+        assert_eq!(items[1], Some("allele.check_for_updates"));
     }
 
     /// Without a menu of this exact name, the Dock lists no windows.
