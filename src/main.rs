@@ -446,6 +446,33 @@ impl AppState {
             .flatten()
     }
 
+    /// The message box of a session, with whatever is unsent in it.
+    fn message_box(
+        &mut self,
+        session_id: &str,
+        font_size: f32,
+        cx: &mut Context<Self>,
+    ) -> Entity<rich::compose_bar::ComposeBar> {
+        let projects = &self.projects;
+        self.rich.message_boxes.retain(|id, _| {
+            let mut sessions = projects.iter().flat_map(|p| &p.sessions);
+            sessions.any(|s| s.id == *id)
+        });
+        let boxes = &mut self.rich.message_boxes;
+        let message_box = boxes
+            .entry(session_id.to_string())
+            .or_insert_with(|| {
+                cx.new(|cx| rich::RichView::message_box(cx, session_id.to_string(), font_size))
+            })
+            .clone();
+        // What the last view told it may be out of date.
+        message_box.update(cx, |message_box, cx| {
+            message_box.set_font_size(font_size, cx);
+            message_box.set_busy(false, cx);
+        });
+        message_box
+    }
+
     /// Build the RichView for the active session and start reading into it,
     /// rebuilding when the active session changes. Returns the entity
     /// to render, or `None` when there is no active session.
@@ -476,10 +503,11 @@ impl AppState {
         let font_size = crate::terminal::clamp_font_size(self.user_settings.font_size);
 
         let tool_visibility = self.user_settings.tool_visibility.clone();
+        let message_box = self.message_box(&allele_session_id, font_size, cx);
         let view = cx.new(|cx| {
-            rich::RichView::new(
+            rich::RichView::around(
                 cx,
-                allele_session_id.clone(),
+                message_box,
                 font_size,
                 tool_visibility.clone(),
                 agent_kind,

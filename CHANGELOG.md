@@ -13,6 +13,13 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+### Fixed
+- **An unsent message in the Session tab is no longer lost** (DEV-1957). Text, images
+  and files wait in their own session while you look at another one, and after
+  `/clear`. Restarting Allele still empties them.
+- **A pull request is named once in the Session tab** (DEV-1958), where it first
+  appears. Claude Code writes the same one over and over, and each used to get a line.
+
 ### Changed
 - **Images pasted into the Session tab are numbered and show a preview** (DEV-1959).
   Claude gets the same numbers, so "look at Image 2" means the same to both of you.

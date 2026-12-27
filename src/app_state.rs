@@ -6,7 +6,7 @@
 //! `docs/RE-DECOMPOSITION-PLAN.md`.
 
 use std::cell::Cell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -340,6 +340,10 @@ pub(crate) struct RichState {
     /// The conversation `view` and `reading` were built for. Ids, not a place
     /// in the list: when a session is removed, another one takes its place.
     pub(crate) shows: Option<Shown>,
+    /// Each session's message box, by session id. A box outlives the views it
+    /// is drawn in, so an unsent message is still there after looking at
+    /// another session. It is not saved: a restart empties it (DEV-1957).
+    pub(crate) message_boxes: HashMap<String, Entity<rich::compose_bar::ComposeBar>>,
 }
 
 /// One conversation of one session.
@@ -1215,6 +1219,7 @@ pub(crate) mod fixture {
                         view: None,
                         reading: None,
                         shows: None,
+                        message_boxes: Default::default(),
                     },
                     hooks_settings_path: None,
                     editing_project_settings: None,

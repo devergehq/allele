@@ -436,6 +436,31 @@ impl ComposeBar {
         }
     }
 
+    /// What is unsent: the text as it will be sent, and the attached files.
+    #[cfg(test)]
+    pub fn unsent(&self) -> (String, usize) {
+        let text = expand_paste_tokens(&self.content, &self.pasted_chunks);
+        (text, self.attachments.len())
+    }
+
+    #[cfg(test)]
+    pub fn write_for_test(&mut self, text: &str, file: &std::path::Path, cx: &mut Context<Self>) {
+        self.replace_selection(text, cx);
+        self.attachments.push(Attachment {
+            id: Uuid::new_v4(),
+            original_name: "loaf.png".into(),
+            path: file.into(),
+            is_image: true,
+            picture: None,
+            number: None,
+        });
+    }
+
+    #[cfg(test)]
+    pub fn send_for_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.submit(&Submit, window, cx);
+    }
+
     // ── Cursor / selection helpers ────────────────────────────────
 
     fn cursor_offset(&self) -> usize {
