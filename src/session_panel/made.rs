@@ -7,8 +7,10 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::facts::Made;
 use super::floor::Posts;
 
 /// How long a tool may take to answer.
@@ -17,8 +19,8 @@ const ANSWER_WITHIN: Duration = Duration::from_secs(20);
 /// Pull requests asked about, newest first. Each costs a call to GitHub.
 pub(crate) const MOST_PULL_REQUESTS: usize = 4;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Tone {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Tone {
     Plain,
     Good,
     /// Something here waits for the user.
@@ -26,14 +28,14 @@ pub(crate) enum Tone {
     Bad,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Opens {
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Opens {
     Url(String),
     ChangesPanel,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Row {
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Row {
     pub label: String,
     pub value: String,
     pub tone: Tone,
@@ -88,17 +90,15 @@ pub(super) type Run<'a> = dyn Fn(&str, &[&str]) -> Result<String, Failure> + Syn
 
 /// Ask every tool, at the same time. Blocks for as long as the slowest takes,
 /// so never on the UI thread.
-pub(crate) fn gather(asked: &Asked) -> (Vec<Row>, Posts) {
+pub(crate) fn gather(asked: &Asked) -> Made {
     let branch = asked.clone.as_deref().and_then(crate::git::current_branch);
     let ticket = branch.and_then(|branch| ticket_in(&branch));
     std::thread::scope(|scope| {
         let posts = scope.spawn(|| super::floor::posts(&asked.session_id, &run));
         let rows = gather_with(asked, ticket.as_deref(), &run);
         let posts = posts.join();
-        (
-            rows,
-            posts.unwrap_or_else(|_| Posts::Unreadable(Failure::Unreadable.to_string())),
-        )
+        let posts = posts.unwrap_or_else(|_| Posts::Unreadable(Failure::Unreadable.to_string()));
+        Made { rows, posts }
     })
 }
 
@@ -384,19 +384,45 @@ fn is_this_session(by: &str, asked: &Asked) -> bool {
         .any(|(id, short)| by.contains(id.as_str()) || by.ends_with(&format!("/{short}")))
 }
 
+/// The pull requests a transcript names, oldest first. Each gets a record of
+/// its own, written again and again.
+pub(super) fn pull_requests_in(transcript: &std::path::Path) -> Vec<String> {
+    use std::io::BufRead as _;
+    let Ok(file) = std::fs::File::open(transcript) else {
+        return Vec::new();
+    };
+    let mut named = Vec::new();
+    for line in std::io::BufReader::new(file).lines() {
+        let Ok(line) = line else { break };
+        // Most lines are something else, and can be very long.
+        if !line.contains("\"pr-link\"") {
+            continue;
+        }
+        let Ok(record) = json(&line) else { continue };
+        let url = record["prUrl"].as_str().map(str::to_string);
+        let ours = record["type"].as_str() == Some("pr-link");
+        named.extend(url.filter(|url| ours && !named.contains(url)));
+    }
+    named
+}
+
 // ── Files ────────────────────────────────────────────────────────
 
 /// What the working copy holds that no commit does.
-pub(crate) fn files_changed(changes: &crate::app_state::ChangesPanelState) -> Option<Row> {
-    let mut row = if let Some(error) = &changes.error {
-        Row::new("Files changed", error.clone(), Tone::Bad)
-    } else if changes.files.is_empty() {
+pub(crate) fn files_changed(
+    files: &[crate::git::ChangedFile],
+    stats: &crate::git::LineStats,
+    error: Option<&str>,
+) -> Option<Row> {
+    let mut row = if let Some(error) = error {
+        Row::new("Files changed", error, Tone::Bad)
+    } else if files.is_empty() {
         return None;
     } else {
         // A file staged and then changed again is listed twice.
-        let paths: std::collections::HashSet<_> = changes.files.iter().map(|f| &f.path).collect();
+        let paths: std::collections::HashSet<_> = files.iter().map(|f| &f.path).collect();
         let mut value = format!("{} not committed", paths.len());
-        let (added, removed) = changes.stats.values().fold((0, 0), |(a, r), stat| {
+        let (added, removed) = stats.values().fold((0, 0), |(a, r), stat| {
             (a + stat.added as usize, r + stat.removed as usize)
         });
         if added + removed > 0 {
@@ -406,6 +432,13 @@ pub(crate) fn files_changed(changes: &crate::app_state::ChangesPanelState) -> Op
     };
     row.opens = Some(Opens::ChangesPanel);
     Some(row)
+}
+
+/// Under the pull requests, as in the design.
+pub(crate) fn add_files(rows: &mut Vec<Row>, files: Option<Row>) {
+    let at = rows.iter().take_while(|r| r.label.contains("ull request"));
+    let at = at.count();
+    rows.splice(at..at, files);
 }
 
 #[cfg(test)]
@@ -609,7 +642,7 @@ mod tests {
             pull_requests: pulls.split(',').map(str::to_string).collect(),
         };
         let started = std::time::Instant::now();
-        for row in gather(&asked).0 {
+        for row in gather(&asked).rows {
             println!("{row:?}");
         }
         println!("took {:?}", started.elapsed());

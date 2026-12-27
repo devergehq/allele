@@ -51,6 +51,8 @@ const PATH_POLL: std::time::Duration = std::time::Duration::from_millis(500);
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RemoteTabEvent {
     Close,
+    /// Show or hide the side panel, here and in local sessions.
+    TogglePanel,
 }
 
 /// What the tab is showing.
@@ -88,6 +90,7 @@ pub struct RemoteSessionView {
     notice: Option<(SharedString, std::time::Instant)>,
     /// The link's path as last read: `direct · 4 ms`, `via relay · 900 ms`.
     path: Option<PathInfo>,
+    panel_label: &'static str,
     _redraw: Option<Task<()>>,
     _path_poll: Task<()>,
 }
@@ -160,6 +163,7 @@ impl RemoteSessionView {
             keymap: KeymapConfig::default(),
             notice: None,
             path,
+            panel_label: "",
             _redraw: None,
             _path_poll: path_poll,
         }
@@ -203,6 +207,14 @@ impl RemoteSessionView {
             Showing::Conversation => self.conversation.read(cx).compose_focus(cx),
             Showing::Screen => self.focus_handle.clone(),
         }
+    }
+
+    /// Whether the side panel belongs on screen, and what its button says.
+    pub fn show_panel(&mut self, shown: bool, label: &'static str, cx: &mut Context<Self>) {
+        self.panel_label = label;
+        let shown = shown && self.showing == Showing::Conversation;
+        self.conversation
+            .update(cx, |pane, cx| pane.show_panel(shown, cx));
     }
 
     /// Re-read the link's path; redraw only if what it says changed.
@@ -457,6 +469,22 @@ impl RemoteSessionView {
                 .into()
             })
             .child(icon(icons::X, 11.0, theme().text_muted));
+        let has_panel = self.showing == Showing::Conversation
+            && self.conversation.read(cx).has_panel()
+            && !self.panel_label.is_empty();
+        let toggle = has_panel.then(|| {
+            div()
+                .id("remote-panel-toggle")
+                .px(px(8.0))
+                .py(px(3.0))
+                .rounded(px(4.0))
+                .text_size(px(11.0))
+                .text_color(theme().text_secondary)
+                .cursor_pointer()
+                .hover(|s| s.bg(theme().bg_hover))
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(RemoteTabEvent::TogglePanel)))
+                .child(self.panel_label)
+        });
         div()
             .flex()
             .flex_row()
@@ -494,6 +522,7 @@ impl RemoteSessionView {
             )
             .children(self.render_path())
             .child(div().flex_1())
+            .children(toggle)
             .child(switch)
             .child(close)
     }

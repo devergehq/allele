@@ -1,0 +1,764 @@
+//! How the side panel is drawn, for a session on this Mac and for one on
+//! another (DEV-1920). What a click does is the view's to say, through
+//! [`PanelHost`].
+
+use gpui::prelude::FluentBuilder as _;
+use gpui::*;
+
+use super::facts::{OpenMenu, PanelFacts};
+use super::made::{Opens, Row, Tone};
+use super::{floor, now, WIDTH};
+use crate::catch_up::facts::{TerminalAsk, WantsNow};
+use crate::decisions::{ago, Decision};
+use crate::rich::document::{BlockId, FloorNotice};
+use crate::rich::RichView;
+use crate::text_input::TextInput;
+use crate::theme::{theme, FONT_UI};
+
+/// How many notices with nothing to do are listed before "Show more".
+const FEW: usize = 8;
+
+/// The same for the session's own posts, which are longer.
+const FEW_POSTS: usize = 3;
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(super) enum View {
+    #[default]
+    Now,
+    Floor,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Unfolded {
+    /// The notice shown in full.
+    notice: Option<BlockId>,
+    /// Whether all notices with nothing to do are listed.
+    all: bool,
+    /// Whether all the posts that were fetched are listed.
+    posts: bool,
+}
+
+/// What the user is looking at in the panel.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Ui {
+    pub(super) view: View,
+    pub(super) unfolded: Unfolded,
+}
+
+pub(crate) enum Edit {
+    Start,
+    Save,
+    Cancel,
+}
+
+/// The view a panel belongs to.
+pub(crate) trait PanelHost: Sized + 'static {
+    /// Where the session's terminal is, after "Answer".
+    const TERMINAL: &'static str;
+    /// Whether the purpose can be typed here.
+    const EDITS_PURPOSE: bool;
+
+    fn ui(&mut self) -> &mut Ui;
+    fn conversation(&self) -> Option<Entity<RichView>>;
+    /// Answer the permission prompt it waits on.
+    fn allow(&mut self, allow: bool, cx: &mut Context<Self>);
+    /// Pick an option of the menu Claude has open.
+    fn pick(&mut self, prompt_id: u64, ix: usize, window: &mut Window, cx: &mut Context<Self>);
+    fn answer_question(&mut self, id: &str, ix: usize, cx: &mut Context<Self>);
+    fn open_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>);
+    fn open_made(&mut self, opens: &Opens, cx: &mut Context<Self>);
+    fn purpose(&mut self, _edit: Edit, _window: &mut Window, _cx: &mut Context<Self>) {}
+}
+
+/// Everything one panel shows.
+pub(crate) struct Shown<'a> {
+    pub facts: &'a PanelFacts,
+    pub wants: &'a WantsNow,
+    pub conversation: Option<Entity<RichView>>,
+    pub ui: Ui,
+    /// Why nothing can be answered here. `None` when it can.
+    pub cannot: Option<String>,
+    /// What the working copy holds that no commit does.
+    pub files: Option<Row>,
+    /// The purpose being typed.
+    pub typing: Option<Entity<TextInput>>,
+}
+
+pub(crate) fn render_panel<V: PanelHost>(shown: Shown, cx: &mut Context<V>) -> AnyElement {
+    let Shown { facts, wants, .. } = shown;
+    let cannot = shown.cannot.as_deref();
+    let mut asks: Vec<AnyElement> = Vec::new();
+    if let WantsNow::Permission {
+        purpose, target, ..
+    } = wants
+    {
+        asks.push(render_permission(purpose, target.as_deref(), cannot, cx));
+    }
+    if let WantsNow::TerminalOnly { ask } = wants {
+        asks.push(render_menu(*ask, facts.menu.as_ref(), cannot, cx));
+    }
+    for question in &facts.questions {
+        asks.push(render_question(question, cannot, cx));
+    }
+
+    let made = facts.made.as_ref();
+    let view = shown.conversation;
+    if matches!(wants, WantsNow::Nothing { .. }) {
+        let open = view.as_ref().and_then(|view| view.read(cx).open_question());
+        asks.extend(open.map(|question| {
+            let ask = needs_you(None).child(asked_for(question));
+            ask.into_any_element()
+        }));
+    }
+    let told = view.as_ref().map(|view| view.read(cx).floor_came());
+    let line = made.and_then(|made| floor::line(&told.unwrap_or_default(), &made.posts));
+    // Until the Floor has answered for this session, stay where the user is.
+    let on_floor = shown.ui.view == View::Floor && (line.is_some() || made.is_none());
+    let tabs = (on_floor || line.is_some()).then(|| render_tabs(on_floor, cx));
+    if on_floor {
+        let notices = view.map(|view| view.read(cx).floor_notices());
+        let posts = made.map(|made| made.posts.clone());
+        let groups = render_floor(notices.unwrap_or_default(), posts, shown.ui.unfolded, cx);
+        return panel()
+            .children(tabs)
+            .children(asks)
+            .children(groups)
+            .into_any_element();
+    }
+
+    let frame = view.and_then(|view| view.read(cx).agent_status().cloned());
+    let purpose = now::purpose(facts.purpose.as_deref(), frame.as_ref());
+    let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let unix = unix.map_or(0, |d| d.as_secs());
+    let now = now::now(frame.as_ref(), facts.ended, wants, unix);
+    let purpose = match &shown.typing {
+        Some(input) => Some(render_typing(input, cx)),
+        None => purpose.map(|purpose| render_purpose(purpose, cx)),
+    };
+
+    let mut rows: Vec<Row> = made.map(|made| made.rows.clone()).unwrap_or_default();
+    super::made::add_files(&mut rows, shown.files);
+    let note = match (made, rows.is_empty()) {
+        (None, _) => Some("Checking…"),
+        (Some(_), true) => Some("Nothing yet."),
+        (Some(_), false) => None,
+    };
+
+    panel()
+        .children(tabs)
+        .children(asks)
+        .children(purpose)
+        .children(now.map(render_now))
+        .child(
+            section()
+                .child(heading("Made so far", theme().text_secondary))
+                .children(
+                    rows.into_iter()
+                        .enumerate()
+                        .map(|(ix, row)| render_row(ix, row, cx)),
+                )
+                .children(note.map(|note| div().text_color(theme().text_dim).child(note))),
+        )
+        .children(line.map(|line| render_floor_line(line, cx)))
+        .into_any_element()
+}
+
+// ── Pieces ───────────────────────────────────────────────────────
+
+fn panel() -> Stateful<Div> {
+    div()
+        .id("session-panel")
+        .w(px(WIDTH))
+        .h_full()
+        .flex_shrink_0()
+        .overflow_y_scroll()
+        .bg(theme().bg_surface)
+        .border_l_1()
+        .border_color(theme().border_subtle)
+        .font_family(FONT_UI)
+        .text_size(px(12.0))
+}
+
+fn render_tabs<V: PanelHost>(on_floor: bool, cx: &mut Context<V>) -> AnyElement {
+    let tab = |id, label, view: View, on: bool, cx: &mut Context<V>| {
+        link(id, label, cx, move |this, _w, cx| {
+            this.ui().view = view;
+            cx.notify();
+        })
+        .px(px(8.0))
+        .py(px(4.0))
+        .rounded(px(6.0))
+        .when(on, |d| {
+            d.bg(theme().bg_raised).text_color(theme().text_primary)
+        })
+    };
+    div()
+        .w_full()
+        .px(px(8.0))
+        .py(px(6.0))
+        .flex()
+        .flex_row()
+        .gap(px(4.0))
+        .border_b_1()
+        .border_color(theme().border_subtle)
+        .child(tab("panel-tab-now", "Now", View::Now, !on_floor, cx))
+        .child(tab("panel-tab-floor", "Floor", View::Floor, on_floor, cx))
+        .into_any_element()
+}
+
+/// Quiet on purpose: the Floor never asks the user for anything.
+fn render_floor_line<V: PanelHost>(line: String, cx: &mut Context<V>) -> AnyElement {
+    let line = section()
+        .child(heading("Floor", theme().text_secondary))
+        .child(wrapped(line, theme().text_dim));
+    link("panel-floor-line", line, cx, |this: &mut V, _w, cx| {
+        this.ui().view = View::Floor;
+        cx.notify();
+    })
+    .into_any_element()
+}
+
+fn render_floor<V: PanelHost>(
+    notices: Vec<FloorNotice>,
+    posts: Option<floor::Posts>,
+    unfolded: Unfolded,
+    cx: &mut Context<V>,
+) -> Vec<AnyElement> {
+    let [led, during, idle] = floor::groups(notices);
+    let mut groups = Vec::new();
+    let count = |n: u64| div().text_color(theme().text_dim).child(n.to_string());
+    for (name, group) in [
+        ("Led to something", led),
+        ("Arrived during other work", during),
+    ] {
+        if !group.is_empty() {
+            let head = heading_row(name, count(group.len() as u64));
+            let rows = group.into_iter().map(|notice| {
+                let id = notice.id;
+                notice_row(&notice, theme().text_primary)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this: &mut V, _e, _w, cx| {
+                            if let Some(view) = this.conversation() {
+                                view.update(cx, |view, cx| view.show_block(id, cx));
+                            }
+                        }),
+                    )
+                    .into_any_element()
+            });
+            groups.push(
+                section()
+                    .child(head)
+                    .children(rows.collect::<Vec<_>>())
+                    .into_any_element(),
+            );
+        }
+    }
+    let posted = "Posted by this session";
+    groups.extend(
+        match posts {
+            None => Some(section().child(wrapped("Checking…".into(), theme().text_dim))),
+            Some(floor::Posts::Unreadable(why)) => Some(
+                section()
+                    .child(heading(posted, theme().text_secondary))
+                    .child(wrapped(format!("Not shown: {why}"), theme().text_dim)),
+            ),
+            Some(floor::Posts::Known { count: all, newest }) if all > 0 => {
+                let earlier = all.saturating_sub(newest.len() as u64);
+                let few = if unfolded.posts {
+                    newest.len()
+                } else {
+                    FEW_POSTS
+                };
+                let hidden = newest.len().saturating_sub(few);
+                let more = (hidden > 0).then(|| {
+                    let label = format!("Show {hidden} more");
+                    link("panel-floor-posts", label, cx, |this: &mut V, _w, cx| {
+                        this.ui().unfolded.posts = true;
+                        cx.notify();
+                    })
+                    .text_color(theme().accent)
+                });
+                let rows = newest.into_iter().take(few).map(|post| {
+                    let text = format!("{} #{}: {}", post.kind, post.id, floor::short(&post.body));
+                    wrapped(text, theme().text_primary)
+                });
+                Some(
+                    section()
+                        .child(heading_row(posted, count(all)))
+                        .children(rows)
+                        .children(more)
+                        .when(earlier > 0 && hidden == 0, |d| {
+                            d.child(wrapped(format!("And {earlier} earlier"), theme().text_dim))
+                        }),
+                )
+            }
+            Some(_) => None,
+        }
+        .map(|section| section.into_any_element()),
+    );
+    if !idle.is_empty() {
+        let hidden = if unfolded.all {
+            0
+        } else {
+            idle.len().saturating_sub(FEW)
+        };
+        let shown = idle.len() - hidden;
+        let head = heading_row("Read, nothing to do", count(idle.len() as u64));
+        let rows: Vec<_> = idle
+            .into_iter()
+            .take(shown)
+            .map(|notice| render_idle(notice, unfolded.notice, cx))
+            .collect();
+        let more = (hidden > 0).then(|| {
+            let label = format!("Show {hidden} more");
+            link("panel-floor-more", label, cx, |this: &mut V, _w, cx| {
+                this.ui().unfolded.all = true;
+                cx.notify();
+            })
+            .text_color(theme().accent)
+        });
+        groups.push(
+            section()
+                .child(head)
+                .children(rows)
+                .children(more)
+                .into_any_element(),
+        );
+    }
+    groups
+}
+
+fn notice_row(notice: &FloorNotice, colour: Hsla) -> Stateful<Div> {
+    div()
+        .id(("panel-notice", notice.id))
+        .w_full()
+        .cursor_pointer()
+        .hover(|s| s.bg(theme().bg_hover))
+        .child(wrapped(floor::short(&floor::gist(&notice.notice)), colour))
+}
+
+/// A notice that is not in the conversation. A click shows it in full, with
+/// what the session said to it.
+fn render_idle<V: PanelHost>(
+    notice: FloorNotice,
+    open: Option<BlockId>,
+    cx: &mut Context<V>,
+) -> AnyElement {
+    let id = notice.id;
+    let open = open == Some(id);
+    let reply = if notice.reply.is_empty() {
+        "No reply.".to_string()
+    } else {
+        notice.reply.clone()
+    };
+    let row = notice_row(&notice, theme().text_dim).on_mouse_down(
+        MouseButton::Left,
+        cx.listener(move |this: &mut V, _e, _w, cx| {
+            this.ui().unfolded.notice = (!open).then_some(id);
+            cx.notify();
+        }),
+    );
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .child(row)
+        .when(open, |d| {
+            d.child(
+                div()
+                    .w_full()
+                    .p(px(8.0))
+                    .rounded(px(6.0))
+                    .bg(theme().bg_sunken)
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .child(wrapped(notice.notice, theme().text_secondary))
+                    .child(heading("The session's reply", theme().text_secondary))
+                    .child(wrapped(reply, theme().text_primary)),
+            )
+        })
+        .into_any_element()
+}
+
+fn section() -> Div {
+    div()
+        .w_full()
+        .px(px(15.0))
+        .py(px(14.0))
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .border_b_1()
+        .border_color(theme().border_subtle)
+}
+
+fn heading(text: &'static str, colour: Hsla) -> Div {
+    div()
+        .text_size(px(11.0))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(colour)
+        .child(text)
+}
+
+/// A heading with something small at the other end of its line.
+fn heading_row(text: &'static str, end: impl IntoElement) -> Div {
+    div()
+        .flex()
+        .flex_row()
+        .justify_between()
+        .child(heading(text, theme().text_secondary))
+        .child(div().text_size(px(11.0)).child(end))
+}
+
+fn link<V: 'static>(
+    id: &'static str,
+    label: impl IntoElement,
+    cx: &mut Context<V>,
+    act: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .text_size(px(11.0))
+        .text_color(theme().text_secondary)
+        .cursor_pointer()
+        .hover(|s| s.text_color(theme().text_primary))
+        .child(label)
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this: &mut V, _e, window, cx| {
+                // Or the click would take the focus the text field just got.
+                window.prevent_default();
+                act(this, window, cx);
+            }),
+        )
+}
+
+fn wrapped(text: String, colour: Hsla) -> Div {
+    div().w_full().min_w_0().text_color(colour).child(text)
+}
+
+fn render_purpose<V: PanelHost>(purpose: now::Purpose, cx: &mut Context<V>) -> AnyElement {
+    let edit = V::EDITS_PURPOSE.then(|| {
+        link(
+            "panel-purpose-edit",
+            "Edit",
+            cx,
+            |this: &mut V, window, cx| {
+                this.purpose(Edit::Start, window, cx);
+            },
+        )
+    });
+    section()
+        .child(heading_row("Purpose", div().children(edit)))
+        .child(wrapped(purpose.text, theme().text_primary).text_size(px(13.0)))
+        .when(purpose.typed, |d| {
+            d.child(wrapped("Written by you".into(), theme().text_dim).text_size(px(11.0)))
+        })
+        .into_any_element()
+}
+
+fn render_typing<V: PanelHost>(input: &Entity<TextInput>, cx: &mut Context<V>) -> AnyElement {
+    let cancel = link(
+        "panel-purpose-cancel",
+        "Cancel",
+        cx,
+        |this: &mut V, window, cx| {
+            this.purpose(Edit::Cancel, window, cx);
+        },
+    );
+    let save = button("panel-purpose-save", "Save".into(), true).on_mouse_down(
+        MouseButton::Left,
+        cx.listener(|this: &mut V, _e, window, cx| this.purpose(Edit::Save, window, cx)),
+    );
+    section()
+        .child(heading_row("Purpose", cancel))
+        .child(
+            div()
+                .w_full()
+                .px(px(8.0))
+                .py(px(5.0))
+                .rounded(px(6.0))
+                .border_1()
+                .border_color(theme().border_default)
+                .bg(theme().bg_sunken)
+                .overflow_hidden()
+                .child(input.clone()),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .child(wrapped("Empty: the agent's own".into(), theme().text_dim))
+                .child(save.flex_shrink_0()),
+        )
+        .into_any_element()
+}
+
+fn render_now(now: now::Now) -> AnyElement {
+    let age = now.sent_at.map_or("age unknown".into(), ago);
+    let state = if now.waits {
+        theme().attention
+    } else {
+        theme().text_primary
+    };
+    let line = [now.step, now.progress];
+    let line = line.into_iter().flatten().collect::<Vec<_>>().join(" · ");
+    // What Allele sees is current, however old the agent's own words are.
+    section()
+        .child(heading_row(
+            "Now",
+            div().text_color(theme().text_dim).child(age),
+        ))
+        .child(wrapped(now.state.into(), state).text_size(px(13.0)))
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .when(now.faded, |d| d.opacity(0.5))
+                .when(!line.is_empty(), |d| {
+                    d.child(wrapped(line, theme().text_secondary))
+                })
+                .children(
+                    now.next
+                        .map(|next| wrapped(format!("Next: {next}"), theme().text_secondary)),
+                ),
+        )
+        .into_any_element()
+}
+
+fn needs_you(waiting: Option<String>) -> Div {
+    let head = div()
+        .flex()
+        .flex_row()
+        .justify_between()
+        .child(heading("Needs you", theme().attention))
+        .children(waiting.map(|text| {
+            div()
+                .text_size(px(11.0))
+                .text_color(theme().text_secondary)
+                .child(text)
+        }));
+    section().bg(theme().bg_attention).child(head)
+}
+
+fn asked_for(text: String) -> Div {
+    div()
+        .w_full()
+        .min_w_0()
+        .text_size(px(13.0))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(theme().text_primary)
+        .child(text)
+}
+
+fn button(id: impl Into<ElementId>, label: String, main: bool) -> Stateful<Div> {
+    let (bg, fg) = if main {
+        (theme().accent, theme().text_on_accent)
+    } else {
+        (theme().bg_raised, theme().text_primary)
+    };
+    div()
+        .id(id)
+        .max_w_full()
+        .px(px(9.0))
+        .py(px(4.0))
+        .rounded(px(6.0))
+        .bg(bg)
+        .text_size(px(12.0))
+        .text_color(fg)
+        .cursor_pointer()
+        .hover(|s| s.opacity(0.85))
+        .child(label)
+}
+
+fn render_permission<V: PanelHost>(
+    purpose: &str,
+    target: Option<&str>,
+    cannot: Option<&str>,
+    cx: &mut Context<V>,
+) -> AnyElement {
+    let answer = |id: &'static str, label: &str, allow: bool, cx: &mut Context<V>| {
+        button(id, label.to_string(), allow).on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this: &mut V, _e, _w, cx| {
+                this.allow(allow, cx);
+            }),
+        )
+    };
+    needs_you(None)
+        .child(asked_for(format!("Claude wants to {purpose}")))
+        .children(target.map(|target| {
+            div()
+                .w_full()
+                .min_w_0()
+                .max_h(px(120.0))
+                .overflow_hidden()
+                .font_family(crate::theme::FONT_MONO)
+                .text_size(px(11.0))
+                .text_color(theme().text_secondary)
+                .child(target.to_string())
+        }))
+        .map(|ask| match cannot {
+            Some(why) => ask.child(wrapped(why.to_string(), theme().text_secondary)),
+            None => ask.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(6.0))
+                    .child(answer("panel-allow", "Allow once", true, cx))
+                    .child(answer("panel-deny", "Deny", false, cx)),
+            ),
+        })
+        .into_any_element()
+}
+
+/// Claude's own menu. Options are offered when one of them answers it;
+/// everything else is answered in the Claude tab.
+fn render_menu<V: PanelHost>(
+    ask: TerminalAsk,
+    menu: Option<&OpenMenu>,
+    cannot: Option<&str>,
+    cx: &mut Context<V>,
+) -> AnyElement {
+    let text = match (ask, menu) {
+        (_, Some(open)) => open.menu.question.clone(),
+        (TerminalAsk::Plan, None) => "Claude has a plan for you to approve".to_string(),
+        (TerminalAsk::Question, None) => "Claude has a question for you".to_string(),
+    };
+    let more = menu.map_or(0, |open| open.menu.more);
+    let more = match more {
+        0 => None,
+        1 => Some("and 1 more question".to_string()),
+        n => Some(format!("and {n} more questions")),
+    };
+    let picks = menu.filter(|_| cannot.is_none()).into_iter();
+    let picks = picks.flat_map(|open| {
+        let options = open.menu.options.iter().enumerate();
+        options.map(|(ix, option)| (open.prompt_id, ix, option.clone()))
+    });
+    let mut buttons: Vec<_> = picks
+        .map(|(prompt_id, ix, option)| {
+            let name = SharedString::from(format!("panel-menu-{prompt_id}-{ix}"));
+            button(name, option, false).on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this: &mut V, _e, window, cx| {
+                    this.pick(prompt_id, ix, window, cx);
+                }),
+            )
+        })
+        .collect();
+    let there = V::TERMINAL;
+    let (label, main) = match (ask, buttons.is_empty()) {
+        _ if cannot.is_some() => (format!("Look {there}"), false),
+        (TerminalAsk::Plan, _) => (format!("Read it {there}"), true),
+        (TerminalAsk::Question, true) => (format!("Answer {there}"), true),
+        (TerminalAsk::Question, false) => ("Something else\u{2026}".to_string(), false),
+    };
+    buttons.push(button("panel-menu-open", label, main).on_mouse_down(
+        MouseButton::Left,
+        cx.listener(|this: &mut V, _e, window, cx| {
+            this.open_terminal(window, cx);
+        }),
+    ));
+    needs_you(None)
+        .child(asked_for(text))
+        .children(more.map(|more| div().text_color(theme().text_secondary).child(more)))
+        .children(cannot.map(|why| wrapped(why.to_string(), theme().text_secondary)))
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .gap(px(6.0))
+                .children(buttons),
+        )
+        .into_any_element()
+}
+
+fn render_question<V: PanelHost>(
+    question: &Decision,
+    cannot: Option<&str>,
+    cx: &mut Context<V>,
+) -> AnyElement {
+    let assumed = question.options.get(question.assumed);
+    let options = question.options.iter().enumerate();
+    let options = options.filter(|_| cannot.is_none()).map(|(ix, option)| {
+        let id = question.id.clone();
+        let name = SharedString::from(format!("panel-decision-{id}-{ix}"));
+        button(name, option.clone(), ix == question.assumed).on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this: &mut V, _e, _w, cx| {
+                this.answer_question(&id, ix, cx);
+            }),
+        )
+    });
+    let options: Vec<_> = options.collect();
+    needs_you(Some(format!("asked {}", ago(question.posted_at))))
+        .child(asked_for(question.question.clone()))
+        .children(assumed.map(|assumed| {
+            div()
+                .w_full()
+                .min_w_0()
+                .text_color(theme().text_secondary)
+                .child(format!("Carrying on as if you chose: {assumed}"))
+        }))
+        .children(cannot.map(|why| wrapped(why.to_string(), theme().text_secondary)))
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .gap(px(6.0))
+                .children(options),
+        )
+        .into_any_element()
+}
+
+fn render_row<V: PanelHost>(ix: usize, row: Row, cx: &mut Context<V>) -> AnyElement {
+    let colour = match row.tone {
+        Tone::Plain => theme().text_secondary,
+        Tone::Good => theme().success,
+        Tone::Attention => theme().attention,
+        Tone::Bad => theme().danger,
+    };
+    div()
+        .id(("session-panel-row", ix))
+        .w_full()
+        .flex()
+        .flex_row()
+        .justify_between()
+        .gap(px(12.0))
+        .child(
+            div()
+                .flex_shrink_0()
+                .text_color(theme().text_primary)
+                .child(row.label),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .text_right()
+                .text_color(colour)
+                .child(row.value),
+        )
+        .when_some(row.opens, |d, opens| {
+            d.cursor_pointer()
+                .hover(|s| s.bg(theme().bg_hover))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this: &mut V, _e, _w, cx| {
+                        this.open_made(&opens, cx);
+                    }),
+                )
+        })
+        .into_any_element()
+}

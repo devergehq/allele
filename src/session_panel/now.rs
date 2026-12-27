@@ -7,7 +7,6 @@
 use crate::catch_up::facts::WantsNow;
 use crate::catch_up::gather::parse_rfc3339;
 use crate::rich::locus_status::StatusFrame;
-use crate::session::SessionStatus;
 
 /// How old a status may get before it is drawn faded, in seconds.
 const FADES_AFTER: u64 = 15 * 60;
@@ -53,7 +52,7 @@ pub(crate) struct Now {
 /// `None` when the agent has said nothing that could be shown.
 pub(crate) fn now(
     frame: Option<&StatusFrame>,
-    status: SessionStatus,
+    ended: bool,
     wants: &WantsNow,
     at: u64,
 ) -> Option<Now> {
@@ -78,7 +77,7 @@ pub(crate) fn now(
     if step.is_none() && progress.is_none() && next.is_none() {
         return None;
     }
-    let (state, waits) = match (wants, status) {
+    let (state, waits) = match (wants, ended) {
         (WantsNow::Working { .. }, _) => ("Working", false),
         (
             WantsNow::Permission { .. }
@@ -86,9 +85,7 @@ pub(crate) fn now(
             | WantsNow::Interrupted { .. },
             _,
         ) => ("Waiting for you", true),
-        (WantsNow::Nothing { .. }, SessionStatus::Suspended | SessionStatus::Done) => {
-            ("Not running", false)
-        }
+        (WantsNow::Nothing { .. }, true) => ("Not running", false),
         (WantsNow::Nothing { .. }, _) => ("Finished its turn", false),
     };
     let sent_at = frame.emitted.as_deref().and_then(parse_rfc3339);
@@ -133,12 +130,7 @@ mod tests {
 
     #[test]
     fn it_shows_the_step_the_progress_and_what_is_next() {
-        let shown = now(
-            Some(&frame(EXAMPLE)),
-            SessionStatus::Running,
-            &working(),
-            SENT,
-        );
+        let shown = now(Some(&frame(EXAMPLE)), false, &working(), SENT);
         let expected = Now {
             state: "Working",
             waits: false,
@@ -162,17 +154,13 @@ mod tests {
         };
         let quit = WantsNow::Interrupted { quit_at: None };
         let nothing = WantsNow::Nothing { finished_at: None };
-        for (wants, status, expected) in [
-            (permission, SessionStatus::AwaitingInput, "Waiting for you"),
-            (quit, SessionStatus::Suspended, "Waiting for you"),
-            (
-                nothing.clone(),
-                SessionStatus::ResponseReady,
-                "Finished its turn",
-            ),
-            (nothing, SessionStatus::Suspended, "Not running"),
+        for (wants, ended, expected) in [
+            (permission, false, "Waiting for you"),
+            (quit, true, "Waiting for you"),
+            (nothing.clone(), false, "Finished its turn"),
+            (nothing, true, "Not running"),
         ] {
-            let shown = now(Some(&frame), status, &wants, SENT).unwrap();
+            let shown = now(Some(&frame), ended, &wants, SENT).unwrap();
             assert_eq!(shown.state, expected);
         }
     }
@@ -180,7 +168,7 @@ mod tests {
     #[test]
     fn an_old_status_fades_and_so_does_one_without_a_time() {
         let faded = |json: &str, at| {
-            let shown = now(Some(&frame(json)), SessionStatus::Running, &working(), at);
+            let shown = now(Some(&frame(json)), false, &working(), at);
             shown.unwrap().faded
         };
         assert!(!faded(EXAMPLE, SENT + 15 * 60));
@@ -197,7 +185,7 @@ mod tests {
         let empty = frame(r#"{"agent.status":{"contract":"agent.status/1"}}"#);
         for frame in [None, Some(&empty)] {
             assert_eq!(purpose(None, frame), None);
-            assert_eq!(now(frame, SessionStatus::Running, &working(), SENT), None);
+            assert_eq!(now(frame, false, &working(), SENT), None);
         }
     }
 

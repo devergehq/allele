@@ -4,6 +4,7 @@
 //! Notices and the replies to them come from the conversation, which holds
 //! their words. Posts come from the Floor, asked through its own command.
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::made::{json, Failure, Run};
@@ -13,8 +14,8 @@ use crate::rich::document::{Came, FloorNotice};
 const NEWEST: &str = "20";
 
 /// What the Floor knows of a session's own posts.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Posts {
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Posts {
     NotInstalled,
     /// This Floor is from before it could be asked (0.6.1 and earlier).
     TooOld,
@@ -26,11 +27,11 @@ pub(crate) enum Posts {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Post {
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Post {
     pub id: u64,
     /// "Reply", "Question" or "Post".
-    pub kind: &'static str,
+    pub kind: String,
     pub body: String,
 }
 
@@ -62,7 +63,8 @@ fn read(answer: &Value) -> Option<Posts> {
                 (_, false) => "Reply",
                 ("ask", _) => "Question",
                 _ => "Post",
-            },
+            }
+            .to_string(),
             body: post["body"].as_str()?.to_string(),
         })
     });
@@ -170,7 +172,7 @@ mod tests {
             panic!("{found:?}")
         };
         assert_eq!(count, 31);
-        let kinds: Vec<_> = newest.iter().map(|p| (p.id, p.kind)).collect();
+        let kinds: Vec<_> = newest.iter().map(|p| (p.id, p.kind.as_str())).collect();
         assert_eq!(kinds, [(9, "Reply"), (4, "Question"), (1, "Post")]);
     }
 

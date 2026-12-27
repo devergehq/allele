@@ -26,6 +26,7 @@ use std::path::{Path, PathBuf};
 use crate::rich::vitals::Vitals;
 use crate::senders::Senders;
 use crate::settings::AgentKind;
+use crate::stream::Sender;
 use crate::stream::{
     normalizer_for, EventSource, NormalizingAdapter, Prompt, RichEvent, SessionLedger,
 };
@@ -179,6 +180,8 @@ pub struct LineFeed {
     emit_live: bool,
     /// Who sent the prompts that Allele typed (DEV-1911).
     senders: Senders,
+    /// Who sent the next line, when the Mac it comes from said so.
+    told: Option<Sender>,
     /// What was last said about the session, so only news is passed on.
     vitals: Vitals,
 }
@@ -191,6 +194,7 @@ impl LineFeed {
             source,
             emit_live,
             senders: Senders::default(),
+            told: None,
             vitals: Vitals::default(),
         }
     }
@@ -215,6 +219,7 @@ impl LineFeed {
         ledger: &mut SessionLedger,
         out: &mut Vec<TranscriptEvent>,
     ) {
+        let told = self.told.take();
         if line.is_empty() {
             return;
         }
@@ -245,7 +250,7 @@ impl LineFeed {
             // A subagent's prompt was written by Claude, and its Agent call
             // already shows it.
             if agent.is_none() {
-                let recorded = self.senders.claim(&prompt.text);
+                let recorded = told.or_else(|| self.senders.claim(&prompt.text));
                 out.push(TranscriptEvent::UserPrompt(prompt.sent_by(recorded)));
             }
             return;
@@ -293,7 +298,13 @@ impl LineFeeds {
     }
 
     /// The events one complete line makes, exactly as a local session's.
-    pub fn apply(&mut self, file: &str, line: &str) -> Vec<TranscriptEvent> {
+    /// `sender` is who sent it, when the Mac it comes from knows.
+    pub fn apply(
+        &mut self,
+        file: &str,
+        line: &str,
+        sender: Option<Sender>,
+    ) -> Vec<TranscriptEvent> {
         let kind = self.kind;
         let feed = self.feeds.entry(file.to_string()).or_insert_with(|| {
             let source = if file.is_empty() {
@@ -310,6 +321,7 @@ impl LineFeeds {
             LineFeed::new(source, true, kind)
         });
         let mut out = Vec::new();
+        feed.told = sender;
         feed.process_line(line, &mut self.ledger, &mut out);
         out
     }
@@ -598,16 +610,16 @@ mod tests {
     fn a_subagents_prompt_is_not_shown_as_yours() {
         let line = r#"{"type":"user","message":{"role":"user","content":"look into it"}}"#;
         let mut feeds = LineFeeds::new(AgentKind::Claude);
-        assert!(feeds.apply("agent-a1.jsonl", line).is_empty());
-        assert_eq!(feeds.apply("", line).len(), 1);
+        assert!(feeds.apply("agent-a1.jsonl", line, None).is_empty());
+        assert_eq!(feeds.apply("", line, None).len(), 1);
     }
 
     #[test]
     fn a_subagents_status_is_not_the_sessions() {
         let line = r#"{"type":"attachment","attachment":{"type":"hook_success","stdout":"{\"agent.status\":{\"contract\":\"agent.status/1\"}}"}}"#;
         let mut feeds = LineFeeds::new(AgentKind::Claude);
-        assert!(feeds.apply("agent-a1.jsonl", line).is_empty());
-        assert_eq!(feeds.apply("", line).len(), 1);
+        assert!(feeds.apply("agent-a1.jsonl", line, None).is_empty());
+        assert_eq!(feeds.apply("", line, None).len(), 1);
     }
 
     #[test]
