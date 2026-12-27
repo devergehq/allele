@@ -8,7 +8,7 @@ use crate::rich::narrative::{Annotation, NarrativeProjector};
 use crate::rich::permissions::{DecisionLog, PermissionAction, PermissionRequest};
 use crate::rich::tool_rail::{classify_tool, default_collapsed, RoutineRailSummary};
 use crate::stream::{NoticeKind, Prompt, RichEvent, Sender, ToolOutput};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Unique identifier for a block in the document.
 pub type BlockId = usize;
@@ -122,12 +122,43 @@ fn only_looks(tool_name: &str, input: &serde_json::Value) -> bool {
     }
 }
 
+/// The questions in `text`, one entry each, without case, punctuation or
+/// Markdown, so the same question asked again is the same entry.
+fn questions(text: &str) -> impl Iterator<Item = String> + '_ {
+    let mut rest = text;
+    let sentences = std::iter::from_fn(move || {
+        if rest.is_empty() {
+            return None;
+        }
+        let ends = |(at, c): (usize, char)| {
+            let after = at + c.len_utf8();
+            let breaks = rest[after..].chars().next().is_none_or(char::is_whitespace);
+            (c == '\n' || (matches!(c, '.' | '!' | '?' | ':') && breaks)).then_some(after)
+        };
+        let end = rest.char_indices().find_map(ends).unwrap_or(rest.len());
+        let (sentence, after) = rest.split_at(end);
+        rest = after;
+        Some(sentence)
+    });
+    let asks = |s: &&str| {
+        let end = s.trim_end().trim_end_matches(['*', '_', ')', '"', '”']);
+        end.ends_with('?')
+    };
+    sentences.filter(asks).map(|sentence| {
+        let words = sentence.split(|c: char| !c.is_alphanumeric());
+        let words: Vec<_> = words.filter(|w| !w.is_empty()).collect();
+        words.join(" ").to_lowercase()
+    })
+}
+
 /// Whether an event is worth keeping a Floor turn for: it changed something,
-/// asked something, failed, or is of a kind not known to be idle.
+/// failed, or is of a kind not known to be idle. Questions are the document's
+/// to judge: it knows which were asked before.
 fn is_consequential(event: &RichEvent) -> bool {
     match event {
-        RichEvent::TextBlock { text, .. } | RichEvent::TextDelta { text, .. } => text.contains('?'),
-        RichEvent::ThinkingBlock { .. }
+        RichEvent::TextBlock { .. }
+        | RichEvent::TextDelta { .. }
+        | RichEvent::ThinkingBlock { .. }
         | RichEvent::Init { .. }
         | RichEvent::HookStatus { .. }
         | RichEvent::AgentStatus { .. } => false,
@@ -167,6 +198,9 @@ pub struct FloorNotice {
 pub struct RichDocument {
     /// Turns that began with a notice from the Floor, oldest first (DEV-1911).
     floor_turns: BTreeMap<usize, Came>,
+    /// What Claude has asked since the last prompt that could answer it.
+    /// Replies to the Floor often repeat what is still open (DEV-1984).
+    asked: HashSet<String>,
     blocks: Vec<Block>,
     /// Map from tool_use_id → block index, for attaching results to calls.
     tool_use_index: HashMap<String, BlockId>,
@@ -195,6 +229,7 @@ impl RichDocument {
     pub fn new() -> Self {
         Self {
             floor_turns: BTreeMap::new(),
+            asked: HashSet::new(),
             blocks: Vec::new(),
             tool_use_index: HashMap::new(),
             current_text_block: None,
@@ -494,6 +529,9 @@ impl RichDocument {
         let annotation = self.projector.on_user_prompt();
         // One that arrived mid-turn is followed by the work it interrupted, so
         // it stays, and so does that.
+        if !matches!(prompt.sender, Sender::Floor | Sender::ClaudeCode) {
+            self.asked.clear();
+        }
         if prompt.sender == Sender::Floor {
             let came = if prompt.mid_turn {
                 Came::DuringWork
@@ -707,8 +745,20 @@ impl RichDocument {
         // before it is consumed by the match below (DEV-29).
         let refused = self.projector.degraded_badge();
         let annotation = self.projector.on_event(&event);
+        let new_question = match &event {
+            RichEvent::TextBlock { text, .. } => {
+                let mut new = false;
+                for question in questions(text) {
+                    new |= self.asked.insert(question);
+                }
+                new
+            }
+            // Pieces of a text, so a question can't be told from its words.
+            RichEvent::TextDelta { text, .. } => text.contains('?'),
+            _ => false,
+        };
         if let Some(came @ Came::Nothing) = self.floor_turns.get_mut(&annotation.turn) {
-            if is_consequential(&event) {
+            if new_question || is_consequential(&event) {
                 *came = Came::Something;
             }
         }
@@ -1408,6 +1458,33 @@ mod rail_tests {
         ] {
             assert_eq!(left_out_after(events), 0, "{why}");
         }
+    }
+
+    #[test]
+    fn a_question_asked_before_the_notice_does_not_count_again() {
+        let mut doc = RichDocument::new();
+        let floor = |doc: &mut RichDocument, reply: &str| {
+            let mut notice = Prompt::from("news");
+            notice.sender = Sender::Floor;
+            doc.push_user_prompt(notice);
+            doc.apply_event(says(reply));
+            doc.floor_came().pop().unwrap()
+        };
+        doc.push_user_prompt("go".into());
+        doc.apply_event(says("All green.\n\nDo you want me to merge `12`?"));
+
+        let again = "Not for me.\n\nStill open: do you want me to **merge 12**?";
+        assert_eq!(floor(&mut doc, again), Came::Nothing, "repeated");
+        let new = "This changes the plan. Shall I wait?";
+        assert_eq!(floor(&mut doc, new), Came::Something, "new");
+        assert_eq!(floor(&mut doc, new), Came::Nothing, "that one again");
+        let link = "See https://example.com/?q=1 for more.";
+        assert_eq!(floor(&mut doc, link), Came::Nothing, "no question");
+
+        // You answered, so asking the same again is a new question.
+        doc.push_user_prompt("not yet".into());
+        doc.apply_event(says("Fine."));
+        assert_eq!(floor(&mut doc, again), Came::Something);
     }
 
     #[test]
