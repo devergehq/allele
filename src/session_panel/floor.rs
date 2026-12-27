@@ -16,6 +16,8 @@ const NEWEST: &str = "20";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Posts {
     NotInstalled,
+    /// This Floor is from before it could be asked (0.6.1 and earlier).
+    TooOld,
     /// And why.
     Unreadable(String),
     Known {
@@ -47,9 +49,7 @@ pub(super) fn posts(session_id: &str, run: &Run) -> Posts {
             count: 0,
             newest: Vec::new(),
         },
-        Err(Failure::Refused(why)) if why.contains("unrecognized subcommand") => {
-            Posts::Unreadable("needs a newer Floor".into())
-        }
+        Err(Failure::Refused(why)) if why.contains("unrecognized subcommand") => Posts::TooOld,
         Err(why) => Posts::Unreadable(why.to_string()),
     }
 }
@@ -86,10 +86,10 @@ pub(crate) fn line(told: &[Came], posts: &Posts) -> Option<String> {
     match posts {
         Posts::NotInstalled => None,
         Posts::Unreadable(why) => Some(match notices {
-            Some(notices) => format!("{notices}. Its posts: {why}"),
+            Some(notices) => format!("{notices}. Couldn't read its posts: {why}"),
             None => format!("Couldn't read the Floor: {why}"),
         }),
-        Posts::Known { count: 0, .. } => notices,
+        Posts::TooOld | Posts::Known { count: 0, .. } => notices,
         Posts::Known { count, .. } => notices.or_else(|| {
             let s = if *count == 1 { "" } else { "s" };
             Some(format!("{count} post{s} by this session"))
@@ -184,8 +184,15 @@ mod tests {
                 assert!(line(told, &broken).unwrap().contains(why.as_str()));
             }
         }
+    }
+
+    #[test]
+    fn an_older_floor_is_no_error() {
         let old = refused("error: unrecognized subcommand 'session'");
-        assert_eq!(old, Posts::Unreadable("needs a newer Floor".into()));
+        assert_eq!(old, Posts::TooOld);
+        assert_eq!(line(&[], &old), None);
+        let told = line(&[Came::Nothing], &old).unwrap();
+        assert_eq!(told, "1 notice, doesn't need you");
     }
 
     #[test]
