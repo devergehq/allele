@@ -18,6 +18,7 @@ use std::time::Duration;
 
 use gpui::{App, Entity, Task};
 
+use crate::live_text::LiveText;
 use crate::rich::{Conversation, RichView};
 use crate::senders::Senders;
 use crate::settings::AgentKind;
@@ -39,6 +40,8 @@ const EVENTS_AT_ONCE: usize = 100;
 
 pub(crate) struct Source {
     pub jsonl: PathBuf,
+    /// Where what Claude is writing right now appears, if anywhere.
+    pub live: Option<PathBuf>,
     pub agent_kind: AgentKind,
     pub tool_visibility: HashMap<String, bool>,
     /// Allele's own id for the session, which its sender records go by.
@@ -54,6 +57,8 @@ enum Update {
     },
     /// These happened next.
     Add(Vec<TranscriptEvent>),
+    /// Claude is writing this, and the transcript doesn't have it yet.
+    Live(Option<String>),
 }
 
 /// Read `source` into `view` until the task is dropped or the view is gone.
@@ -73,6 +78,11 @@ pub(crate) fn read_into(view: &Entity<RichView>, source: Source, cx: &mut App) -
                 } => {
                     let shown = view.update(cx, |view, cx| view.replace(*conversation, moved, cx));
                     if shown.is_err() {
+                        return;
+                    }
+                }
+                Update::Live(text) => {
+                    if view.update(cx, |view, cx| view.set_live(text, cx)).is_err() {
                         return;
                     }
                 }
@@ -150,16 +160,36 @@ impl Reader {
         let (changed_tx, changed) = flume::bounded(1);
         let mut watcher = watch(&self.source.jsonl, changed_tx.clone());
 
+        let live_path = self.source.live.clone();
+        let mut live_watcher = live_path
+            .as_ref()
+            .and_then(|p| watch(p, changed_tx.clone()));
+
         let end = self.show_end();
-        let Ok(mut tailer) = self.show_whole(end) else {
+        let mut live = LiveText::new(live_path.clone());
+        let mut shown = None;
+        let Ok(mut tailer) = self.show_whole(end, &mut live) else {
             return;
         };
         loop {
+            // After what the transcript added, which takes its place.
+            let writing = live.read();
+            if writing != shown {
+                shown = writing.clone();
+                if self.updates.send(Update::Live(writing)).is_err() {
+                    return;
+                }
+            }
             // The sender is kept here, so this only ever times out or hears
             // of a change.
             let _ = changed.recv_timeout(LOOK_ANYWAY);
             if watcher.is_none() {
                 watcher = watch(&self.source.jsonl, changed_tx.clone());
+            }
+            if live_watcher.is_none() {
+                live_watcher = live_path
+                    .as_ref()
+                    .and_then(|p| watch(p, changed_tx.clone()));
             }
             if self.wanted.strong_count() == 0 {
                 return;
@@ -167,7 +197,9 @@ impl Reader {
             let main = tailer.poll_main(u64::MAX);
             if main.restarted {
                 // What is shown came from a file that no longer exists.
-                match self.show_whole(None) {
+                live = LiveText::new(live_path.clone());
+                shown = None;
+                match self.show_whole(None, &mut live) {
                     Ok(fresh) => tailer = fresh,
                     Err(Unwanted) => return,
                 }
@@ -175,6 +207,11 @@ impl Reader {
             }
             let mut events: Vec<_> = main.lines.into_iter().flat_map(|(_, e)| e).collect();
             events.extend(tailer.poll_subagents());
+            live.heard(&events);
+            if !events.is_empty() {
+                // The view takes it down to add these below what came before.
+                shown = None;
+            }
             if !events.is_empty() && self.updates.send(Update::Add(events)).is_err() {
                 return;
             }
@@ -208,7 +245,11 @@ impl Reader {
 
     /// Read everything and show it. `end` is what is on screen, if it came
     /// from this same file.
-    fn show_whole(&self, end: Option<End>) -> Result<TranscriptTailer, Unwanted> {
+    fn show_whole(
+        &self,
+        end: Option<End>,
+        live: &mut LiveText,
+    ) -> Result<TranscriptTailer, Unwanted> {
         'read: loop {
             let mut tailer = self.tailer();
             let mut conversation = self.conversation();
@@ -225,6 +266,7 @@ impl Reader {
                     break;
                 }
                 for (line_end, events) in read.lines {
+                    live.heard(&events);
                     add(&mut conversation, events);
                     if let Some(end) = end.as_ref().filter(|end| end.read_to == line_end) {
                         moved = conversation.next_id().checked_sub(end.next_id);
@@ -306,6 +348,7 @@ mod tests {
 
     fn source(jsonl: PathBuf) -> Source {
         Source {
+            live: Some(jsonl.with_extension("live")),
             jsonl,
             agent_kind: AgentKind::Claude,
             tool_visibility: HashMap::new(),
@@ -337,7 +380,7 @@ mod tests {
                 conversation,
                 moved,
             } => (*conversation, moved),
-            Update::Add(_) => panic!("expected a conversation"),
+            Update::Add(_) | Update::Live(_) => panic!("expected a conversation"),
         }
     }
 
@@ -399,6 +442,29 @@ mod tests {
         println!("a new line took {waits:?}");
         // Looking every so often would take half of LOOK_ANYWAY on average.
         assert!(waits[2] < LOOK_ANYWAY / 5, "{waits:?}");
+    }
+
+    /// Claude Code writes a message's lines only once all of it is finished.
+    #[test]
+    fn what_claude_writes_shows_before_the_transcript_has_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.jsonl");
+        std::fs::write(&path, exchange(0, 10)).unwrap();
+        let (updates, _alive) = start(source(path.clone()));
+        shown(next(&updates));
+
+        let batch = r#"{"message_id":"m","index":0,"delta":"answer 1 xxxxxxxxxx\n"}"#;
+        let written = Instant::now();
+        std::fs::write(path.with_extension("live"), format!("{batch}\n")).unwrap();
+        let Update::Live(Some(text)) = next(&updates) else {
+            panic!("expected live text");
+        };
+        assert!(written.elapsed() < Duration::from_secs(1));
+        assert_eq!(text, "answer 1 xxxxxxxxxx");
+
+        append(&path, &exchange(1, 10));
+        assert!(matches!(next(&updates), Update::Add(events) if events.len() == 2));
+        assert!(updates.recv_timeout(LOOK_ANYWAY * 2).is_err(), "twice");
     }
 
     #[test]

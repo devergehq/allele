@@ -33,6 +33,7 @@ mod icon;
 mod import_grid;
 mod interrupted;
 mod keymap;
+mod live_text;
 mod log_file;
 mod mac_menu;
 mod memory_watchdog;
@@ -545,6 +546,7 @@ impl AppState {
         self.rich.reading =
             transcript::expected_session_jsonl(&cwd, &shows.claude_session_id).map(|jsonl| {
                 let source = transcript_reader::Source {
+                    live: hooks::live_text_path(&shows.claude_session_id),
                     jsonl,
                     agent_kind,
                     tool_visibility,

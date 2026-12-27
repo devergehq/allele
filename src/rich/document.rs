@@ -155,6 +155,8 @@ pub struct RichDocument {
     awaiting_block: Option<BlockId>,
     /// Index of the active PermissionRequest block (if any).
     permission_block: Option<BlockId>,
+    /// The text Claude is writing, always the last block (DEV-1931).
+    live_block: Option<BlockId>,
     next_id: BlockId,
     /// Streaming narrative projector (DEV-29) — recognises Locus phases,
     /// conversational turns, and narrative roles as events arrive.
@@ -177,6 +179,7 @@ impl RichDocument {
             current_text_block: None,
             awaiting_block: None,
             permission_block: None,
+            live_block: None,
             next_id: 0,
             projector: NarrativeProjector::new(),
             annotations: HashMap::new(),
@@ -466,6 +469,37 @@ impl RichDocument {
             cached_height: None,
         });
         self.awaiting_block = Some(id);
+    }
+
+    /// Show `text` as the reply being written. The transcript's own block
+    /// takes its place later, so it is in no index and changes no turn.
+    pub fn push_live(&mut self, text: String) {
+        self.clear_live();
+        let id = self.push_block(Block {
+            id: self.next_id,
+            kind: BlockKind::Text {
+                content: text,
+                streaming: true,
+            },
+            parent_agent_id: None,
+            collapsed: false,
+            cached_height: None,
+        });
+        self.annotations.insert(id, self.projector.now());
+        self.live_block = Some(id);
+    }
+
+    pub fn clear_live(&mut self) {
+        if let Some(id) = self.live_block.take() {
+            self.annotations.remove(&id);
+            if let Some(at) = self.index_of(id) {
+                self.blocks.remove(at);
+            }
+        }
+    }
+
+    pub fn live_block(&self) -> Option<BlockId> {
+        self.live_block
     }
 
     /// Remove the "thinking" indicator (call when first real output arrives).

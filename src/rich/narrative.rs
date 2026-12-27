@@ -215,6 +215,18 @@ impl NarrativeProjector {
         }
     }
 
+    /// Where the conversation is, for a block that is no event of its own.
+    pub fn now(&self) -> Annotation {
+        let (phase, stage_source) = self.stage_fields();
+        Annotation {
+            turn: self.turn,
+            phase,
+            stage_source,
+            role: NarrativeRole::Activity,
+            agent: None,
+        }
+    }
+
     /// Annotate a user prompt, opening a new turn.
     pub fn on_user_prompt(&mut self) -> Annotation {
         self.turn += 1;

@@ -293,6 +293,7 @@ impl RichView {
             .iter()
             .filter(|b| {
                 is_content_block(&b.kind)
+                    && self.conversation.document.live_block() != Some(b.id)
                     && self.unread.is_unread(b.id)
                     && !self.conversation.document.is_left_out(b.id)
             })
@@ -308,6 +309,7 @@ impl RichView {
             .iter()
             .filter(|b| {
                 is_content_block(&b.kind)
+                    && self.conversation.document.live_block() != Some(b.id)
                     && self.unread.is_unread(b.id)
                     && !self.conversation.document.is_left_out(b.id)
             })
@@ -422,11 +424,38 @@ impl RichView {
     /// responsible for watching `~/.claude/projects/<cwd>/<session>.jsonl`
     /// (+ `subagents/*.jsonl`) and feeding each parsed event in order.
     pub fn apply_event(&mut self, event: RichEvent, cx: &mut Context<Self>) {
+        self.take_live_down();
         let old_count = self.conversation.document.block_count();
         self.conversation.apply_event(event);
         let new_count = self.conversation.document.block_count();
         self.sync_list_state(old_count, new_count);
         cx.notify();
+    }
+
+    /// Show what Claude is writing below everything else, until the
+    /// transcript has it (DEV-1931).
+    pub fn set_live(&mut self, text: Option<String>, cx: &mut Context<Self>) {
+        self.take_live_down();
+        if let Some(text) = text {
+            // Two steps, so the slot of a waiting indicator isn't reused with
+            // the height that one had.
+            let old_count = self.conversation.document.block_count();
+            self.conversation.document.clear_awaiting_indicator();
+            let cleared = self.conversation.document.block_count();
+            self.sync_list_state(old_count, cleared);
+            self.conversation.document.push_live(text);
+            let new_count = self.conversation.document.block_count();
+            self.sync_list_state(cleared, new_count);
+        }
+        cx.notify();
+    }
+
+    /// Everything else is added at the end, where this is.
+    fn take_live_down(&mut self) {
+        let old_count = self.conversation.document.block_count();
+        self.conversation.document.clear_live();
+        let new_count = self.conversation.document.block_count();
+        self.sync_list_state(old_count, new_count);
     }
 
     /// Show `next` in place of what is shown: the same conversation, read from
@@ -490,6 +519,7 @@ impl RichView {
     /// appears in the feed immediately without waiting for Claude Code to
     /// write it to the transcript.
     pub fn push_user_prompt(&mut self, prompt: Prompt, cx: &mut Context<Self>) {
+        self.take_live_down();
         let old_count = self.conversation.document.block_count();
         self.conversation.push_user_prompt(prompt);
         let new_count = self.conversation.document.block_count();
