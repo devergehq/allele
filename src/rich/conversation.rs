@@ -1,0 +1,101 @@
+//! Everything a conversation says, without anything that draws it (DEV-1913).
+//!
+//! It is plain data, so a long one can be built on another thread and handed
+//! to [`super::RichView`] whole.
+
+use std::collections::HashMap;
+
+use super::document::{BlockId, BlockKind, RichDocument};
+use super::reader::NarrativeIndex;
+use super::rich_view::block_index_fields;
+use crate::stream::{Prompt, RichEvent};
+
+pub struct Conversation {
+    pub(super) document: RichDocument,
+    /// Navigation index over the narrative (DEV-31): powers the jump strip
+    /// and search. Filled as blocks are added.
+    pub(super) index: NarrativeIndex,
+    /// Blocks of a Floor turn that nothing has come of yet.
+    unindexed: Vec<BlockId>,
+}
+
+impl Conversation {
+    pub fn new(tool_visibility: HashMap<String, bool>) -> Self {
+        let mut document = RichDocument::new();
+        document.set_tool_visibility(tool_visibility);
+        Self {
+            document,
+            index: NarrativeIndex::new(),
+            unindexed: Vec::new(),
+        }
+    }
+
+    pub fn apply_event(&mut self, event: RichEvent) {
+        if let Some(id) = self.document.apply_event(event) {
+            self.index_block(id);
+        }
+    }
+
+    pub fn push_user_prompt(&mut self, prompt: Prompt) {
+        let id = self.document.push_user_prompt(prompt);
+        self.index_block(id);
+        self.document.push_awaiting_indicator();
+    }
+
+    /// The id the next block will get. Two readings of the same lines give
+    /// their blocks ids a fixed distance apart, and this is how to find it.
+    pub fn next_id(&self) -> BlockId {
+        self.document.next_id()
+    }
+
+    /// What each block says, by id, leaving out the waiting indicator.
+    #[cfg(test)]
+    pub fn said(&self) -> Vec<(BlockId, String)> {
+        let blocks = self.document.blocks().iter();
+        blocks
+            .filter(|b| !matches!(b.kind, BlockKind::AwaitingResponse))
+            .map(|b| (b.id, block_index_fields(&b.kind).0))
+            .collect()
+    }
+
+    /// Show the permission `from` was asking for, if any: it comes from the
+    /// running session, not from the transcript.
+    pub(super) fn take_permission_from(&mut self, from: &mut Conversation) {
+        if let Some(BlockKind::PermissionRequest {
+            tool_name,
+            summary,
+            input,
+        }) = from.document.take_permission_request()
+        {
+            self.document
+                .push_permission_request(tool_name, summary, input);
+        }
+    }
+
+    /// Record a freshly-created block into the navigation index (DEV-31).
+    fn index_block(&mut self, id: BlockId) {
+        // What is left out can't be jumped to. Its blocks wait here, in case
+        // something comes of the turn after all.
+        if self.document.is_left_out(id) {
+            self.unindexed.push(id);
+            return;
+        }
+        for id in std::mem::take(&mut self.unindexed) {
+            if !self.document.is_left_out(id) {
+                self.record_in_index(id);
+            }
+        }
+        self.record_in_index(id);
+    }
+
+    fn record_in_index(&mut self, id: BlockId) {
+        let (Some(block), Some(annotation)) =
+            (self.document.block(id), self.document.annotation(id))
+        else {
+            return;
+        };
+        let (text, artifact) = block_index_fields(&block.kind);
+        self.index
+            .record(id, annotation, &text, artifact.as_deref());
+    }
+}

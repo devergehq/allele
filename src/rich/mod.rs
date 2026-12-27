@@ -23,6 +23,8 @@ pub mod attachments;
 // running-text measure inside it.
 pub(crate) mod column;
 pub mod compose_bar;
+mod conversation;
+pub use conversation::Conversation;
 mod document;
 pub use document::truncate_to_char_boundary;
 pub(crate) mod markdown;

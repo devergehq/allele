@@ -80,6 +80,7 @@ mod terminal;
 mod text_input;
 mod theme;
 mod transcript;
+mod transcript_reader;
 mod trust;
 mod update;
 mod usage;
@@ -390,31 +391,6 @@ impl AppState {
     // — identical path to the Scratch Pad overlay, never any programmatic
     // drive of `claude`.
 
-    /// Called on every spinner tick. No-op when no tailer has been built
-    /// yet (user hasn't opened the Transcript tab on this session).
-    fn poll_transcript_tailer(&mut self, cx: &mut Context<Self>) {
-        let Some(tailer) = self.rich.transcript_tailer.as_mut() else {
-            return;
-        };
-        let events = tailer.poll();
-        if events.is_empty() {
-            return;
-        }
-        let Some(view) = self.rich.view.as_ref().cloned() else {
-            return;
-        };
-        view.update(cx, |rv, cx| {
-            for ev in events {
-                match ev {
-                    transcript::TranscriptEvent::Rich(event) => rv.apply_event(event, cx),
-                    transcript::TranscriptEvent::UserPrompt(prompt) => {
-                        rv.push_user_prompt(prompt, cx)
-                    }
-                }
-            }
-        });
-    }
-
     /// Answer the active session's permission prompt: Enter grants it once,
     /// Esc declines — Claude Code's permission prompt treats Esc as "No"
     /// (DEV-78). The one path for every Allow/Deny button: the permission
@@ -458,7 +434,7 @@ impl AppState {
         cx.notify();
     }
 
-    /// Build the RichView + TranscriptTailer for the active session,
+    /// Build the RichView for the active session and start reading into it,
     /// rebuilding when the active session changes. Returns the entity
     /// to render, or `None` when there is no active session.
     fn ensure_rich_view(&mut self, cx: &mut Context<Self>) -> Option<Entity<rich::RichView>> {
@@ -498,7 +474,7 @@ impl AppState {
                 cx,
                 allele_session_id.clone(),
                 font_size,
-                tool_visibility,
+                tool_visibility.clone(),
                 agent_kind,
             )
         });
@@ -544,18 +520,21 @@ impl AppState {
         )
         .detach();
 
-        // Scope the tailer to the active session's JSONL. We point at
-        // the ANTICIPATED path (derived from session id + dashed cwd)
-        // even if the file doesn't exist yet — `TailedFile::read_new`
-        // silently no-ops on a missing file and picks up content from
-        // byte 0 the moment Claude Code writes it. This means opening
-        // the Transcript tab on a brand-new session shows the internal
-        // empty state ("Send a message to start.") and auto-populates
-        // as soon as the first turn lands on disk, without any re-wire.
-        self.rich.transcript_tailer = transcript::expected_session_jsonl(&cwd, &claude_session_id)
-            .map(|jsonl| {
-                transcript::TranscriptTailer::new(jsonl, agent_kind)
-                    .with_senders(senders::Senders::of(&allele_session_id))
+        // Read the active session's JSONL. We point at the ANTICIPATED path
+        // (derived from session id + dashed cwd) even if the file doesn't
+        // exist yet: a missing file reads as nothing, and is read from byte 0
+        // the moment Claude Code writes it. So opening the Transcript tab on a
+        // brand-new session shows the internal empty state ("Send a message to
+        // start.") and fills in as soon as the first turn lands on disk.
+        self.rich.reading =
+            transcript::expected_session_jsonl(&cwd, &claude_session_id).map(|jsonl| {
+                let source = transcript_reader::Source {
+                    jsonl,
+                    agent_kind,
+                    tool_visibility,
+                    session_id: allele_session_id,
+                };
+                transcript_reader::read_into(&view, source, cx)
             });
         self.rich.view = Some(view);
         self.rich.cursor = Some(active);
