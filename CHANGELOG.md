@@ -13,6 +13,8 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+## [0.23.0] - 2026-12-27
+
 ### Added
 - **Check for Updates… in the Allele menu** (DEV-1976) and the command palette. The
   window says what the check found.
@@ -927,7 +929,8 @@ merge batch. Core proof-of-concept complete and runnable.
   browser with merge/delete actions.
 - Per-session drawer terminal panel and auto-naming of sessions from the first prompt.
 
-[Unreleased]: https://github.com/devergehq/allele/compare/v0.22.0...HEAD
+[Unreleased]: https://github.com/devergehq/allele/compare/v0.23.0...HEAD
+[0.23.0]: https://github.com/devergehq/allele/compare/v0.22.0...v0.23.0
 [0.22.0]: https://github.com/devergehq/allele/compare/v0.21.0...v0.22.0
 [0.21.0]: https://github.com/devergehq/allele/compare/v0.20.0...v0.21.0
 [0.20.0]: https://github.com/devergehq/allele/compare/v0.19.0...v0.20.0
