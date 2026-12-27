@@ -425,16 +425,13 @@ fn render_tabs(on_floor: bool, cx: &mut Context<AppState>) -> AnyElement {
 
 /// Quiet on purpose: the Floor never asks the user for anything.
 fn render_floor_line(line: String, cx: &mut Context<AppState>) -> AnyElement {
-    let open = link("panel-floor-line", "", cx, |this, _w, cx| {
+    let line = section()
+        .child(heading("Floor", theme().text_secondary))
+        .child(wrapped(line, theme().text_dim));
+    link("panel-floor-line", line, cx, |this, _w, cx| {
         this.session_panel.view = View::Floor;
         cx.notify();
-    });
-    let heading = heading("Floor", theme().text_secondary);
-    open.child(
-        section()
-            .child(heading)
-            .child(wrapped(line, theme().text_dim)),
-    )
+    })
     .into_any_element()
 }
 
@@ -517,11 +514,11 @@ fn render_floor(
             .map(|notice| render_idle(notice, unfolded.notice, cx))
             .collect();
         let more = (hidden > 0).then(|| {
-            link("panel-floor-more", "", cx, |this, _w, cx| {
+            let label = format!("Show {hidden} more");
+            link("panel-floor-more", label, cx, |this, _w, cx| {
                 this.unfold(|now| now.all = true, cx);
             })
             .text_color(theme().accent)
-            .child(format!("Show {hidden} more"))
         });
         groups.push(
             section()
@@ -619,7 +616,7 @@ fn heading_row(text: &'static str, end: impl IntoElement) -> Div {
 
 fn link(
     id: &'static str,
-    label: &'static str,
+    label: impl IntoElement,
     cx: &mut Context<AppState>,
     act: impl Fn(&mut AppState, &mut Window, &mut Context<AppState>) + 'static,
 ) -> Stateful<Div> {
