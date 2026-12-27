@@ -18,7 +18,6 @@ use crate::theme::{theme, with_alpha};
 pub(super) enum Part {
     Input,
     Output,
-    Picture(usize),
 }
 
 /// What the reader opened or closed, where that differs from the default.
@@ -197,8 +196,6 @@ pub(super) fn render_text(
 
 /// The box a thumbnail fits in, in points.
 const THUMBNAIL: (f32, f32) = (240.0, 120.0);
-/// The box an opened picture fits in. It also shrinks to the column.
-const OPENED: (f32, f32) = (900.0, 900.0);
 
 /// The size a `width` by `height` picture is drawn at inside `bounds`: its own
 /// shape, never enlarged.
@@ -281,11 +278,11 @@ fn unreadable(why: &'static str, font_size: f32) -> Div {
         .child(why)
 }
 
-/// The pictures a tool gave back: thumbnails, each opening larger on a click.
+/// The pictures a tool gave back: thumbnails, each opening in the Mac's own
+/// image app on a click.
 pub(super) fn render_pictures(
     block: BlockId,
     pictures: &[ToolPicture],
-    opened: &Opened,
     font_size: f32,
     cx: &mut Context<RichView>,
 ) -> Div {
@@ -305,12 +302,9 @@ pub(super) fn render_pictures(
                 continue;
             }
         };
-        let part = Part::Picture(ix);
-        let open = opened.get(block, part).unwrap_or(false);
-        let bounds = if open { OPENED } else { THUMBNAIL };
-        let (width, height) = fit(picture.width, picture.height, bounds);
-        let scaled = Scaled::new(picture, bounds);
-        let source = scaled.clone();
+        let (width, height) = fit(picture.width, picture.height, THUMBNAIL);
+        let source = Scaled::new(picture.clone(), THUMBNAIL);
+        let same = picture.clone();
         row = row.child(
             div()
                 .id(ElementId::Name(format!("picture-{block}-{ix}").into()))
@@ -337,25 +331,19 @@ pub(super) fn render_pictures(
                 )
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(move |this, _event, window, cx| {
-                        if open {
-                            release(&scaled, window, cx);
-                        }
-                        this.opened.set(block, part, !open);
-                        cx.notify();
+                    cx.listener(move |this, _event, _window, cx| {
+                        this.open_picture(picture.clone(), cx);
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, event: &MouseDownEvent, _window, cx| {
+                        this.open_picture_menu(same.clone(), event.position, cx);
                     }),
                 ),
         );
     }
     row
-}
-
-/// Let go of an opened picture's pixels once it is closed.
-fn release(scaled: &Scaled, window: &mut Window, cx: &mut App) {
-    if let Some(Ok(pixels)) = window.use_asset::<DecodeScaled>(scaled, cx) {
-        cx.drop_image(pixels, Some(window));
-    }
-    cx.remove_asset::<DecodeScaled>(scaled);
 }
 
 #[cfg(test)]

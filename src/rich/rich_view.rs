@@ -110,6 +110,7 @@ pub struct RichView {
     working: Option<Working>,
     /// How many tokens fit in the session's context, once Claude Code said.
     context_window: Option<u64>,
+    pub(super) pictures: super::pictures::Pictures,
     /// The session id was just copied, and the line says so.
     copied: Option<Task<()>>,
     /// Draw the compose bar under the feed. Off where the parent draws its
@@ -195,6 +196,7 @@ impl RichView {
             busy: false,
             working: None,
             context_window: None,
+            pictures: Default::default(),
             copied: None,
             list_state,
             last_jump_seq: None,
@@ -393,6 +395,10 @@ impl RichView {
         line.when(self.copied.is_some(), |line| {
             line.child(div().text_color(theme().ready).child("Copied"))
         })
+    }
+
+    pub(super) fn font_size(&self) -> f32 {
+        self.font_size
     }
 
     fn render_working(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -820,8 +826,10 @@ impl Render for RichView {
                     .font_family(crate::theme::FONT_MONO)
                     .line_height(px(crate::terminal::line_height(font_size)))
                     .child(feed_list)
+                    .children(self.render_picture_menu(cx))
                     .child(scrollbar),
             )
+            .children(self.render_picture_problem(cx))
             .children(self.render_working(cx))
             .when(self.compose_visible, |d| {
                 d.child(self.compose_bar.clone())
@@ -1683,13 +1691,7 @@ fn render_tool_call(
         }
         // Thumbnails are small, and show what a folded call cannot say.
         if !r.output.pictures.is_empty() {
-            card = card.child(render_pictures(
-                block_id,
-                &r.output.pictures,
-                opened,
-                font_size,
-                cx,
-            ));
+            card = card.child(render_pictures(block_id, &r.output.pictures, font_size, cx));
         }
     }
 
@@ -2445,13 +2447,7 @@ fn render_prompt(
         });
     }
     if !prompt.pictures.is_empty() {
-        card = card.child(render_pictures(
-            block_id,
-            &prompt.pictures,
-            opened,
-            font_size,
-            cx,
-        ));
+        card = card.child(render_pictures(block_id, &prompt.pictures, font_size, cx));
     }
     card
 }

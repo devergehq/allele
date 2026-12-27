@@ -345,6 +345,11 @@ pub fn attachments_dir() -> Option<PathBuf> {
     allele_dir().map(|d| d.join("attachments"))
 }
 
+/// Pictures from conversations that were opened in another app.
+pub fn pictures_dir() -> Option<PathBuf> {
+    allele_dir().map(|d| d.join("pictures"))
+}
+
 pub fn sync_ledger_file() -> Option<PathBuf> {
     allele_dir().map(|d| d.join("sync-ledger.json"))
 }
@@ -419,6 +424,7 @@ mod tests {
             ("diagnostics_dir", diagnostics_dir()),
             ("debug_dir", debug_dir()),
             ("attachments_dir", attachments_dir()),
+            ("pictures_dir", pictures_dir()),
             ("sync_ledger_file", sync_ledger_file()),
             ("base_infra_dir", base_infra_dir()),
             ("project_scripts_dir", project_scripts_dir("demo")),
