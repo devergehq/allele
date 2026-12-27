@@ -13,6 +13,10 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+### Fixed
+- **A pull request is named once in the Session tab** (DEV-1958), where it first
+  appears. Claude Code writes the same one over and over, and each used to get a line.
+
 ## [0.20.0] - 2026-12-27
 
 ### Added

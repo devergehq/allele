@@ -3,7 +3,7 @@
 //! It is plain data, so a long one can be built on another thread and handed
 //! to [`super::RichView`] whole.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::document::{BlockId, BlockKind, RichDocument};
 use super::reader::NarrativeIndex;
@@ -17,6 +17,8 @@ pub struct Conversation {
     pub(super) index: NarrativeIndex,
     /// Blocks of a Floor turn that nothing has come of yet.
     unindexed: Vec<BlockId>,
+    /// The pull requests that have their line, by address or else by name.
+    named: HashSet<String>,
     /// The pull requests it names, oldest first.
     pub(super) pull_requests: Vec<String>,
     /// The model, branch, context and mode it last named.
@@ -31,6 +33,7 @@ impl Conversation {
             document,
             index: NarrativeIndex::new(),
             unindexed: Vec::new(),
+            named: HashSet::new(),
             pull_requests: Vec::new(),
             vitals: Default::default(),
         }
@@ -39,13 +42,18 @@ impl Conversation {
     pub fn apply_event(&mut self, event: RichEvent) {
         if let RichEvent::Notice {
             kind: NoticeKind::PullRequest,
-            link: Some(url),
+            text,
+            link,
             ..
         } = &event
         {
-            if !self.pull_requests.contains(url) {
-                self.pull_requests.push(url.clone());
+            // Claude Code writes the same one again and again, often hundreds
+            // of times. It gets one line, where it first appears (DEV-1958).
+            if !self.named.insert(link.as_ref().unwrap_or(text).clone()) {
+                self.document.skip_block();
+                return;
             }
+            self.pull_requests.extend(link.clone());
         }
         if let Some(id) = self.document.apply_event(event) {
             self.index_block(id);
@@ -141,5 +149,33 @@ mod tests {
             .map(|u| &u[27..])
             .collect();
         assert_eq!(ends, ["/1", "/2"]);
+    }
+
+    #[test]
+    fn a_pull_request_gets_one_line_however_often_it_is_written() {
+        let mut conversation = Conversation::new(Default::default());
+        let mut write = |text: &str, link: Option<&str>| {
+            conversation.apply_event(RichEvent::Notice {
+                kind: NoticeKind::PullRequest,
+                text: text.into(),
+                link: link.map(Into::into),
+                parent_agent_id: None,
+            });
+        };
+        for _ in 0..50 {
+            write("pull request o/r#1", Some("https://github.com/o/r/pull/1"));
+        }
+        write("pull request o/r#2", Some("https://github.com/o/r/pull/2"));
+        write("pull request o/r#1", Some("https://github.com/o/r/pull/1"));
+        // Without an address, the name tells them apart.
+        write("pull request o/r#3", None);
+        write("pull request o/r#4", None);
+        write("pull request o/r#3", None);
+        let lines: Vec<_> = conversation.said().into_iter().map(|(_, t)| t).collect();
+        assert_eq!(lines.len(), 4, "{lines:?}");
+        assert_eq!(conversation.next_id(), 55, "a repeat still counts");
+        // From a left out line on, the next one that is there.
+        assert_eq!(conversation.document.first_from(10), 1);
+        assert_eq!(conversation.document.first_from(60), 4);
     }
 }
