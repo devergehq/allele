@@ -13,6 +13,10 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+### Added
+- **What Claude Code suggests saying next shows above the message box** (DEV-1961).
+  One click sends it. An unsent message in the box stays where it is.
+
 ## [0.20.0] - 2026-12-27
 
 ### Added

@@ -101,6 +101,33 @@ pub fn read<T>(term: &Term<T>) -> InputBox {
     }
 }
 
+/// What Claude Code suggests saying next, if its box offers something.
+///
+/// Its own hint, `Try "fix the tests"`, is drawn the same way and is no
+/// suggestion. One as long as the row may be cut off, so it is left out: what
+/// is shown here gets sent.
+pub fn suggestion<T>(term: &Term<T>) -> Option<String> {
+    if read(term) != InputBox::Empty {
+        return None;
+    }
+    // An empty box has the cursor on its only row.
+    let row = &term.grid()[term.grid().cursor.point.line];
+    let columns = term.grid().columns();
+    let is_blank = |c: char| c.is_whitespace() || c == '\0';
+    if !is_blank(row[Column(columns - 1)].c) {
+        return None;
+    }
+    let text: String = (TEXT_START..columns)
+        .map(|c| &row[Column(c)])
+        // The second half of a wide character holds nothing of its own.
+        .filter(|cell| !cell.flags.contains(Flags::WIDE_CHAR_SPACER))
+        .map(|cell| cell.c)
+        .collect();
+    let text = text.trim_matches(is_blank);
+    let offered = !text.is_empty() && !text.starts_with("Try \"") && !text.ends_with('…');
+    offered.then(|| text.to_string())
+}
+
 /// Whether a rule carries Claude's `↑ 5 more`: rows of the box above the ones
 /// in view.
 fn says_more_above(rule: &str) -> bool {
@@ -127,13 +154,14 @@ pub(crate) mod screens {
         )
     }
 
+    pub(crate) const SUGGESTION: &str = "❯ \x1b[2myes, fix it and add tests\x1b[0m";
     pub(crate) const PLACEHOLDER: &str = "❯ \x1b[2mTry \"fix the tests\"\x1b[0m";
 }
 
 #[cfg(test)]
 mod tests {
-    use super::screens::{with_box, PLACEHOLDER};
-    use super::{read, InputBox};
+    use super::screens::{with_box, PLACEHOLDER, SUGGESTION};
+    use super::{read, suggestion, InputBox};
     use alacritty_terminal::event::VoidListener;
     use alacritty_terminal::grid::Scroll;
     use alacritty_terminal::term::test::TermSize;
@@ -154,6 +182,27 @@ mod tests {
     fn a_bare_prompt_or_a_dim_placeholder_is_empty() {
         assert_eq!(shows(&with_box(&["❯ "], 2)), InputBox::Empty);
         assert_eq!(shows(&with_box(&[PLACEHOLDER], 2)), InputBox::Empty);
+    }
+
+    #[test]
+    fn a_suggestion_is_read_whole_or_not_at_all() {
+        let offers = |row: &str, column| suggestion(&term(&with_box(&[row], column)));
+        assert_eq!(
+            offers(SUGGESTION, 2).as_deref(),
+            Some("yes, fix it and add tests")
+        );
+        assert_eq!(
+            offers("❯ \x1b[2m看看 it\x1b[0m", 2).as_deref(),
+            Some("看看 it")
+        );
+        assert_eq!(offers(PLACEHOLDER, 2), None, "Claude Code's own hint");
+        assert_eq!(offers("❯ ", 2), None);
+        assert_eq!(offers("❯ yes, fix it", 13), None, "typed");
+        let long = format!("❯ \x1b[2m{}\x1b[0m", "x".repeat(78));
+        assert_eq!(offers(&long, 2), None, "perhaps cut off");
+        assert_eq!(offers("❯ \x1b[2myes, fix it and…\x1b[0m", 2), None);
+        let without_keyboard = format!("{}\x1b[?25l", with_box(&[SUGGESTION], 2));
+        assert_eq!(suggestion(&term(&without_keyboard)), None);
     }
 
     #[test]

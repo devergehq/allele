@@ -60,6 +60,8 @@ pub enum RichViewEvent {
     OpenTerminal,
     /// User clicked "Stop" beside what the session is doing.
     Stop,
+    /// User clicked what Claude Code suggests saying next.
+    SendSuggestion { text: String },
     /// User clicked a link in the agent's prose. `url` is the raw markdown
     /// destination. The parent routes it as an agent-origin deep link, which
     /// confines file targets to this session's clone (DEV-1252).
@@ -113,6 +115,8 @@ pub struct RichView {
     search_pos: usize,
     /// What the session is doing, drawn above the compose bar.
     working: Option<Working>,
+    /// What Claude Code suggests saying next, one click from being sent.
+    suggestion: Option<SharedString>,
     /// How many tokens fit in the session's context, once Claude Code said.
     context_window: Option<u64>,
     pub(super) pictures: super::pictures::Pictures,
@@ -202,6 +206,7 @@ impl RichView {
             is_claude: agent_kind == crate::settings::AgentKind::Claude,
             busy: false,
             working: None,
+            suggestion: None,
             context_window: None,
             pictures: Default::default(),
             copied: None,
@@ -372,6 +377,14 @@ impl RichView {
         }
     }
 
+    pub fn set_suggestion(&mut self, text: Option<String>, cx: &mut Context<Self>) {
+        let text = text.map(SharedString::from);
+        if self.suggestion != text {
+            self.suggestion = text;
+            cx.notify();
+        }
+    }
+
     pub fn set_vitals(&mut self, now: super::vitals::Vitals, cx: &mut Context<Self>) {
         self.conversation.vitals = now;
         self.share_commands(cx);
@@ -442,6 +455,47 @@ impl RichView {
                 cx.listener(|_this, _event, _window, cx| cx.emit(RichViewEvent::Stop)),
             );
         Some(working.render(unix.map_or(0, |d| d.as_secs()), self.font_size, stop))
+    }
+
+    fn render_suggestion(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let text = self.suggestion.clone()?;
+        let sends = text.to_string();
+        let button = div()
+            .id("send-suggestion")
+            .min_w_0()
+            .px(px(10.0))
+            .py(px(4.0))
+            .rounded(px(6.0))
+            .border_1()
+            .border_color(theme().border_default)
+            .bg(theme().bg_surface)
+            .cursor_pointer()
+            .hover(|s| s.bg(theme().bg_hover))
+            .text_color(theme().text_primary)
+            .child(text)
+            .on_click(cx.listener(move |_this, _event, _window, cx| {
+                cx.emit(RichViewEvent::SendSuggestion {
+                    text: sends.clone(),
+                })
+            }));
+        Some(
+            div()
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .px(px(12.0))
+                .py(px(4.0))
+                .text_size(px(self.font_size - 1.0))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_color(theme().text_dim)
+                        .child("Click to send"),
+                )
+                .child(button)
+                .into_any_element(),
+        )
     }
 
     /// What came of each notice from the Floor, oldest first.
@@ -885,7 +939,8 @@ impl Render for RichView {
             .children(self.render_picture_problem(cx))
             .children(self.render_working(cx))
             .when(self.compose_visible, |d| {
-                d.child(self.compose_bar.clone())
+                d.children(self.render_suggestion(cx))
+                    .child(self.compose_bar.clone())
                     .child(self.render_vitals(cx))
             })
     }

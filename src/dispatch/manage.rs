@@ -1686,6 +1686,49 @@ mod prompt_tests {
         });
     }
 
+    /// What a click on Claude Code's suggestion types (DEV-1961).
+    #[gpui::test]
+    fn a_suggestion_is_sent_once_and_only_while_it_is_offered(cx: &mut TestAppContext) {
+        use crate::terminal::input_box::screens::SUGGESTION;
+        const SAYS: &str = "yes, fix it and add tests";
+        let rig = Rig::new("suggestion", cx);
+        let offered = |cx: &mut TestAppContext| {
+            let seen: Rc<RefCell<Option<String>>> = Rc::default();
+            let slot = seen.clone();
+            rig.fx.update(cx, |state, _w, cx| {
+                state.active = Some(crate::actions::SessionCursor {
+                    project_idx: 0,
+                    session_idx: 0,
+                });
+                *slot.borrow_mut() = state.follow_suggestion(cx);
+            });
+            seen.take()
+        };
+        let click = |cx: &mut TestAppContext| {
+            rig.fx
+                .update(cx, |state, _w, cx| state.send_suggestion(SAYS, cx));
+        };
+        rig.draw(&with_box(&["❯ "], 2), cx);
+        assert_eq!(offered(cx), None);
+        rig.draw(&with_box(&[SUGGESTION], 2), cx);
+        assert_eq!(offered(cx).as_deref(), Some(SAYS));
+        rig.status(SessionStatus::Running, cx);
+        assert_eq!(offered(cx), None, "not while it works");
+        rig.status(SessionStatus::ResponseReady, cx);
+
+        // It changed between the look and the click.
+        rig.draw(&with_box(&["❯ \x1b[2mno, leave it\x1b[0m"], 2), cx);
+        click(cx);
+        rig.draw(&with_box(&[SUGGESTION], 2), cx);
+        // The terminal still shows it at the second click.
+        click(cx);
+        click(cx);
+        assert_eq!(offered(cx), None, "used");
+        rig.until(cx, || rig.got().ends_with('\r').then_some(()));
+        std::thread::sleep(Duration::from_millis(150));
+        assert_eq!(rig.got(), format!("\x1b[200~{SAYS}\x1b[201~\r"));
+    }
+
     #[gpui::test]
     fn an_unknown_session_is_not_found(cx: &mut TestAppContext) {
         let fx = Fixture::new(cx);

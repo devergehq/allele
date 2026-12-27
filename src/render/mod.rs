@@ -506,7 +506,9 @@ impl AppState {
             .active_session()
             .and_then(crate::rich::working::Working::of_session);
         let context_window = self.active_session().and_then(|s| s.context_window);
+        let suggestion = self.follow_suggestion(cx);
         view.update(cx, |view, cx| {
+            view.set_suggestion(suggestion, cx);
             view.set_working(working, cx);
             view.set_context_window(context_window, cx);
         });

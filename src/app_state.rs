@@ -340,6 +340,7 @@ pub(crate) struct RichState {
     /// The conversation `view` and `reading` were built for. Ids, not a place
     /// in the list: when a session is removed, another one takes its place.
     pub(crate) shows: Option<Shown>,
+    pub(crate) suggested: crate::suggestion::Suggested,
 }
 
 /// One conversation of one session.
@@ -1215,6 +1216,7 @@ pub(crate) mod fixture {
                         view: None,
                         reading: None,
                         shows: None,
+                        suggested: Default::default(),
                     },
                     hooks_settings_path: None,
                     editing_project_settings: None,
