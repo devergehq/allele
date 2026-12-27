@@ -24,6 +24,7 @@ pub mod attachments;
 pub(crate) mod column;
 pub mod compose_bar;
 mod conversation;
+mod pictures;
 pub use conversation::Conversation;
 mod document;
 pub mod vitals;

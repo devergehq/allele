@@ -37,7 +37,12 @@ pub struct Picture {
 }
 
 impl Picture {
-    fn read(bytes: Vec<u8>) -> Option<Self> {
+    /// The same for the same bytes.
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    pub(crate) fn read(bytes: Vec<u8>) -> Option<Self> {
         let (width, height) = image::ImageReader::new(Cursor::new(&bytes))
             .with_guessed_format()
             .ok()?
