@@ -518,6 +518,7 @@ impl AppState {
                 tool_visibility.clone(),
                 agent_kind,
             )
+            .with_files_in(cwd.clone())
         });
 
         let link_session_id = allele_session_id.clone();

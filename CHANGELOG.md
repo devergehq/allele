@@ -13,6 +13,11 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+### Added
+- **Pictures an agent sends you show in the Session tab** (DEV-1966), with their
+  caption. Other files show as a card with their name. Both used to be a folded tool
+  call.
+
 ## [0.21.0] - 2026-12-27
 
 ### Added

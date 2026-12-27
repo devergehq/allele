@@ -30,7 +30,8 @@ use super::narrative::{Annotation, NarrativeRole, StageSource};
 use super::permissions::{PermissionAction, PermissionRequest, RiskLevel};
 use super::reader::{JumpKind, NavCounts, UnreadTracker};
 use super::selection::{self, Selection};
-use super::tool_output::{render_pictures, render_text, Opened, Part};
+use super::sent_files;
+use super::tool_output::{render_pictures, render_text, Opened, Part, THUMBNAIL};
 use super::working::Working;
 use crate::stream::{NoticeKind, Prompt, RichEvent, Sender};
 use crate::text_input::{TextInput, TextInputEvent};
@@ -127,6 +128,8 @@ pub struct RichView {
     compose_visible: bool,
     /// What an empty conversation says, when it is not waiting on a reply.
     empty_message: SharedString,
+    /// Where the session works, if that is on this Mac.
+    folder: Option<std::path::PathBuf>,
 }
 
 /// A navigable category selected from the navigation strip (DEV-75).
@@ -238,6 +241,7 @@ impl RichView {
             search_pos: 0,
             compose_visible: true,
             empty_message: "Send a message to start.".into(),
+            folder: None,
         }
     }
 
@@ -254,6 +258,13 @@ impl RichView {
     /// Leave the compose bar out: the parent draws one of its own.
     pub fn without_compose(mut self) -> Self {
         self.compose_visible = false;
+        self
+    }
+
+    /// The session works in `folder` on this Mac, so the files it sends can be
+    /// read here.
+    pub fn with_files_in(mut self, folder: std::path::PathBuf) -> Self {
+        self.folder = Some(folder);
         self
     }
 
@@ -730,7 +741,7 @@ impl RichView {
     fn render_block_at(
         &mut self,
         ix: usize,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let font_size = self.font_size;
@@ -799,8 +810,11 @@ impl RichView {
         });
 
         let block_id = block.id;
+        let folder = self.folder.as_deref();
+        let sent = sent_files::render(block_id, &block.kind, folder, font_size, window, cx);
         let block_el = render_block(
             block,
+            sent,
             annotation,
             font_size,
             merged,
@@ -998,6 +1012,8 @@ fn agent_display_name(kind: crate::settings::AgentKind) -> &'static str {
 
 fn render_block(
     block: &Block,
+    // `sent`: Some when this block sends files, drawn as those files.
+    sent: Option<Div>,
     annotation: Option<&Annotation>,
     font_size: f32,
     // `merged`: Some when this block starts a merged run (DEV-574) — the
@@ -1054,6 +1070,9 @@ fn render_block(
     }
 
     let block_id = block.id;
+    if let Some(sent) = sent {
+        return wrapper.child(sent);
+    }
 
     match &block.kind {
         BlockKind::Text { content, streaming } => {
@@ -1838,7 +1857,13 @@ fn render_tool_call(
         }
         // Thumbnails are small, and show what a folded call cannot say.
         if !r.output.pictures.is_empty() {
-            card = card.child(render_pictures(block_id, &r.output.pictures, font_size, cx));
+            card = card.child(render_pictures(
+                block_id,
+                &r.output.pictures,
+                THUMBNAIL,
+                font_size,
+                cx,
+            ));
         }
     }
 
@@ -2607,7 +2632,13 @@ fn render_prompt(
         });
     }
     if !prompt.pictures.is_empty() {
-        card = card.child(render_pictures(block_id, &prompt.pictures, font_size, cx));
+        card = card.child(render_pictures(
+            block_id,
+            &prompt.pictures,
+            THUMBNAIL,
+            font_size,
+            cx,
+        ));
     }
     card
 }
