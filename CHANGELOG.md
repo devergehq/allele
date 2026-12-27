@@ -13,6 +13,8 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+## [0.25.0] - 2026-12-28
+
 ### Added
 - **A session on another Mac shows the same side panel as a local one** (DEV-1920):
   what needs you, its purpose, what it does now, what it has made and its Floor notices.
@@ -955,7 +957,8 @@ merge batch. Core proof-of-concept complete and runnable.
   browser with merge/delete actions.
 - Per-session drawer terminal panel and auto-naming of sessions from the first prompt.
 
-[Unreleased]: https://github.com/devergehq/allele/compare/v0.24.0...HEAD
+[Unreleased]: https://github.com/devergehq/allele/compare/v0.25.0...HEAD
+[0.25.0]: https://github.com/devergehq/allele/compare/v0.24.0...v0.25.0
 [0.24.0]: https://github.com/devergehq/allele/compare/v0.23.0...v0.24.0
 [0.23.0]: https://github.com/devergehq/allele/compare/v0.22.0...v0.23.0
 [0.22.0]: https://github.com/devergehq/allele/compare/v0.21.0...v0.22.0
