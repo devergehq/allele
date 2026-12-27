@@ -703,6 +703,11 @@ impl RichView {
         cx.notify();
     }
 
+    #[cfg(test)]
+    pub fn shows_permission_card(&self) -> bool {
+        self.conversation.document.has_permission_block()
+    }
+
     /// Remove the permission request block. Called by the parent when
     /// the session leaves AwaitingInput.
     pub fn clear_permission_request(&mut self, cx: &mut Context<Self>) {

@@ -23,7 +23,7 @@ use crate::actions::SessionCursor;
 use crate::app_state::AppState;
 use crate::catch_up::facts::WantsNow;
 use crate::remote::conversation::{AnswerOutcome, ConversationStatus, SessionLook};
-use crate::session::{AttentionKind, Session, SessionStatus};
+use crate::session::{Session, SessionStatus};
 
 /// How long a watched session's prompt line and change summary may go
 /// without a refresh while nothing about it changes. Each refresh reads the
@@ -62,14 +62,7 @@ pub(crate) fn refresh_due(last: Option<Refreshed>, session: &Session, now: Insta
 
 /// The id of the permission prompt `session` is waiting on, if it is.
 pub(crate) fn waiting_prompt(session: &Session) -> Option<u64> {
-    if session.status != SessionStatus::AwaitingInput {
-        return None;
-    }
-    session
-        .attention_context
-        .as_ref()
-        .filter(|c| c.kind == AttentionKind::Permission)
-        .map(|c| c.prompt_id)
+    session.permission_prompt().map(|c| c.prompt_id)
 }
 
 /// Whether a click naming `prompt_id` may be answered now: the session is
@@ -195,6 +188,7 @@ impl AppState {
 mod tests {
     use super::*;
     use crate::session::AttentionContext;
+    use crate::session::AttentionKind;
     use std::time::SystemTime;
 
     fn session(status: SessionStatus, kind: Option<AttentionKind>, prompt_id: u64) -> Session {

@@ -390,6 +390,14 @@ impl AppState {
                 // attention bar list a session that is not in AwaitingInput.
                 session.attention_context = None;
             }
+            // It can wait for something else now, under the same status.
+            if new_status == SessionStatus::AwaitingInput && !idle_nudge_on_finished_turn {
+                let cursor = crate::actions::SessionCursor {
+                    project_idx: p_idx,
+                    session_idx: s_idx,
+                };
+                self.sync_permission_card(cursor, cx);
+            }
             // No status transition, but still trigger auto-naming if applicable.
             if let Some((session_id, clone_path, branch_locked)) = auto_name_data {
                 info!("auto-naming: trigger fired for session {session_id}");
@@ -415,26 +423,6 @@ impl AppState {
             .get(p_idx)
             .map(|p| (p.id.clone(), p.name.clone()))
             .unwrap_or_default();
-
-        // Capture attention context for the RichView permission block.
-        let attention_for_rich = if new_status == SessionStatus::AwaitingInput {
-            self.projects
-                .get(p_idx)
-                .and_then(|p| p.sessions.get(s_idx))
-                .and_then(|s| {
-                    s.attention_context.as_ref().map(|ctx| {
-                        // Raw tool input (cached at PreToolUse) drives the
-                        // risk/purpose card (DEV-34).
-                        let input = s
-                            .last_pre_tool_use
-                            .as_ref()
-                            .and_then(|p| p.tool_input.clone());
-                        (ctx.tool_name.clone(), ctx.tool_input_summary.clone(), input)
-                    })
-                })
-        } else {
-            None
-        };
 
         // Persist the updated status.
         self.mark_state_dirty();
@@ -468,23 +456,11 @@ impl AppState {
 
         cx.notify();
 
-        // Update the RichView permission block if this session is the one
-        // currently being displayed in the transcript tab.
         let cursor = crate::actions::SessionCursor {
             project_idx: p_idx,
             session_idx: s_idx,
         };
-        if let Some(view) = self.rich_view_at(cursor) {
-            if let Some((tool_name, summary, input)) = attention_for_rich {
-                view.update(cx, |rv, cx| {
-                    rv.push_permission_request(tool_name, summary, input, cx);
-                });
-            } else if prior == SessionStatus::AwaitingInput {
-                view.update(cx, |rv, cx| {
-                    rv.clear_permission_request(cx);
-                });
-            }
-        }
+        self.sync_permission_card(cursor, cx);
 
         // Trigger auto-naming after all borrows are released.
         if let Some((session_id, clone_path, branch_locked)) = auto_name_data {
@@ -508,6 +484,36 @@ impl AppState {
         {
             self.refresh_changes(cx);
         }
+    }
+
+    /// Show the Allow / Reject card in the conversation on screen while its
+    /// session is blocked on a permission prompt, and only then. A question
+    /// menu and a plan are in the side panel's "Needs you" (DEV-1991).
+    fn sync_permission_card(
+        &mut self,
+        cursor: crate::actions::SessionCursor,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(view) = self.rich_view_at(cursor) else {
+            return;
+        };
+        let session = self
+            .projects
+            .get(cursor.project_idx)
+            .and_then(|p| p.sessions.get(cursor.session_idx));
+        let prompt = session.and_then(|s| Some((s, s.permission_prompt()?)));
+        // Raw tool input drives the risk/purpose card (DEV-34).
+        let card = prompt.map(|(s, ctx)| {
+            let used = s.last_pre_tool_use.as_ref();
+            let input = used.and_then(|p| p.tool_input.clone());
+            (ctx.tool_name.clone(), ctx.tool_input_summary.clone(), input)
+        });
+        view.update(cx, |rv, cx| match card {
+            Some((tool_name, summary, input)) => {
+                rv.push_permission_request(tool_name, summary, input, cx);
+            }
+            None => rv.clear_permission_request(cx),
+        });
     }
 
     /// Spawn a background task that reads the first prompt, generates a branch
@@ -892,5 +898,116 @@ mod attention_tests {
             SessionStatus::Running,
             Some(AttentionKind::Idle),
         ));
+    }
+}
+
+#[cfg(test)]
+mod permission_card_tests {
+    use crate::actions::SessionCursor;
+    use crate::app_state::fixture::Fixture;
+    use crate::hooks::{HookEvent, HookPayload};
+    use crate::project::Project;
+    use crate::session::{Orchestration, Session, SessionStatus};
+    use gpui::TestAppContext;
+    use serde_json::json;
+    use std::time::{Duration, SystemTime};
+
+    const AT: SessionCursor = SessionCursor {
+        project_idx: 0,
+        session_idx: 0,
+    };
+
+    /// A conversation on screen whose session runs `tool`, then notifies
+    /// with `message`. Says whether the card shows, before and after an Allow,
+    /// and the status Allow left it in.
+    fn asked(
+        fx: &Fixture,
+        tool: Option<&str>,
+        message: &str,
+        cx: &mut TestAppContext,
+    ) -> (bool, bool, SessionStatus) {
+        let event = |kind: &str, tool: Option<&str>, message: Option<&str>| HookEvent {
+            session_id: "a".into(),
+            kind: kind.into(),
+            cwd: None,
+            payload: Some(HookPayload {
+                message: message.map(str::to_string),
+                tool_name: tool.map(str::to_string),
+                tool_input: tool.map(|_| {
+                    json!({"command": "ls", "plan": "Bake", "questions": [{"question": "Which?",
+                        "options": [{"label": "Rye"}, {"label": "Wheat"}]}]})
+                }),
+                by_subagent: false,
+                context_window: None,
+            }),
+        };
+        fx.update(cx, |state, _w, cx| {
+            if tool.is_some() {
+                state.apply_hook_event(event("pre_tool_use", tool, None), cx);
+            }
+            state.apply_hook_event(event("notification", None, Some(message)), cx);
+            let view = state.rich_view_at(AT).unwrap();
+            let before = view.read(cx).shows_permission_card();
+            assert_eq!(
+                state.projects[0].sessions[0].status,
+                SessionStatus::AwaitingInput
+            );
+            state.answer_permission(AT, true, cx);
+            let after = view.read(cx).shows_permission_card();
+            (before, after, state.projects[0].sessions[0].status)
+        })
+    }
+
+    fn on_screen(cx: &mut TestAppContext) -> Fixture {
+        let mut project = Project::new("alpha".into(), "/nowhere/alpha".into());
+        let (now, age) = (SystemTime::now(), Duration::ZERO);
+        let whole = Orchestration::Full;
+        let session =
+            Session::suspended_from_persisted("a".into(), "a".into(), now, now, age, None, whole);
+        project.sessions = vec![session];
+        let fx = Fixture::with_projects(vec![project], cx);
+        fx.update(cx, |state, _w, cx| {
+            state.active = Some(AT);
+            state.projects[0].sessions[0].status = SessionStatus::Running;
+            state.ensure_rich_view(cx).unwrap();
+        });
+        fx
+    }
+
+    const NEEDS: &str = "Claude needs your permission";
+
+    #[gpui::test]
+    fn a_question_or_a_plan_is_never_offered_or_sent_allow(cx: &mut TestAppContext) {
+        for tool in ["AskUserQuestion", "ExitPlanMode"] {
+            let fx = on_screen(cx);
+            let still = SessionStatus::AwaitingInput;
+            assert_eq!(
+                asked(&fx, Some(tool), NEEDS, cx),
+                (false, false, still),
+                "{tool}"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn a_permission_prompt_still_is(cx: &mut TestAppContext) {
+        let fx = on_screen(cx);
+        let (before, _, status) = asked(&fx, Some("Bash"), NEEDS, cx);
+        assert!(before);
+        assert_eq!(status, SessionStatus::Running, "Allow was taken");
+    }
+
+    /// The status stays the same, so nothing else would take the card away.
+    #[gpui::test]
+    fn the_card_goes_when_the_same_wait_is_for_something_else(cx: &mut TestAppContext) {
+        let fx = on_screen(cx);
+        fx.update(cx, |state, _w, cx| {
+            let view = state.rich_view_at(AT).unwrap();
+            view.update(cx, |v, cx| v.push_permission_request(None, None, None, cx));
+            state.projects[0].sessions[0].status = SessionStatus::AwaitingInput;
+        });
+        let idle = "Claude is waiting for your input";
+        let still = SessionStatus::AwaitingInput;
+        assert_eq!(asked(&fx, None, idle, cx), (false, false, still));
     }
 }

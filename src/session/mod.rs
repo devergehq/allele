@@ -1145,6 +1145,16 @@ impl Session {
         }
     }
 
+    /// The permission prompt it is blocked on. The one rule for offering and
+    /// for sending Allow: in a question menu Enter picks an option, and at an
+    /// empty prompt it answers nothing (DEV-1991).
+    pub fn permission_prompt(&self) -> Option<&AttentionContext> {
+        let context = self.attention_context.as_ref()?;
+        let blocked = self.status == SessionStatus::AwaitingInput
+            && context.kind == AttentionKind::Permission;
+        blocked.then_some(context)
+    }
+
     /// The user answered a permission prompt from Allele's own buttons, and
     /// the prompt's context is dropped either way.
     ///
