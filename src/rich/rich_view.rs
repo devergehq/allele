@@ -19,12 +19,13 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use similar::{ChangeTag, TextDiff};
 
-use super::column::{framed, mono_width, prose_width, scroll_x};
+use super::column::{framed, mono_width, scroll_x, terminal_prose_width};
 use super::compose_bar::{ComposeBar, ComposeBarEvent};
 use super::document::{
     short_path, truncate_to_char_boundary, Block, BlockId, BlockKind, RichDocument,
 };
 use super::locus_status::Stage;
+use super::markdown::{half_line, TypeStyle};
 use super::narrative::{Annotation, NarrativeRole, StageSource};
 use super::permissions::{PermissionAction, PermissionRequest, RiskLevel};
 use super::reader::{JumpKind, NarrativeIndex, NavCounts, UnreadTracker};
@@ -197,6 +198,16 @@ impl RichView {
             compose_visible: true,
             empty_message: "Send a message to start.".into(),
         }
+    }
+
+    /// Follow the terminal's font size setting while open.
+    pub fn set_font_size(&mut self, font_size: f32, cx: &mut Context<Self>) {
+        self.font_size = font_size;
+        self.compose_bar
+            .update(cx, |bar, cx| bar.set_font_size(font_size, cx));
+        // Every block has a new height; the reader keeps their place.
+        self.list_state.remeasure();
+        cx.notify();
     }
 
     /// Leave the compose bar out: the parent draws one of its own.
@@ -616,6 +627,8 @@ impl Render for RichView {
                     .flex_1()
                     .min_h(px(0.0))
                     .overflow_hidden()
+                    .font_family(crate::theme::FONT_MONO)
+                    .line_height(px(crate::terminal::line_height(font_size)))
                     .child(feed_list)
                     .child(scrollbar),
             )
@@ -664,7 +677,12 @@ fn render_block(
     // widest text run (long diff lines, stringified JSON, etc.) and the
     // viewport has no horizontal scroll — so text runs off the page.
     // Constrained here, long text wraps at the list's own width.
-    let mut wrapper = div().w_full().min_w_0().pl(indent).pb(px(16.0));
+    let mut wrapper = div().w_full().min_w_0().pl(indent);
+    // Half a line above and below every block, so any two are one empty line
+    // apart (DEV-1909). Prose brings its own, from the markdown renderer.
+    if !matches!(block.kind, BlockKind::Text { .. }) {
+        wrapper = wrapper.py(px(half_line(font_size)));
+    }
 
     // DEV-77: a faint left border groups a delegated-agent run visually. A
     // DEV-29 role accent (below) overrides it for decisions/outcomes.
@@ -1228,26 +1246,37 @@ fn render_text_block(
     div()
         .w_full()
         .min_w_0()
-        .my(px(12.0))
         .px(px(10.0))
-        .py(px(6.0))
         .flex()
         .flex_col()
-        .children(speaker.map(|name| {
+        .child({
+            let named = speaker.is_some();
+            let prose = div().w_full().min_w_0().child(super::markdown::render(
+                content,
+                streaming,
+                TypeStyle::Terminal { size: font_size },
+                block_id as u64,
+                Some(links),
+            ));
             div()
-                .pb(px(2.0))
-                .text_color(theme().ready)
-                .text_size(px(font_size - 2.0))
-                .font_weight(FontWeight::BOLD)
-                .child(name)
-        }))
-        .child(div().w_full().min_w_0().child(super::markdown::render(
-            content,
-            streaming,
-            font_size,
-            block_id as u64,
-            Some(links),
-        )))
+                .w_full()
+                .min_w_0()
+                .children(speaker.map(|name| {
+                    div()
+                        .pt(px(half_line(font_size)))
+                        .text_color(theme().ready)
+                        .text_size(px(font_size))
+                        .font_weight(FontWeight::BOLD)
+                        .child(name)
+                }))
+                // The name sits on the line directly above the text, so it
+                // takes back the half line the first block brings.
+                .child(if named {
+                    prose.mt(px(-half_line(font_size)))
+                } else {
+                    prose
+                })
+        })
 }
 
 // ── Thinking block (collapsed by default, subtle) ─────────────────
@@ -2242,7 +2271,6 @@ fn render_user_prompt(content: &str, font_size: f32) -> Div {
     div()
         .w_full()
         .min_w_0()
-        .my(px(6.0))
         .px(px(10.0))
         .py(px(6.0))
         .rounded(px(6.0))
@@ -2254,21 +2282,19 @@ fn render_user_prompt(content: &str, font_size: f32) -> Div {
                 .w_full()
                 .min_w_0()
                 .flex()
-                .gap(px(8.0))
-                .items_start()
+                .flex_col()
                 .child(
                     div()
-                        .flex_shrink_0()
                         .text_color(theme().accent)
-                        .text_size(px(font_size - 1.0))
+                        .text_size(px(font_size))
                         .font_weight(FontWeight::BOLD)
                         .child("You"),
                 )
                 .child(
                     div()
-                        .flex_1()
+                        .w_full()
                         .min_w_0()
-                        .max_w(prose_width(font_size))
+                        .max_w(terminal_prose_width(font_size))
                         .text_color(theme().text_primary)
                         .text_size(px(font_size))
                         .child(content.to_string()),

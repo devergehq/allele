@@ -33,6 +33,12 @@ use gpui::{
 /// 38 because bullets, checkboxes and inline code shorten the effective line.
 const PROSE_EM: f32 = 38.0;
 
+/// Running-text measure of the conversation, in ems (DEV-1909).
+///
+/// Its face is monospace, so an em holds fewer characters than in a
+/// proportional one: 50em is about 83.
+const TERMINAL_PROSE_EM: f32 = 50.0;
+
 /// Shared block frame, in ems.
 ///
 /// Sized so an 80-column monospace line fits without truncation: 80 chars at
@@ -42,6 +48,11 @@ const FRAME_EM: f32 = 64.0;
 /// Maximum width of running text at this font size.
 pub fn prose_width(font_size: f32) -> Pixels {
     px(font_size * PROSE_EM)
+}
+
+/// Maximum width of the conversation's running text at this font size.
+pub fn terminal_prose_width(font_size: f32) -> Pixels {
+    px(font_size * TERMINAL_PROSE_EM)
 }
 
 /// Maximum width of the shared block frame at this font size.
@@ -154,6 +165,14 @@ mod tests {
                 "prose must fit inside the frame at font size {font_size}"
             );
         }
+    }
+
+    #[test]
+    fn the_conversation_measure_is_readable_and_fits_the_frame() {
+        // JetBrains Mono advances 0.6em a character.
+        let chars = TERMINAL_PROSE_EM / 0.6;
+        assert!((60.0..=90.0).contains(&chars), "got {chars}");
+        assert!(terminal_prose_width(13.0) < frame_width(13.0));
     }
 
     #[test]

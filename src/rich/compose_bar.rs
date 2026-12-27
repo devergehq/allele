@@ -171,6 +171,11 @@ const LONG_PASTE_THRESHOLD: usize = 20;
 impl EventEmitter<ComposeBarEvent> for ComposeBar {}
 
 impl ComposeBar {
+    pub fn set_font_size(&mut self, font_size: f32, cx: &mut Context<Self>) {
+        self.font_size = font_size;
+        cx.notify();
+    }
+
     pub fn new(cx: &mut Context<Self>, font_size: f32, session_id: String) -> Self {
         Self {
             focus_handle: cx.focus_handle(),
@@ -1248,7 +1253,7 @@ impl Render for ComposeBar {
 
         // Vertical padding accounted for: 16px total (py 8 top + bottom).
         // Outer bar has its own p(8). Text area shows up to 8 lines tall.
-        let line_h = self.font_size * 1.5;
+        let line_h = crate::terminal::line_height(font_size);
         let visible_lines = 8.0_f32;
         let max_h = visible_lines * line_h + 16.0; // + py
         let min_h = line_h + 16.0;
@@ -1263,6 +1268,9 @@ impl Render for ComposeBar {
             .px(px(12.0))
             .cursor(CursorStyle::IBeam)
             .flex()
+            .font_family(crate::theme::FONT_MONO)
+            .text_size(px(font_size))
+            .line_height(px(line_h))
             .child(TextElement { input: cx.entity() });
 
         let send_button = gpui::div()

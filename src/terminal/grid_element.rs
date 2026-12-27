@@ -143,7 +143,7 @@ impl TerminalGridElement {
             .advance(font_id, font_size, 'm')
             .map(|s| s.width)
             .unwrap_or(px(8.0));
-        let cell_height = px((f32::from(font_size) * 1.385).ceil());
+        let cell_height = px(super::line_height(f32::from(font_size)));
         (cell_width, cell_height)
     }
 }

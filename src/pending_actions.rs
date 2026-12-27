@@ -1479,6 +1479,9 @@ impl AppState {
                     for view in views {
                         view.update(cx, |tv, cx| tv.set_font_size(new_size, window, cx));
                     }
+                    if let Some(rich) = self.rich.view.clone() {
+                        rich.update(cx, |rich, cx| rich.set_font_size(new_size, cx));
+                    }
                 }
                 self.mark_settings_dirty();
             }

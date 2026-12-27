@@ -21,6 +21,13 @@ pub const MAX_FONT_SIZE: f32 = 32.0;
 pub fn clamp_font_size(size: f32) -> f32 {
     size.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE)
 }
+
+/// Height of one line of text at `font_size`, in whole pixels. The terminal
+/// grid and the conversation both take it from here, so the same reply reads
+/// the same in either (DEV-1909).
+pub fn line_height(font_size: f32) -> f32 {
+    (font_size * 1.385).ceil()
+}
 const MIN_COLS: u16 = 20;
 const MIN_ROWS: u16 = 4;
 /// Milliseconds the desired terminal size must be stable before we commit
