@@ -13,7 +13,7 @@
 //! - Deletion: Backspace, Delete, Option+Backspace (word), Cmd+Backspace (line)
 //! - Clipboard: Cmd+C, Cmd+X, Cmd+V
 //! - Newline: Enter
-//! - Submit: Cmd+Enter
+//! - Submit: Enter (or Cmd+Enter); Shift+Enter adds a line, as in Claude Code
 //! - Character palette: Ctrl+Cmd+Space
 //!
 //! Action names use the `compose.*` namespace (dotted snake_case) in the
@@ -88,7 +88,7 @@ pub(crate) const KEY_CONTEXT: &str = "ComposeBar";
 
 #[derive(Debug, Clone)]
 pub enum ComposeBarEvent {
-    /// User submitted a prompt (Cmd+Enter or Send button).
+    /// User submitted a prompt (Enter or Send button).
     Submit {
         text: String,
         attachments: Vec<Attachment>,
@@ -180,7 +180,7 @@ impl ComposeBar {
         Self {
             focus_handle: cx.focus_handle(),
             content: String::new(),
-            placeholder: "Message Claude…   (⌘⏎ to send)".into(),
+            placeholder: "Message Claude…   (⏎ to send, ⇧⏎ for a new line)".into(),
             selected_range: 0..0,
             selection_reversed: false,
             marked_range: None,
@@ -590,6 +590,13 @@ impl ComposeBar {
 
     fn insert_newline(&mut self, _: &InsertNewline, _: &mut Window, cx: &mut Context<Self>) {
         self.replace_selection("\n", cx);
+    }
+
+    /// Enter. While an input method composes text, it ends that text instead.
+    fn on_submit_key(&mut self, action: &Submit, window: &mut Window, cx: &mut Context<Self>) {
+        if self.marked_range.is_none() {
+            self.submit(action, window, cx);
+        }
     }
 
     fn submit(&mut self, _: &Submit, _: &mut Window, cx: &mut Context<Self>) {
@@ -1463,8 +1470,7 @@ impl Render for ComposeBar {
             // for newline insertion before the `cmd-enter → compose.submit`
             // keybinding can dispatch — so we intercept ⌘Enter here at the
             // key-down level (ahead of the input handler) and submit directly,
-            // stopping propagation so no stray newline is inserted. Plain Enter
-            // is left alone and still inserts a newline (DEV-74).
+            // stopping propagation so no stray newline is inserted (DEV-74).
             .on_key_down(
                 cx.listener(|this: &mut Self, event: &KeyDownEvent, window, cx| {
                     let mods = &event.keystroke.modifiers;
@@ -1505,7 +1511,7 @@ impl Render for ComposeBar {
             .on_action(cx.listener(Self::paste))
             // Newline / submit
             .on_action(cx.listener(Self::insert_newline))
-            .on_action(cx.listener(Self::submit))
+            .on_action(cx.listener(Self::on_submit_key))
             .on_action(cx.listener(Self::show_character_palette))
             .on_action(cx.listener(Self::attach_files))
             // External file drop → batch-copy into attachments dir
@@ -1522,12 +1528,15 @@ impl Render for ComposeBar {
             .w_full()
             .flex_shrink_0()
             .p(px(8.0))
+            // Clear of the window's edge (DEV-1932).
+            .pb(px(28.0))
             .border_t_1()
             .border_color(with_alpha(theme().bg_hover, 0.5))
             .bg(theme().bg_sunken)
             .flex()
             .gap(px(8.0))
-            .items_end()
+            // The text starts level with Send, whatever the buttons' height.
+            .items_start()
             .child({
                 // Text-input column: optional attachments row on top, then
                 // the multi-line text area in a shared rounded container.
@@ -1616,6 +1625,44 @@ fn expand_paste_tokens(content: &str, chunks: &[PastedChunk]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn enter_sends_and_shift_enter_adds_a_line(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            for command in crate::commands::COMMANDS {
+                for key in command.default_keys {
+                    cx.bind_keys([command.binding(key, command.context)]);
+                }
+            }
+        });
+        let (bar, cx) = cx.add_window_view(|_, cx| ComposeBar::new(cx, 13.0, String::new()));
+        let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let log = sent.clone();
+        cx.update(|window, cx| {
+            let focus = bar.read(cx).focus_handle.clone();
+            window.focus(&focus, cx);
+            cx.subscribe(&bar, move |_, event: &ComposeBarEvent, _| match event {
+                ComposeBarEvent::Submit { text, .. } => log.borrow_mut().push(text.clone()),
+            })
+            .detach();
+        });
+        cx.simulate_input("one");
+        cx.simulate_keystrokes("shift-enter");
+        cx.simulate_input("two");
+        assert!(sent.borrow().is_empty(), "a new line sends nothing");
+        cx.simulate_keystrokes("enter");
+        assert_eq!(*sent.borrow(), ["one\ntwo"]);
+        cx.simulate_input("three");
+        cx.simulate_keystrokes("cmd-enter");
+        assert_eq!(*sent.borrow(), ["one\ntwo", "three"], "the old key works");
+
+        // An input method still composes: Enter is its own.
+        bar.update_in(cx, |bar, window, cx| {
+            bar.replace_and_mark_text_in_range(None, "に", None, window, cx)
+        });
+        cx.dispatch_action(Submit);
+        assert_eq!(sent.borrow().len(), 2);
+    }
 
     #[test]
     fn expansion_no_chunks_returns_verbatim() {

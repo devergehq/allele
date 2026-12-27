@@ -38,7 +38,7 @@ use crate::text_input::{TextInput, TextInputEvent};
 // ── Events emitted to parent ──────────────────────────────────────
 
 pub enum RichViewEvent {
-    /// User pressed Cmd+Enter in the compose bar. The parent is responsible
+    /// User pressed Enter in the compose bar. The parent is responsible
     /// for routing this into the PTY (via bracketed paste) using the same
     /// path the Scratch Pad uses. `attachments` is the list of files the
     /// user dragged/pasted/picked; the parent decides the on-wire format

@@ -374,7 +374,7 @@ mod tests {
                 .map(|m| m.command.name)
         };
         assert_eq!(at("cmd-enter"), Some("compose.insert_newline"));
-        assert_eq!(at("enter"), Some("compose.insert_newline"));
+        assert_eq!(at("enter"), Some("compose.submit"));
         assert_eq!(at("left"), Some("compose.cursor_left"));
     }
 

@@ -172,7 +172,7 @@ impl ConversationPane {
             // under this one, attachments being off.
             let mut bar = ComposeBar::new(cx, font_size, String::new()).without_attachments();
             bar.set_placeholder(format!(
-                "Message the session on {host_name}…   (⌘⏎ to send)"
+                "Message the session on {host_name}…   (⏎ to send, ⇧⏎ for a new line)"
             ));
             bar
         });
