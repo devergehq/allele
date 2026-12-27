@@ -217,7 +217,12 @@ fn spawn_control_loop(
 
             // Drain everything queued rather than one per tick, so a burst of
             // dispatches is not paced at one request per interval.
-            while let Ok(server::ControlRequest { request, reply }) = rx.try_recv() {
+            while let Ok(server::ControlRequest {
+                request,
+                client,
+                reply,
+            }) = rx.try_recv()
+            {
                 let route = route_of(&request);
 
                 // Creation, interrupt and follow-up prompts all wait on the
@@ -242,7 +247,8 @@ fn spawn_control_loop(
                             manage::spawn_interrupt(session_id, reply, this, cx);
                         }
                         protocol::Request::SessionsPrompt { session_id, prompt } => {
-                            manage::spawn_prompt(session_id, prompt, reply, this, cx);
+                            let from = crate::stream::Sender::of_client(client.as_deref(), &prompt);
+                            manage::spawn_prompt(session_id, prompt, from, reply, this, cx);
                         }
                         _ => unreachable!("matched above"),
                     }
@@ -340,7 +346,11 @@ fn spawn_control_loop(
                         .update(|cx| crate::open_windows::owner(cx, &session_id))
                         .or_else(|| cx.update(crate::open_windows::lead))
                     {
-                        Some(this) => manage::spawn_prompt(session_id, text, reply, this, cx),
+                        Some(this) => {
+                            // The message box on a paired Mac: a person.
+                            let from = crate::stream::Sender::You;
+                            manage::spawn_prompt(session_id, text, from, reply, this, cx)
+                        }
                         None => drop(reply),
                     },
                 }

@@ -322,7 +322,7 @@ fn begin(
         .unwrap_or_else(|| "an agent".to_string());
     let origin = SessionOrigin::Dispatched {
         by_session_id: by_session_id(caller, request.caller_session_id.as_deref()),
-        by_label,
+        by_label: by_label.clone(),
         depth,
     };
 
@@ -352,7 +352,7 @@ fn begin(
             name.clone(),
             None,
             None,
-            Some(prompt),
+            Some(prompt.clone()),
             request.orchestration,
             window,
             cx,
@@ -363,6 +363,12 @@ fn begin(
                 "allele did not begin provisioning a session folder".to_string(),
             )
         })?;
+    // Before the prompt is typed, which waits for the session to start.
+    crate::senders::record(
+        &session_id,
+        &crate::stream::Sender::Session(Some(by_label)),
+        &prompt,
+    );
 
     // A session created a moment ago cannot already have consumed a prompt.
     // If one has, the id does not describe this request, and confirming it

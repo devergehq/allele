@@ -166,7 +166,7 @@ impl RemoteDispatch for ControlQueue {
     /// at most [`MAX_IN_FLIGHT`] threads per connection.
     async fn call(&self, op: Request) -> Response {
         let tx = self.tx.clone();
-        tokio::task::spawn_blocking(move || forward(op, &tx))
+        tokio::task::spawn_blocking(move || forward(op, None, &tx))
             .await
             .unwrap_or_else(|_| internal("Allele did not answer"))
     }

@@ -100,6 +100,8 @@ pub struct RichView {
     /// afterwards are unread until acknowledged.
     unread: UnreadTracker,
     unread_baselined: bool,
+    /// Blocks of a Floor turn that nothing has come of yet.
+    unindexed: Vec<BlockId>,
     /// Transcript search (DEV-75): embedded query input, whether the search
     /// bar is open, matching block seqs, and the current match position.
     search_input: Entity<TextInput>,
@@ -188,6 +190,7 @@ impl RichView {
             last_jump_seq: None,
             unread: UnreadTracker::new(),
             unread_baselined: false,
+            unindexed: Vec::new(),
             search_input,
             search_open: false,
             search_matches: Vec::new(),
@@ -278,7 +281,11 @@ impl RichView {
         self.document
             .blocks()
             .iter()
-            .filter(|b| is_content_block(&b.kind) && self.unread.is_unread(b.id))
+            .filter(|b| {
+                is_content_block(&b.kind)
+                    && self.unread.is_unread(b.id)
+                    && !self.document.is_left_out(b.id)
+            })
             .count()
     }
 
@@ -288,7 +295,11 @@ impl RichView {
             .document
             .blocks()
             .iter()
-            .filter(|b| is_content_block(&b.kind) && self.unread.is_unread(b.id))
+            .filter(|b| {
+                is_content_block(&b.kind)
+                    && self.unread.is_unread(b.id)
+                    && !self.document.is_left_out(b.id)
+            })
             .map(|b| b.id)
             .min();
         if let Some(id) = first_unread {
@@ -328,6 +339,21 @@ impl RichView {
 
     /// Record a freshly-created block into the navigation index (DEV-31).
     fn index_block(&mut self, id: BlockId) {
+        // What is left out can't be jumped to. Its blocks wait here, in case
+        // something comes of the turn after all.
+        if self.document.is_left_out(id) {
+            self.unindexed.push(id);
+            return;
+        }
+        for id in std::mem::take(&mut self.unindexed) {
+            if !self.document.is_left_out(id) {
+                self.record_in_index(id);
+            }
+        }
+        self.record_in_index(id);
+    }
+
+    fn record_in_index(&mut self, id: BlockId) {
         let Some((text, artifact, annotation)) =
             self.document.blocks().iter().find(|b| b.id == id).map(|b| {
                 let (text, artifact) = block_index_fields(&b.kind);
@@ -423,6 +449,15 @@ impl RichView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let font_size = self.font_size;
+        // DEV-1911: left out, but it keeps its slot like the cases below.
+        if self
+            .document
+            .blocks()
+            .get(ix)
+            .is_some_and(|b| self.document.is_left_out(b.id))
+        {
+            return div().into_any_element();
+        }
         // DEV-574: a run of settled text blocks in one turn renders as a single
         // markdown document. `run_len_at` reports 0 for a block an earlier run
         // already absorbed — it still occupies its list slot, so every index
@@ -980,6 +1015,15 @@ impl RichView {
                     cx.listener(|this, _event, window, cx| this.toggle_search(window, cx)),
                 ),
         );
+        let left_out = self.document.left_out_count();
+        if left_out > 0 {
+            row = row.child(
+                div()
+                    .text_color(theme().text_faint)
+                    .text_size(px(fs - 2.0))
+                    .child(format!("{left_out} from the Floor, nothing needed")),
+            );
+        }
         if unread > 0 {
             // "N new ↓" — jump to the first unread block and mark read.
             row = row.child(
@@ -2162,6 +2206,10 @@ fn render_session_end(
 fn sender_name(sender: &Sender) -> String {
     match sender {
         Sender::You => "You".to_string(),
+        Sender::Floor => "From the Floor".to_string(),
+        Sender::Allele => "From Allele".to_string(),
+        Sender::Program(Some(name)) => format!("From {name}"),
+        Sender::Program(None) => "From another program".to_string(),
         Sender::Session(Some(name)) => format!("From {name}"),
         Sender::Session(None) => "From another session".to_string(),
         Sender::ClaudeCode => "From Claude Code".to_string(),
@@ -2192,8 +2240,8 @@ fn render_prompt(
         .bg(with_alpha(colour, if yours { 0.12 } else { 0.05 }))
         .border_l_2()
         .border_color(with_alpha(colour, if yours { 0.75 } else { 0.4 }))
-        .flex()
-        .flex_col()
+        // Not a flex column: that measures the text at the card's full width,
+        // and the narrower text then spills out of the card.
         .child(
             div()
                 .text_color(colour)

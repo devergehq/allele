@@ -23,6 +23,7 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
+use crate::senders::Senders;
 use crate::settings::AgentKind;
 use crate::stream::{
     normalizer_for, EventSource, NormalizingAdapter, Prompt, RichEvent, SessionLedger,
@@ -173,6 +174,8 @@ pub struct LineFeed {
     /// files so their content is retained without anchoring the viewport in
     /// the past.
     emit_live: bool,
+    /// Who sent the prompts that Allele typed (DEV-1911).
+    senders: Senders,
 }
 
 impl LineFeed {
@@ -182,6 +185,7 @@ impl LineFeed {
             kind,
             source,
             emit_live,
+            senders: Senders::default(),
         }
     }
 
@@ -226,7 +230,8 @@ impl LineFeed {
             // A subagent's prompt was written by Claude, and its Agent call
             // already shows it.
             if agent.is_none() {
-                out.push(TranscriptEvent::UserPrompt(prompt));
+                let recorded = self.senders.claim(&prompt.text);
+                out.push(TranscriptEvent::UserPrompt(prompt.sent_by(recorded)));
             }
             return;
         }
@@ -382,6 +387,12 @@ pub struct TranscriptTailer {
 }
 
 impl TranscriptTailer {
+    /// Name the senders of prompts that Allele typed.
+    pub fn with_senders(mut self, senders: Senders) -> Self {
+        self.main.feed.senders = senders;
+        self
+    }
+
     /// Create a tailer for the JSONL at `session_jsonl`, parsed with the
     /// adapter for `kind`. The subagents directory is derived by stripping the
     /// `.jsonl` extension.

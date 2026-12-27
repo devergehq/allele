@@ -7,7 +7,7 @@
 use crate::rich::narrative::{Annotation, NarrativeProjector};
 use crate::rich::permissions::{DecisionLog, PermissionAction, PermissionRequest};
 use crate::rich::tool_rail::{classify_tool, default_collapsed, RoutineRailSummary};
-use crate::stream::{NoticeKind, Prompt, RichEvent, ToolOutput};
+use crate::stream::{NoticeKind, Prompt, RichEvent, Sender, ToolOutput};
 use std::collections::HashMap;
 
 /// Unique identifier for a block in the document.
@@ -103,8 +103,49 @@ pub struct ToolCallResult {
     pub is_error: bool,
 }
 
+/// Whether a tool only looks. Anything not known to is taken to change
+/// something, so a turn is never left out by mistake.
+fn only_looks(tool_name: &str, input: &serde_json::Value) -> bool {
+    match tool_name {
+        "Read" | "Grep" | "Glob" | "LS" | "NotebookRead" | "WebFetch" | "WebSearch"
+        | "ToolSearch" => true,
+        // Reading and answering on the Floor itself. One command only: more
+        // could follow a separator.
+        "Bash" => input
+            .get("command")
+            .and_then(|v| v.as_str())
+            .is_some_and(|c| {
+                c.trim_start().starts_with("floor ")
+                    && !c.contains(['\n', ';', '&', '|', '>', '`', '$'])
+            }),
+        name => name.starts_with("mcp__") && name.contains("__floor_"),
+    }
+}
+
+/// Whether an event is worth keeping a Floor turn for: it changed something,
+/// asked something, failed, or is of a kind not known to be idle.
+fn is_consequential(event: &RichEvent) -> bool {
+    match event {
+        RichEvent::TextBlock { text, .. } | RichEvent::TextDelta { text, .. } => text.contains('?'),
+        RichEvent::ThinkingBlock { .. }
+        | RichEvent::Init { .. }
+        | RichEvent::HookStatus { .. }
+        | RichEvent::AgentStatus { .. } => false,
+        RichEvent::ToolUse {
+            tool_name, input, ..
+        } => !only_looks(tool_name, input),
+        RichEvent::ToolResult { is_error, .. } | RichEvent::SessionResult { is_error, .. } => {
+            *is_error
+        }
+        RichEvent::EditDiff { .. } | RichEvent::Notice { .. } | RichEvent::Fallback { .. } => true,
+    }
+}
+
 /// The document model — an append-only list of blocks with index lookups.
 pub struct RichDocument {
+    /// Turns the Floor started, and whether anything came of each (DEV-1911).
+    /// One that came to nothing is left out of the conversation.
+    floor_turns: HashMap<usize, bool>,
     blocks: Vec<Block>,
     /// Map from tool_use_id → block index, for attaching results to calls.
     tool_use_index: HashMap<String, BlockId>,
@@ -130,6 +171,7 @@ pub struct RichDocument {
 impl RichDocument {
     pub fn new() -> Self {
         Self {
+            floor_turns: HashMap::new(),
             blocks: Vec::new(),
             tool_use_index: HashMap::new(),
             current_text_block: None,
@@ -344,6 +386,17 @@ impl RichDocument {
         })
     }
 
+    /// Whether a block belongs to a Floor turn that came to nothing.
+    pub fn is_left_out(&self, id: BlockId) -> bool {
+        self.annotation(id)
+            .is_some_and(|a| self.floor_turns.get(&a.turn) == Some(&false))
+    }
+
+    /// How many Floor turns are left out.
+    pub fn left_out_count(&self) -> usize {
+        self.floor_turns.values().filter(|kept| !**kept).count()
+    }
+
     pub fn annotation(&self, id: BlockId) -> Option<&Annotation> {
         self.annotations.get(&id)
     }
@@ -366,6 +419,11 @@ impl RichDocument {
         }
         self.close_text_stream();
         let annotation = self.projector.on_user_prompt();
+        // One that arrived mid-turn is followed by the work it interrupted, so
+        // it stays, and so does that.
+        if prompt.sender == Sender::Floor && !prompt.mid_turn {
+            self.floor_turns.insert(annotation.turn, false);
+        }
         let id = self.push_block(Block {
             id: self.next_id,
             kind: BlockKind::UserPrompt { prompt },
@@ -511,6 +569,9 @@ impl RichDocument {
         // Advance the narrative projection (phase/turn/role) for this event
         // before it is consumed by the match below (DEV-29).
         let annotation = self.projector.on_event(&event);
+        if let Some(kept) = self.floor_turns.get_mut(&annotation.turn) {
+            *kept |= is_consequential(&event);
+        }
 
         // Any incoming content event means the CLI is producing output —
         // clear the "thinking" indicator.
@@ -1116,6 +1177,93 @@ mod rail_tests {
             !collapsed_of(&doc, read_id),
             "an errored routine call must auto-expand"
         );
+    }
+
+    /// How many turns are left out once a Floor notice is followed by `events`.
+    fn left_out_after(events: Vec<RichEvent>) -> usize {
+        let mut doc = RichDocument::new();
+        let mut notice = Prompt::from("news");
+        notice.sender = Sender::Floor;
+        doc.push_user_prompt(notice);
+        for event in events {
+            doc.apply_event(event);
+        }
+        // What you ask next is never part of it.
+        let yours = doc.push_user_prompt("go".into());
+        assert!(!doc.is_left_out(yours));
+        let first = doc.blocks()[0].id;
+        assert_eq!(doc.is_left_out(first), doc.left_out_count() == 1);
+        doc.left_out_count()
+    }
+
+    fn says(text: &str) -> RichEvent {
+        RichEvent::TextBlock {
+            text: text.into(),
+            parent_agent_id: None,
+        }
+    }
+
+    fn bash(command: &str) -> RichEvent {
+        RichEvent::ToolUse {
+            tool_use_id: "t1".into(),
+            tool_name: "Bash".into(),
+            input: serde_json::json!({"command": command}),
+            parent_agent_id: None,
+        }
+    }
+
+    #[test]
+    fn a_floor_turn_that_came_to_nothing_is_left_out_and_counted() {
+        assert_eq!(left_out_after(vec![says("Nothing here concerns me.")]), 1);
+        assert_eq!(
+            left_out_after(vec![tool_use("t1", "Read"), says("Noted.")]),
+            1
+        );
+        assert_eq!(left_out_after(vec![bash("floor read 7")]), 1);
+        assert_eq!(
+            left_out_after(vec![tool_use("t1", "mcp__millryte__floor_read")]),
+            1
+        );
+    }
+
+    #[test]
+    fn a_floor_turn_that_did_asked_or_failed_stays() {
+        for (why, events) in [
+            ("wrote a file", vec![tool_use("t1", "Write")]),
+            ("ran a command", vec![bash("cargo test")]),
+            ("ran two", vec![bash("floor read 7 && rm x")]),
+            ("unknown tool", vec![tool_use("t1", "mcp__x__y")]),
+            ("asked", vec![says("Shall I change it?")]),
+            (
+                "failed",
+                vec![
+                    tool_use("t1", "Read"),
+                    RichEvent::ToolResult {
+                        tool_use_id: "t1".into(),
+                        output: "No such file".into(),
+                        is_error: true,
+                        parent_agent_id: None,
+                    },
+                ],
+            ),
+        ] {
+            assert_eq!(left_out_after(events), 0, "{why}");
+        }
+    }
+
+    #[test]
+    fn only_the_floor_is_ever_left_out() {
+        let mut doc = RichDocument::new();
+        let mut mid_turn = Prompt::from("news");
+        mid_turn.sender = Sender::Floor;
+        mid_turn.mid_turn = true;
+        let mut session = Prompt::from("hi");
+        session.sender = Sender::Session(None);
+        for prompt in ["go".into(), mid_turn, session] {
+            doc.push_user_prompt(prompt);
+            doc.apply_event(says("Done."));
+        }
+        assert_eq!(doc.left_out_count(), 0);
     }
 
     #[test]

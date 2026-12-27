@@ -62,6 +62,7 @@ mod rich;
 mod rt;
 mod sandbox;
 mod scratch_pad;
+mod senders;
 mod session;
 mod session_ops;
 mod settings;
@@ -552,7 +553,10 @@ impl AppState {
         // empty state ("Send a message to start.") and auto-populates
         // as soon as the first turn lands on disk, without any re-wire.
         self.rich.transcript_tailer = transcript::expected_session_jsonl(&cwd, &claude_session_id)
-            .map(|jsonl| transcript::TranscriptTailer::new(jsonl, agent_kind));
+            .map(|jsonl| {
+                transcript::TranscriptTailer::new(jsonl, agent_kind)
+                    .with_senders(senders::Senders::of(&allele_session_id))
+            });
         self.rich.view = Some(view);
         self.rich.cursor = Some(active);
         self.rich.view.clone()

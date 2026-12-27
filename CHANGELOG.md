@@ -31,6 +31,8 @@ Changes on `master` awaiting the next tagged release.
   missing from the conversation (DEV-1912).
 - Messages from other sessions and from Claude Code name their sender instead of
   saying "You" (DEV-1912).
+- A Floor notice is headed "From the Floor", never "You". When nothing came of
+  it, the conversation leaves it out and counts it above (DEV-1911).
 
 ## [0.17.0] - 2026-12-26
 

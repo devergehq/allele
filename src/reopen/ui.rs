@@ -551,6 +551,7 @@ impl AppState {
                 let response = crate::dispatch::manage::prompt_session(
                     id.clone(),
                     carry_on::PROMPT.to_string(),
+                    crate::stream::Sender::Allele,
                     &this,
                     cx,
                 )

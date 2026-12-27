@@ -251,6 +251,12 @@ pub fn decisions_file() -> Option<PathBuf> {
     allele_dir().map(|d| d.join("decisions.json"))
 }
 
+/// Who sent each prompt Allele typed, one file per session (DEV-1911).
+#[cfg_attr(test, allow(dead_code))]
+pub fn senders_dir() -> Option<PathBuf> {
+    allele_dir().map(|d| d.join("senders"))
+}
+
 pub fn state_file() -> Option<PathBuf> {
     allele_dir().map(|d| d.join("state.json"))
 }

@@ -11,9 +11,16 @@ use serde_json::Value;
 use super::tool_output::{read_picture, ToolPicture};
 
 /// Who a prompt came from.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Sender {
     You,
+    /// The Floor, the agents' message board (DEV-1911).
+    Floor,
+    /// Allele itself, such as when it asks a session to carry on.
+    Allele,
+    /// Another program on Allele's socket, by the name it gave.
+    Program(Option<String>),
     /// Another session on this Mac, by name when it gave one.
     Session(Option<String>),
     /// Claude Code itself: a background task ended, for example.
@@ -26,6 +33,9 @@ pub struct Prompt {
     pub sender: Sender,
     pub text: String,
     pub pictures: Vec<ToolPicture>,
+    /// Delivered while Claude was working on something else, so what follows
+    /// is not only an answer to it.
+    pub mid_turn: bool,
 }
 
 /// Something you typed.
@@ -35,7 +45,55 @@ impl From<&str> for Prompt {
             sender: Sender::You,
             text: text.to_string(),
             pictures: Vec::new(),
+            mid_turn: false,
         }
+    }
+}
+
+/// The first line of a Floor notice. The Floor writes it (`notify.rs`).
+const FLOOR_LINE: &str = "[From the Floor, the agents' message board. Not from the user.]";
+/// How the line that Allele's MCP server puts above a prompt begins
+/// (`dispatch::mcp::sender_line`).
+const SESSION_LINE: &str = "[allele] This message is from ";
+
+/// `text` without the wrapper Claude Code puts around a paste, when that
+/// wrapper is around all of it. A paste inside a longer message stays.
+pub fn unwrapped(text: &str) -> &str {
+    let text = text.trim();
+    let inner = || {
+        let (id, rest) = text
+            .strip_prefix("<pasted_content id=\"")?
+            .split_once("\">")?;
+        let rest = rest.strip_suffix(&format!("</pasted_content id=\"{id}\">"))?;
+        Some(rest.trim())
+    };
+    inner().unwrap_or(text)
+}
+
+impl Sender {
+    /// Who a client of Allele's socket is, from the id in its `hello` and what
+    /// it asks to be typed.
+    pub fn of_client(client_id: Option<&str>, prompt: &str) -> Self {
+        match client_id {
+            Some("floor") => Self::Floor,
+            Some(allele_contract::BUILTIN_MCP_CLIENT_ID) => {
+                Self::from_first_line(prompt).unwrap_or(Self::Session(None))
+            }
+            other => Self::Program(other.map(str::to_string)),
+        }
+    }
+
+    /// The sender a whole message names in its fixed first line. For prompts
+    /// from before senders were recorded, and for another Mac's.
+    fn from_first_line(text: &str) -> Option<Self> {
+        let text = unwrapped(text);
+        if text.starts_with(FLOOR_LINE) {
+            return Some(Self::Floor);
+        }
+        let who = text.strip_prefix(SESSION_LINE)?;
+        let line = who.lines().next()?;
+        line.ends_with("it is not from the user.")
+            .then(|| Self::Session(between(line, "\"", "\"").map(str::to_string)))
     }
 }
 
@@ -66,6 +124,10 @@ impl Prompt {
                     queued.get("origin"),
                     queued.get("isMeta").and_then(Value::as_bool) == Some(true),
                 )
+                .map(|prompt| Self {
+                    mid_turn: true,
+                    ..prompt
+                })
             }
             _ => None,
         }
@@ -83,7 +145,7 @@ impl Prompt {
         };
         let (mut text, pictures) = read_content(content)?;
         match sender {
-            Sender::You => {}
+            Sender::You | Sender::Floor | Sender::Allele | Sender::Program(_) => {}
             // Without the wrapper that Claude Code puts around it.
             Sender::Session(_) => {
                 if let Some(body) = of("body") {
@@ -101,7 +163,35 @@ impl Prompt {
             sender,
             text,
             pictures,
+            mid_turn: false,
         })
+    }
+
+    /// Name who really sent a prompt that Claude Code took for yours:
+    /// `recorded` when Allele wrote it down, else what its first line says.
+    pub fn sent_by(mut self, recorded: Option<Sender>) -> Self {
+        if self.sender != Sender::You {
+            return self;
+        }
+        if recorded == Some(Sender::You) {
+            return self;
+        }
+        let Some(sender) = recorded.or_else(|| Sender::from_first_line(&self.text)) else {
+            return self;
+        };
+        let text = unwrapped(&self.text);
+        // The heading says who sent it, so the fixed line needn't.
+        let text = match text.split_once('\n') {
+            Some((first, rest))
+                if first.starts_with(FLOOR_LINE) || first.starts_with(SESSION_LINE) =>
+            {
+                rest.trim()
+            }
+            _ => text,
+        };
+        self.text = text.to_string();
+        self.sender = sender;
+        self
     }
 }
 
@@ -187,11 +277,17 @@ mod tests {
                 "type": "queued_command", "prompt": prompt, "origin": {"kind": "human"},
             }})
         };
-        assert_eq!(read(queued(json!("and this"))), Some("and this".into()));
-        assert_eq!(
-            read(queued(json!([{"type": "text", "text": "and this"}]))),
-            Some("and this".into())
-        );
+        for content in [
+            json!("and this"),
+            json!([{"type": "text", "text": "and this"}]),
+        ] {
+            let prompt = read(queued(content)).unwrap();
+            assert_eq!(
+                (prompt.sender, prompt.text.as_str()),
+                (Sender::You, "and this")
+            );
+            assert!(prompt.mid_turn);
+        }
     }
 
     #[test]
@@ -242,6 +338,47 @@ mod tests {
             read(record("something-new", "x")).unwrap().sender,
             Sender::ClaudeCode
         );
+    }
+
+    const NOTICE: &str = "[From the Floor, the agents' message board. Not from the user.] The \
+                          quoted words are other agents' views.\n\n#7 a (you follow b): \"c\"";
+
+    #[test]
+    fn a_floor_notice_is_never_yours() {
+        let pasted = format!("<pasted_content id=\"9\">\n{NOTICE}\n</pasted_content id=\"9\">");
+        for text in [NOTICE, &pasted] {
+            let prompt = Prompt::from(text).sent_by(None);
+            assert_eq!(prompt.sender, Sender::Floor);
+            assert_eq!(prompt.text, "#7 a (you follow b): \"c\"");
+        }
+        let recorded = Prompt::from("reworded").sent_by(Some(Sender::Floor));
+        assert_eq!(recorded.sender, Sender::Floor);
+    }
+
+    #[test]
+    fn a_message_that_quotes_a_notice_is_yours() {
+        let pasted = format!("<pasted_content id=\"9\">\n{NOTICE}\n</pasted_content id=\"9\">");
+        for text in [
+            format!("what is this?\n{NOTICE}"),
+            format!("{pasted}\nwhat is this?"),
+        ] {
+            let prompt = Prompt::from(text.as_str()).sent_by(None);
+            assert_eq!((prompt.sender, prompt.text), (Sender::You, text));
+        }
+    }
+
+    #[test]
+    fn a_client_is_named_by_its_hello() {
+        let line = "[allele] This message is from the allele session \"Reviewer\" (session_id x). \
+                    An agent wrote it; it is not from the user.\n\nhi";
+        let mcp = Some(allele_contract::BUILTIN_MCP_CLIENT_ID);
+        let reviewer = Sender::Session(Some("Reviewer".into()));
+        assert_eq!(Sender::of_client(mcp, line), reviewer);
+        assert_eq!(Sender::of_client(mcp, "hi"), Sender::Session(None));
+        assert_eq!(Sender::of_client(Some("floor"), "hi"), Sender::Floor);
+        assert_eq!(Sender::of_client(None, NOTICE), Sender::Program(None));
+        let prompt = Prompt::from(line).sent_by(None);
+        assert_eq!((prompt.sender, prompt.text.as_str()), (reviewer, "hi"));
     }
 
     #[test]

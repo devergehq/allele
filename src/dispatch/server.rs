@@ -56,6 +56,8 @@ pub(crate) const REPLY_TIMEOUT: Duration = Duration::from_secs(300);
 /// both are answered by one handler and counted against one admission cap.
 pub struct ControlRequest {
     pub request: Request,
+    /// The id the client gave in its `hello`, if it said one.
+    pub client: Option<String>,
     pub reply: Sender<Response>,
 }
 
@@ -310,7 +312,7 @@ fn serve(stream: UnixStream, tx: Sender<ControlRequest>, hub: &'static Hub) {
         }
 
         let response = match serde_json::from_str::<Request>(&line) {
-            Ok(request) => forward(request, &tx),
+            Ok(request) => forward(request, None, &tx),
             Err(e) => err(
                 ErrorCode::BadRequest,
                 format!("could not parse request: {e}"),
@@ -328,11 +330,16 @@ fn serve(stream: UnixStream, tx: Sender<ControlRequest>, hub: &'static Hub) {
 }
 
 /// Hand a request to the foreground thread and block for its answer.
-pub(crate) fn forward(request: Request, tx: &Sender<ControlRequest>) -> Response {
+pub(crate) fn forward(
+    request: Request,
+    client: Option<String>,
+    tx: &Sender<ControlRequest>,
+) -> Response {
     let (reply_tx, reply_rx) = channel::<Response>();
     if tx
         .send(ControlRequest {
             request,
+            client,
             reply: reply_tx,
         })
         .is_err()
