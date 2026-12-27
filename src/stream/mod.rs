@@ -8,6 +8,7 @@
 //! for tool inputs and extracting semantic events like `EditDiff`.
 
 mod parser;
+mod prompt;
 mod tool_output;
 mod types;
 // The ledger and adapter model are foundational APIs consumed incrementally by
@@ -26,4 +27,5 @@ pub use adapter::*;
 pub use ledger::*;
 #[allow(unused_imports)]
 pub use parser::*;
+pub use prompt::{Prompt, Sender};
 pub use tool_output::{Picture, ToolOutput, ToolPicture};

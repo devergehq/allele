@@ -30,7 +30,7 @@ use super::narrative::{Annotation, NarrativeRole, StageSource};
 use super::permissions::{PermissionAction, PermissionRequest, RiskLevel};
 use super::reader::{JumpKind, NarrativeIndex, NavCounts, UnreadTracker};
 use super::tool_output::{render_pictures, render_text, Opened, Part};
-use crate::stream::{NoticeKind, RichEvent};
+use crate::stream::{NoticeKind, Prompt, RichEvent, Sender};
 use crate::text_input::{TextInput, TextInputEvent};
 
 // ── Catppuccin Mocha palette (matching terminal) ──────────────────
@@ -366,9 +366,9 @@ impl RichView {
     /// after routing a ComposeBar submit into the PTY, so the user's text
     /// appears in the feed immediately without waiting for Claude Code to
     /// write it to the transcript.
-    pub fn push_user_prompt(&mut self, text: String, cx: &mut Context<Self>) {
+    pub fn push_user_prompt(&mut self, prompt: Prompt, cx: &mut Context<Self>) {
         let old_count = self.document.block_count();
-        let prompt_id = self.document.push_user_prompt(text);
+        let prompt_id = self.document.push_user_prompt(prompt);
         self.index_block(prompt_id);
         self.document.push_awaiting_indicator();
         let new_count = self.document.block_count();
@@ -783,8 +783,8 @@ fn render_block(
                 font_size,
             ));
         }
-        BlockKind::UserPrompt { content } => {
-            wrapper = wrapper.child(render_user_prompt(content, font_size));
+        BlockKind::UserPrompt { prompt } => {
+            wrapper = wrapper.child(render_prompt(block_id, prompt, opened, font_size, cx));
         }
         BlockKind::Notice {
             kind,
@@ -936,7 +936,7 @@ fn block_index_fields(kind: &BlockKind) -> (String, Option<String>) {
             (format!("{tool_name} {input_summary} {command}"), None)
         }
         BlockKind::Diff { file_path, .. } => (file_path.clone(), Some(file_path.clone())),
-        BlockKind::UserPrompt { content } => (content.clone(), None),
+        BlockKind::UserPrompt { prompt } => (prompt.text.clone(), None),
         BlockKind::Notice { content, link, .. } => (content.clone(), link.clone()),
         BlockKind::SessionEnd { .. } => ("session complete".to_string(), None),
         _ => (String::new(), None),
@@ -2157,41 +2157,82 @@ fn render_session_end(
     block
 }
 
-// ── User prompt (echoed when user submits) ────────────────────────
+// ── Prompts ───────────────────────────────────────────────────────
 
-fn render_user_prompt(content: &str, font_size: f32) -> Div {
-    div()
+fn sender_name(sender: &Sender) -> String {
+    match sender {
+        Sender::You => "You".to_string(),
+        Sender::Session(Some(name)) => format!("From {name}"),
+        Sender::Session(None) => "From another session".to_string(),
+        Sender::ClaudeCode => "From Claude Code".to_string(),
+    }
+}
+
+/// A prompt, headed by who sent it. Yours stands out and is shown whole; the
+/// others are quieter, and fold when they are long.
+fn render_prompt(
+    block_id: BlockId,
+    prompt: &Prompt,
+    opened: &Opened,
+    font_size: f32,
+    cx: &mut Context<RichView>,
+) -> Div {
+    let yours = prompt.sender == Sender::You;
+    let colour = if yours {
+        theme().accent
+    } else {
+        theme().text_secondary
+    };
+    let mut card = div()
         .w_full()
         .min_w_0()
         .px(px(10.0))
         .py(px(6.0))
         .rounded(px(6.0))
-        .bg(with_alpha(theme().accent, 0.12))
+        .bg(with_alpha(colour, if yours { 0.12 } else { 0.05 }))
         .border_l_2()
-        .border_color(with_alpha(theme().accent, 0.75))
+        .border_color(with_alpha(colour, if yours { 0.75 } else { 0.4 }))
+        .flex()
+        .flex_col()
         .child(
+            div()
+                .text_color(colour)
+                .text_size(px(font_size))
+                .font_weight(FontWeight::BOLD)
+                .child(sender_name(&prompt.sender)),
+        );
+    if !prompt.text.is_empty() {
+        card = card.child(if yours {
             div()
                 .w_full()
                 .min_w_0()
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .text_color(theme().accent)
-                        .text_size(px(font_size))
-                        .font_weight(FontWeight::BOLD)
-                        .child("You"),
-                )
-                .child(
-                    div()
-                        .w_full()
-                        .min_w_0()
-                        .max_w(terminal_prose_width(font_size))
-                        .text_color(theme().text_primary)
-                        .text_size(px(font_size))
-                        .child(content.to_string()),
-                ),
-        )
+                .max_w(terminal_prose_width(font_size))
+                .text_color(theme().text_primary)
+                .text_size(px(font_size))
+                .child(prompt.text.clone())
+        } else {
+            render_text(
+                block_id,
+                Part::Input,
+                &prompt.text,
+                theme().text_body,
+                false,
+                opened,
+                font_size,
+                cx,
+            )
+        });
+    }
+    if !prompt.pictures.is_empty() {
+        card = card.child(render_pictures(
+            block_id,
+            &prompt.pictures,
+            opened,
+            font_size,
+            cx,
+        ));
+    }
+    card
 }
 
 // ── Notice (DEV-321) ──────────────────────────────────────────────
