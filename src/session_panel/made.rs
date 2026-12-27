@@ -9,6 +9,8 @@ use std::time::Duration;
 
 use serde_json::Value;
 
+use super::floor::Posts;
+
 /// How long a tool may take to answer.
 const ANSWER_WITHIN: Duration = Duration::from_secs(20);
 
@@ -70,7 +72,7 @@ pub(crate) struct Asked {
 }
 
 #[derive(Debug, thiserror::Error)]
-enum Failure {
+pub(super) enum Failure {
     #[error("not installed")]
     Missing,
     #[error("no answer in {} s", ANSWER_WITHIN.as_secs())]
@@ -82,14 +84,22 @@ enum Failure {
 }
 
 /// Runs one command and returns what it printed. A seam for the tests.
-type Run<'a> = dyn Fn(&str, &[&str]) -> Result<String, Failure> + Sync + 'a;
+pub(super) type Run<'a> = dyn Fn(&str, &[&str]) -> Result<String, Failure> + Sync + 'a;
 
 /// Ask every tool, at the same time. Blocks for as long as the slowest takes,
 /// so never on the UI thread.
-pub(crate) fn gather(asked: &Asked) -> Vec<Row> {
+pub(crate) fn gather(asked: &Asked) -> (Vec<Row>, Posts) {
     let branch = asked.clone.as_deref().and_then(crate::git::current_branch);
     let ticket = branch.and_then(|branch| ticket_in(&branch));
-    gather_with(asked, ticket.as_deref(), &run)
+    std::thread::scope(|scope| {
+        let posts = scope.spawn(|| super::floor::posts(&asked.session_id, &run));
+        let rows = gather_with(asked, ticket.as_deref(), &run);
+        let posts = posts.join();
+        (
+            rows,
+            posts.unwrap_or_else(|_| Posts::Unreadable(Failure::Unreadable.to_string())),
+        )
+    })
 }
 
 fn gather_with(asked: &Asked, ticket: Option<&str>, run: &Run) -> Vec<Row> {
@@ -161,6 +171,11 @@ fn run(program: &str, args: &[&str]) -> Result<String, Failure> {
     if output.status.success() {
         return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
     }
+    // The Floor gives its reason as JSON, where its answer would be.
+    let answer: Option<Value> = serde_json::from_slice(&output.stdout).ok();
+    if let Some(why) = answer.as_ref().and_then(|a| a["error"].as_str()) {
+        return Err(Failure::Refused(why.to_string()));
+    }
     let said = String::from_utf8_lossy(&output.stderr);
     let first = said.lines().find(|line| !line.trim().is_empty());
     Err(Failure::Refused(match first {
@@ -169,7 +184,7 @@ fn run(program: &str, args: &[&str]) -> Result<String, Failure> {
     }))
 }
 
-fn json(text: &str) -> Result<Value, Failure> {
+pub(super) fn json(text: &str) -> Result<Value, Failure> {
     serde_json::from_str(text).map_err(|_| Failure::Unreadable)
 }
 
@@ -573,6 +588,16 @@ mod tests {
     /// Asks the real tools: `ALLELE_SESSION=<id> ALLELE_PULLS=<url>,<url>
     /// cargo test ask_the_real -- --ignored --nocapture`.
     #[test]
+    fn a_reason_given_as_json_is_read() {
+        let script = r#"echo '{"error":"no session is known here"}'; exit 1"#;
+        let why = run("sh", &["-c", script]).unwrap_err();
+        assert!(
+            why.to_string().ends_with("no session is known here"),
+            "{why}"
+        );
+    }
+
+    #[test]
     #[ignore]
     fn ask_the_real_tools() {
         let id = std::env::var("ALLELE_SESSION").unwrap();
@@ -584,7 +609,7 @@ mod tests {
             pull_requests: pulls.split(',').map(str::to_string).collect(),
         };
         let started = std::time::Instant::now();
-        for row in gather(&asked) {
+        for row in gather(&asked).0 {
             println!("{row:?}");
         }
         println!("took {:?}", started.elapsed());

@@ -8,7 +8,7 @@ use crate::rich::narrative::{Annotation, NarrativeProjector};
 use crate::rich::permissions::{DecisionLog, PermissionAction, PermissionRequest};
 use crate::rich::tool_rail::{classify_tool, default_collapsed, RoutineRailSummary};
 use crate::stream::{NoticeKind, Prompt, RichEvent, Sender, ToolOutput};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// Unique identifier for a block in the document.
 pub type BlockId = usize;
@@ -141,11 +141,32 @@ fn is_consequential(event: &RichEvent) -> bool {
     }
 }
 
+/// What came of a notice from the Floor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Came {
+    /// Read, and nothing to do. Its turn is left out of the conversation.
+    Nothing,
+    /// The session did, asked or failed at something.
+    Something,
+    /// It arrived in the middle of other work, so nobody can tell.
+    DuringWork,
+}
+
+/// A notice from the Floor, and what the session said to it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FloorNotice {
+    /// The block that shows the notice.
+    pub id: BlockId,
+    pub came: Came,
+    pub notice: String,
+    /// Empty for one that arrived during other work.
+    pub reply: String,
+}
+
 /// The document model — an append-only list of blocks with index lookups.
 pub struct RichDocument {
-    /// Turns the Floor started, and whether anything came of each (DEV-1911).
-    /// One that came to nothing is left out of the conversation.
-    floor_turns: HashMap<usize, bool>,
+    /// Turns that began with a notice from the Floor, oldest first (DEV-1911).
+    floor_turns: BTreeMap<usize, Came>,
     blocks: Vec<Block>,
     /// Map from tool_use_id → block index, for attaching results to calls.
     tool_use_index: HashMap<String, BlockId>,
@@ -171,7 +192,7 @@ pub struct RichDocument {
 impl RichDocument {
     pub fn new() -> Self {
         Self {
-            floor_turns: HashMap::new(),
+            floor_turns: BTreeMap::new(),
             blocks: Vec::new(),
             tool_use_index: HashMap::new(),
             current_text_block: None,
@@ -395,12 +416,55 @@ impl RichDocument {
     /// Whether a block belongs to a Floor turn that came to nothing.
     pub fn is_left_out(&self, id: BlockId) -> bool {
         self.annotation(id)
-            .is_some_and(|a| self.floor_turns.get(&a.turn) == Some(&false))
+            .is_some_and(|a| self.floor_turns.get(&a.turn) == Some(&Came::Nothing))
     }
 
     /// How many Floor turns are left out.
     pub fn left_out_count(&self) -> usize {
-        self.floor_turns.values().filter(|kept| !**kept).count()
+        let came = self.floor_turns.values();
+        came.filter(|came| **came == Came::Nothing).count()
+    }
+
+    /// What came of each notice from the Floor, oldest first.
+    pub fn floor_came(&self) -> Vec<Came> {
+        self.floor_turns.values().copied().collect()
+    }
+
+    /// Every notice from the Floor with the reply to it, oldest first. It
+    /// looks through the whole conversation.
+    pub fn floor_notices(&self) -> Vec<FloorNotice> {
+        let mut found: BTreeMap<usize, FloorNotice> = BTreeMap::new();
+        for block in &self.blocks {
+            let Some(turn) = self.annotation(block.id).map(|a| a.turn) else {
+                continue;
+            };
+            let Some(came) = self.floor_turns.get(&turn) else {
+                continue;
+            };
+            match &block.kind {
+                BlockKind::UserPrompt { prompt } => {
+                    let notice = FloorNotice {
+                        id: block.id,
+                        came: *came,
+                        notice: prompt.text.clone(),
+                        reply: String::new(),
+                    };
+                    found.insert(turn, notice);
+                }
+                BlockKind::Text { content, .. }
+                    if block.parent_agent_id.is_none() && *came != Came::DuringWork =>
+                {
+                    if let Some(notice) = found.get_mut(&turn) {
+                        if !notice.reply.is_empty() {
+                            notice.reply.push_str("\n\n");
+                        }
+                        notice.reply.push_str(content.trim());
+                    }
+                }
+                _ => {}
+            }
+        }
+        found.into_values().collect()
     }
 
     pub fn annotation(&self, id: BlockId) -> Option<&Annotation> {
@@ -427,8 +491,13 @@ impl RichDocument {
         let annotation = self.projector.on_user_prompt();
         // One that arrived mid-turn is followed by the work it interrupted, so
         // it stays, and so does that.
-        if prompt.sender == Sender::Floor && !prompt.mid_turn {
-            self.floor_turns.insert(annotation.turn, false);
+        if prompt.sender == Sender::Floor {
+            let came = if prompt.mid_turn {
+                Came::DuringWork
+            } else {
+                Came::Nothing
+            };
+            self.floor_turns.insert(annotation.turn, came);
         }
         let id = self.push_block(Block {
             id: self.next_id,
@@ -599,8 +668,10 @@ impl RichDocument {
         // before it is consumed by the match below (DEV-29).
         let refused = self.projector.degraded_badge();
         let annotation = self.projector.on_event(&event);
-        if let Some(kept) = self.floor_turns.get_mut(&annotation.turn) {
-            *kept |= is_consequential(&event);
+        if let Some(came @ Came::Nothing) = self.floor_turns.get_mut(&annotation.turn) {
+            if is_consequential(&event) {
+                *came = Came::Something;
+            }
         }
 
         // Any incoming content event means the CLI is producing output —
@@ -1302,6 +1373,37 @@ mod rail_tests {
             doc.apply_event(says("Done."));
         }
         assert_eq!(doc.left_out_count(), 0);
+        assert_eq!(doc.floor_came(), [Came::DuringWork]);
+        assert_eq!(doc.floor_notices()[0].reply, "", "that was other work");
+    }
+
+    #[test]
+    fn every_notice_can_be_found_with_its_reply() {
+        let mut doc = RichDocument::new();
+        for (text, reply) in [("one", says("Not mine.")), ("two", bash("cargo test"))] {
+            let mut notice = Prompt::from(text);
+            notice.sender = Sender::Floor;
+            doc.push_user_prompt(notice);
+            doc.apply_event(reply);
+            doc.push_user_prompt("go".into());
+            doc.apply_event(says("Mine."));
+        }
+        let found = doc.floor_notices();
+        let shown: Vec<_> = found
+            .iter()
+            .map(|n| (n.notice.as_str(), n.reply.as_str(), n.came))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("one", "Not mine.", Came::Nothing),
+                ("two", "", Came::Something)
+            ]
+        );
+        // The same line is drawn here and in the conversation.
+        for notice in found {
+            assert_eq!(doc.is_left_out(notice.id), notice.came == Came::Nothing);
+        }
     }
 
     #[test]
