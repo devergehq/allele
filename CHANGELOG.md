@@ -18,6 +18,10 @@ Changes on `master` awaiting the next tagged release.
   approve, and a question at the end of a reply, which stays until you reply. A single
   question can be answered with one click.
 
+### Fixed
+- **The Floor count in the Session tab no longer counts repeated questions** (DEV-1984).
+  A reply that only repeats a question already asked is not "led to something".
+
 ## [0.23.0] - 2026-12-27
 
 ### Added
