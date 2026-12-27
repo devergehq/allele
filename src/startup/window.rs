@@ -726,6 +726,7 @@ fn open(cx: &mut App, seed: Seed) -> WindowHandle<AppState> {
                             view: None,
                             reading: None,
                             shows: None,
+                            message_boxes: Default::default(),
                             suggested: Default::default(),
                         },
                         hooks_settings_path: hooks_settings_path_for_window,

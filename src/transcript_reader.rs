@@ -419,6 +419,33 @@ mod tests {
     }
 
     #[test]
+    fn repeated_pull_requests_keep_the_end_lined_up_with_the_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.jsonl");
+        let link = "{\"type\":\"pr-link\",\"prNumber\":7,\"prRepository\":\"o/r\",\
+                    \"prUrl\":\"https://github.com/o/r/pull/7\"}\n";
+        let text: String = (0..300)
+            .map(|n| exchange(n, 10_000) + link + link)
+            .collect();
+        std::fs::write(&path, text).unwrap();
+
+        let (updates, _alive) = start(source(path));
+        let (end, _) = shown(next(&updates));
+        let (whole, moved) = shown(next(&updates));
+        let by = moved.expect("the end is part of the whole");
+        let (end, whole) = (said(&end), said(&whole));
+        let lines = |of: &[(usize, String)]| {
+            let named = of.iter().filter(|(_, text)| text.starts_with("pull"));
+            named.count()
+        };
+        assert_eq!((lines(&end), lines(&whole)), (1, 1));
+        let answers = end.iter().filter(|(_, text)| text.starts_with("answer"));
+        for (id, text) in answers {
+            assert!(whole.contains(&(id + by, text.clone())), "{text} moved");
+        }
+    }
+
+    #[test]
     fn a_line_written_later_arrives_once_and_promptly() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("s.jsonl");

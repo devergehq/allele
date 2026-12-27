@@ -154,10 +154,28 @@ impl RichView {
         tool_visibility: std::collections::HashMap<String, bool>,
         agent_kind: crate::settings::AgentKind,
     ) -> Self {
-        let focus_handle = cx.focus_handle();
+        let compose_bar = cx.new(|cx| Self::message_box(cx, session_id, font_size));
+        Self::around(cx, compose_bar, font_size, tool_visibility, agent_kind)
+    }
 
-        let compose_bar =
-            cx.new(|cx| ComposeBar::new(cx, font_size, session_id.clone()).above_a_line());
+    /// The message box a view draws under its conversation.
+    pub fn message_box(
+        cx: &mut Context<ComposeBar>,
+        session_id: String,
+        font_size: f32,
+    ) -> ComposeBar {
+        ComposeBar::new(cx, font_size, session_id).above_a_line()
+    }
+
+    /// A view around a message box that was there before it, and may outlive it.
+    pub fn around(
+        cx: &mut Context<Self>,
+        compose_bar: Entity<ComposeBar>,
+        font_size: f32,
+        tool_visibility: std::collections::HashMap<String, bool>,
+        agent_kind: crate::settings::AgentKind,
+    ) -> Self {
+        let focus_handle = cx.focus_handle();
 
         // Re-emit compose bar submits upward so the parent can route to
         // the PTY. The view never writes to `claude`'s stdin directly.
@@ -391,6 +409,11 @@ impl RichView {
         cx.notify();
     }
 
+    #[cfg(test)]
+    pub fn compose_bar(&self) -> &Entity<ComposeBar> {
+        &self.compose_bar
+    }
+
     /// The folder whose files the message box offers after an `@`.
     pub fn set_files_root(&mut self, root: std::path::PathBuf, cx: &mut Context<Self>) {
         self.compose_bar
@@ -581,7 +604,10 @@ impl RichView {
         if let Some(by) = moved {
             // At the end there is no block at the top, and the end is where a
             // reset list is.
-            if let Some(item_ix) = reading.and_then(|id| document.index_of(id + by)) {
+            // A pull request's line may turn out to belong further up; what
+            // came after it is then the place.
+            let place = reading.map(|id| document.first_from(id + by));
+            if let Some(item_ix) = place.filter(|ix| *ix < document.block_count()) {
                 self.list_state.scroll_to(ListOffset {
                     item_ix,
                     offset_in_item: top.offset_in_item,
