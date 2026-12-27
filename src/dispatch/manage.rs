@@ -14,6 +14,7 @@
 //! through [`pty::deliver`] like every other delivery, and refuses wherever an
 //! Enter could answer something a person was meant to.
 
+use crate::stream::Sender;
 use std::time::{Duration, SystemTime};
 
 use gpui::{AsyncApp, WeakEntity};
@@ -165,12 +166,13 @@ async fn interrupt(session_id: String, this: &WeakEntity<AppState>, cx: &mut Asy
 pub(crate) fn spawn_prompt(
     session_id: String,
     prompt: String,
+    from: Sender,
     reply: std::sync::mpsc::Sender<Response>,
     this: WeakEntity<AppState>,
     cx: &mut AsyncApp,
 ) {
     cx.spawn(async move |cx| {
-        let _ = reply.send(prompt_session(session_id, prompt, &this, cx).await);
+        let _ = reply.send(prompt_session(session_id, prompt, from, &this, cx).await);
     })
     .detach();
 }
@@ -546,6 +548,7 @@ fn landed(before: Seen, after: Seen) -> bool {
 pub(crate) async fn prompt_session(
     session_id: String,
     prompt: String,
+    from: Sender,
     this: &WeakEntity<AppState>,
     cx: &mut AsyncApp,
 ) -> Response {
@@ -593,6 +596,7 @@ pub(crate) async fn prompt_session(
                 turn: before.turn,
             },
         );
+        crate::senders::record(&session_id, &from, &prompt);
         // No Enter retries. Creation can re-send Enter because nobody is at a
         // new session yet; here a retry that lands after the prompt has
         // started could answer the permission prompt it raised.
@@ -1309,9 +1313,14 @@ mod prompt_tests {
             let slot = answer.clone();
             self.fx.update(cx, |_state, _w, cx| {
                 cx.spawn(async move |this, cx| {
-                    let response =
-                        prompt_session("by-hand".into(), "the build is green".into(), &this, cx)
-                            .await;
+                    let response = prompt_session(
+                        "by-hand".into(),
+                        "the build is green".into(),
+                        crate::stream::Sender::Floor,
+                        &this,
+                        cx,
+                    )
+                    .await;
                     *slot.borrow_mut() = Some(response);
                 })
                 .detach();
@@ -1505,6 +1514,33 @@ mod prompt_tests {
         rig.refuses(ErrorCode::SessionBusy, cx);
     }
 
+    /// Who a new conversation view would say sent `text` to the session.
+    fn sender_of(text: &str) -> Option<crate::stream::Sender> {
+        crate::senders::Senders::of("by-hand").claim(text)
+    }
+
+    #[gpui::test]
+    fn a_delivered_prompt_records_its_sender_and_a_refused_one_does_not(cx: &mut TestAppContext) {
+        let kept = tempfile::tempdir().unwrap();
+        crate::senders::TEST_DIR.set(Some(kept.path().into()));
+
+        let refused = Rig::new("senders-refused", cx);
+        refused.draw(&with_box(&["❯ half a thought"], 18), cx);
+        let answer = refused.prompt(cx);
+        assert!(matches!(answer, Response::Error { .. }), "{answer:?}");
+        assert_eq!(sender_of("the build is green"), None);
+
+        let taken = Rig::new("senders-taken", cx);
+        taken.draw(&with_box(&["❯ "], 2), cx);
+        let answer = taken.prompt(cx);
+        assert!(matches!(answer, Response::Prompted { .. }), "{answer:?}");
+        assert_eq!(
+            sender_of("the build is green"),
+            Some(crate::stream::Sender::Floor)
+        );
+        crate::senders::TEST_DIR.set(None);
+    }
+
     /// A permission prompt replaces the box before its hook has been read.
     #[gpui::test]
     fn a_dialog_drawn_instead_of_the_box_is_not_answered(cx: &mut TestAppContext) {
@@ -1526,7 +1562,14 @@ mod prompt_tests {
         rig.draw(&with_box(&["❯ "], 2), cx);
         rig.fx.update(cx, |_s, _w, cx| {
             cx.spawn(async move |this, cx| {
-                let _ = prompt_session("by-hand".into(), "hello".into(), &this, cx).await;
+                let _ = prompt_session(
+                    "by-hand".into(),
+                    "hello".into(),
+                    crate::stream::Sender::Floor,
+                    &this,
+                    cx,
+                )
+                .await;
             })
             .detach();
         });
@@ -1578,7 +1621,14 @@ mod prompt_tests {
         rig.draw("\x1b[2J\x1b[H┃ Ask anything", cx);
         rig.fx.update(cx, |_state, _w, cx| {
             cx.spawn(async move |this, cx| {
-                let _ = prompt_session("by-hand".into(), "hello".into(), &this, cx).await;
+                let _ = prompt_session(
+                    "by-hand".into(),
+                    "hello".into(),
+                    crate::stream::Sender::Floor,
+                    &this,
+                    cx,
+                )
+                .await;
             })
             .detach();
         });

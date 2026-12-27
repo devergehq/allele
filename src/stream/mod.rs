@@ -27,5 +27,5 @@ pub use adapter::*;
 pub use ledger::*;
 #[allow(unused_imports)]
 pub use parser::*;
-pub use prompt::{Prompt, Sender};
+pub use prompt::{unwrapped, Prompt, Sender};
 pub use tool_output::{Picture, ToolOutput, ToolPicture};

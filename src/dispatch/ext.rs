@@ -51,6 +51,7 @@ pub(crate) const STREAM_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 /// One `ext/1` connection's standing, after its `hello`.
 #[derive(Debug, Clone)]
 pub(crate) struct Connection {
+    client: String,
     granted: Vec<Capability>,
 }
 
@@ -154,7 +155,13 @@ pub(crate) fn hello(line: &str, hub: &Hub) -> Result<(Connection, String), Strin
         // Checked by `manage::gate`.
         prompt_guards: vec![contract::GUARD_UNSENT_TEXT.to_string()],
     });
-    Ok((Connection { granted }, encode(&reply)))
+    Ok((
+        Connection {
+            client: client.id,
+            granted,
+        },
+        encode(&reply),
+    ))
 }
 
 /// Answer one line on an upgraded connection.
@@ -216,7 +223,7 @@ pub(crate) fn handle(
             Ok(view) => status_of(&view, &session_id),
             Err(e) => error_line(contract::ErrorCode::Internal, &e),
         },
-        other => legacy_line(&forward(other, tx)),
+        other => legacy_line(&forward(other, Some(conn.client.clone()), tx)),
     })
 }
 
