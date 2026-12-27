@@ -792,6 +792,8 @@ mod tests {
 
     #[gpui::test]
     fn the_conversation_follows_its_session_not_its_place_in_the_list(cx: &mut TestAppContext) {
+        // The transcripts are read on a real thread, which may answer at any time.
+        cx.executor().allow_parking();
         let fx = two_sessions(cx);
         fx.update(cx, |state, _w, cx| {
             state.active = Some(FIRST);
