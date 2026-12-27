@@ -19,6 +19,10 @@ Changes on `master` awaiting the next tagged release.
   old that is. It fades after 15 minutes. You can write the purpose yourself, and
   leave it empty to get the agent's back. Needs an agent that sends `agent.status`,
   as Locus does from its next release.
+- **The Floor in the Session tab's panel** (DEV-1918). One quiet line counts the
+  notices the session got. Behind it, the Floor view lists what they led to, what
+  the session posted, and the notices that needed nothing, each with the session's
+  reply. It never alerts you. Its posts need the next release of the Floor.
 - **The Session tab says that Claude is working, and on what** (DEV-1930), with the
   time and a Stop button. Replies show up while Claude writes them (DEV-1931).
 - **Model, branch, session id, context used and permission mode** below the message

@@ -27,7 +27,7 @@ pub mod compose_bar;
 mod conversation;
 mod pictures;
 pub use conversation::Conversation;
-mod document;
+pub mod document;
 pub mod vitals;
 pub mod working;
 pub use document::truncate_to_char_boundary;
