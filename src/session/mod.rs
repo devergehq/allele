@@ -117,7 +117,7 @@ impl SessionOrigin {
 /// Cached context from the most recent PreToolUse hook event. PreToolUse
 /// fires before the permission Notification, so we stash it here and pull
 /// the tool details when the Notification arrives.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PreToolUseContext {
     pub tool_name: String,
     pub tool_input: Option<serde_json::Value>,
@@ -764,6 +764,9 @@ pub struct Session {
     /// PreToolUse always fires before a permission Notification, so this
     /// holds the tool details needed for the attention bar display.
     pub last_pre_tool_use: Option<PreToolUseContext>,
+    /// The tools the session's own agent runs right now, oldest first: several
+    /// can run side by side. Not a subagent's.
+    pub running_tools: Vec<PreToolUseContext>,
     /// Rich context about what this session is waiting for. Populated from
     /// the hook payload when a Notification fires (AwaitingInput), cleared
     /// when the session transitions to Running or any non-attention state.
@@ -872,6 +875,7 @@ impl Session {
             origin: SessionOrigin::default(),
             naming_suggestions: None,
             last_pre_tool_use: None,
+            running_tools: Vec::new(),
             attention_context: None,
             remote_control: RemoteControlState::default(),
             startup_status: None,
@@ -947,6 +951,7 @@ impl Session {
             origin: SessionOrigin::default(),
             naming_suggestions: None,
             last_pre_tool_use: None,
+            running_tools: Vec::new(),
             attention_context: None,
             remote_control: RemoteControlState::default(),
             startup_status: None,
@@ -1104,6 +1109,30 @@ impl Session {
             self.status_since = SystemTime::now();
         }
         self.status = new;
+    }
+
+    /// Keep [`Session::running_tools`] true to what the agent reports.
+    pub fn note_tool_event(&mut self, kind: &str, payload: Option<&crate::hooks::HookPayload>) {
+        let tool = payload.filter(|p| !p.by_subagent).and_then(|p| {
+            Some(PreToolUseContext {
+                tool_name: p.tool_name.clone()?,
+                tool_input: p.tool_input.clone(),
+            })
+        });
+        match (kind, tool) {
+            ("pre_tool_use", Some(tool)) => self.running_tools.push(tool),
+            ("post_tool_use", Some(tool)) => {
+                if let Some(at) = self.running_tools.iter().position(|t| *t == tool) {
+                    self.running_tools.remove(at);
+                }
+            }
+            // A tool that failed or was refused is only known to be over here.
+            (
+                "post_tool_batch" | "stop" | "user_prompt_submit" | "session_start" | "session_end",
+                _,
+            ) => self.running_tools.clear(),
+            _ => {}
+        }
     }
 
     /// The user answered a permission prompt from Allele's own buttons, and

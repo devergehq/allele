@@ -502,6 +502,10 @@ impl AppState {
                 )
                 .into_any_element();
         };
+        let working = self
+            .active_session()
+            .and_then(crate::rich::working::Working::of_session);
+        view.update(cx, |view, cx| view.set_working(working, cx));
         div()
             .size_full()
             .flex()

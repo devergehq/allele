@@ -29,6 +29,7 @@ use super::narrative::{Annotation, NarrativeRole, StageSource};
 use super::permissions::{PermissionAction, PermissionRequest, RiskLevel};
 use super::reader::{JumpKind, NavCounts, UnreadTracker};
 use super::tool_output::{render_pictures, render_text, Opened, Part};
+use super::working::Working;
 use crate::stream::{NoticeKind, Prompt, RichEvent, Sender};
 use crate::text_input::{TextInput, TextInputEvent};
 
@@ -55,6 +56,8 @@ pub enum RichViewEvent {
     /// User clicked "Open in terminal". The parent should switch to the
     /// terminal tab so the user can resolve the prompt manually (DEV-78).
     OpenTerminal,
+    /// User clicked "Stop" beside what the session is doing.
+    Stop,
     /// User clicked a link in the agent's prose. `url` is the raw markdown
     /// destination. The parent routes it as an agent-origin deep link, which
     /// confines file targets to this session's clone (DEV-1252).
@@ -103,6 +106,8 @@ pub struct RichView {
     search_open: bool,
     search_matches: Vec<usize>,
     search_pos: usize,
+    /// What the session is doing, drawn above the compose bar.
+    working: Option<Working>,
     /// Draw the compose bar under the feed. Off where the parent draws its
     /// own below other parts (the remote conversation view, DEV-1272).
     compose_visible: bool,
@@ -183,6 +188,7 @@ impl RichView {
             expanded_rails: std::collections::HashSet::new(),
             agent_label: agent_display_name(agent_kind).into(),
             busy: false,
+            working: None,
             list_state,
             last_jump_seq: None,
             unread: UnreadTracker::new(),
@@ -340,6 +346,33 @@ impl RichView {
         self.conversation.document.agent_status()
     }
 
+    /// Say what the session is doing, or nothing once it has finished.
+    pub fn set_working(&mut self, working: Option<Working>, cx: &mut Context<Self>) {
+        if self.working != working {
+            self.working = working;
+            cx.notify();
+        }
+    }
+
+    fn render_working(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let working = self.working.as_ref()?;
+        let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        let stop = div()
+            .id("working-stop")
+            .flex_shrink_0()
+            .px(px(6.0))
+            .rounded(px(4.0))
+            .cursor_pointer()
+            .hover(|s| s.bg(theme().bg_hover))
+            .text_color(theme().text_secondary)
+            .child("Stop")
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|_this, _event, _window, cx| cx.emit(RichViewEvent::Stop)),
+            );
+        Some(working.render(unix.map_or(0, |d| d.as_secs()), self.font_size, stop))
+    }
+
     /// What came of each notice from the Floor, oldest first.
     pub fn floor_came(&self) -> Vec<super::document::Came> {
         self.conversation.document.floor_came()
@@ -436,6 +469,16 @@ impl RichView {
     pub fn push_user_prompt(&mut self, prompt: Prompt, cx: &mut Context<Self>) {
         let old_count = self.conversation.document.block_count();
         self.conversation.push_user_prompt(prompt);
+        let new_count = self.conversation.document.block_count();
+        self.sync_list_state(old_count, new_count);
+        cx.notify();
+    }
+
+    /// Say "Thinking…" at the end until something arrives. For a view that has
+    /// no working line, which says more and knows when the work stops.
+    pub fn show_awaiting(&mut self, cx: &mut Context<Self>) {
+        let old_count = self.conversation.document.block_count();
+        self.conversation.document.push_awaiting_indicator();
         let new_count = self.conversation.document.block_count();
         self.sync_list_state(old_count, new_count);
         cx.notify();
@@ -656,6 +699,7 @@ impl Render for RichView {
                             .child(message),
                     ),
                 )
+                .children(self.render_working(cx))
                 .when(self.compose_visible, |d| d.child(self.compose_bar.clone()));
         }
 
@@ -706,6 +750,7 @@ impl Render for RichView {
                     .child(feed_list)
                     .child(scrollbar),
             )
+            .children(self.render_working(cx))
             .when(self.compose_visible, |d| d.child(self.compose_bar.clone()))
     }
 }

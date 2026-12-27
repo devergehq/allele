@@ -250,6 +250,8 @@ impl AppState {
             None
         };
 
+        session.note_tool_event(&event.kind, event.payload.as_ref());
+
         // Apply the adapter's tool-context cache directive. Claude caches on
         // PreToolUse (to enrich a later Notification that lacks the tool name)
         // and clears on PostToolUse; opencode carries the tool inline so it

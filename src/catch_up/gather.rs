@@ -85,6 +85,37 @@ fn wants_from_status(session: &Session) -> WantsNow {
     }
 }
 
+/// What the tool that runs right now does, for the Session tab's working line
+/// (DEV-1930). A command goes by the agent's own description of it, which says
+/// more than its first line. The catch-up strip keeps the command itself.
+pub fn doing_now(session: &Session) -> Option<String> {
+    let tool = session.running_tools.last()?;
+    let input = tool.tool_input.as_ref();
+    let described = input
+        .filter(|_| tool.tool_name == "Bash")
+        .and_then(|input| input["description"].as_str())
+        .map(str::trim)
+        .filter(|text| !text.is_empty());
+    if let Some(text) = described {
+        return Some(truncate(super::facts::first_line(text), 90));
+    }
+    // "mcp__server__do_this" is a name for programs.
+    if let Some((_, name)) = tool
+        .tool_name
+        .strip_prefix("mcp__")
+        .and_then(|rest| rest.split_once("__"))
+    {
+        return Some(format!("Using {}", name.replace('_', " ")));
+    }
+    let about = input.and_then(|input| input["description"].as_str());
+    match (tool.tool_name.as_str(), about) {
+        ("Task" | "Agent", Some(about)) => {
+            Some(format!("Running a subagent: {}", truncate(about, 70)))
+        }
+        _ => activity_phrase(&tool.tool_name, input),
+    }
+}
+
 /// "Running cargo build", "Editing src/main.rs": what the current tool is
 /// doing, in words.
 fn activity_phrase(tool: &str, input: Option<&serde_json::Value>) -> Option<String> {
@@ -490,6 +521,32 @@ mod tests {
         assert_eq!(parse_rfc3339("1970-01-01T00:00:00Z"), Some(0));
         assert_eq!(parse_rfc3339("2000-03-01T00:00:00.000Z"), Some(951_868_800));
         assert_eq!(parse_rfc3339("not a time"), None);
+    }
+
+    #[test]
+    fn the_working_line_says_what_a_tool_is_for() {
+        let doing = |tool: &str, input: serde_json::Value| {
+            let mut s = session_in(SessionStatus::Running, None, AttentionKind::Idle);
+            s.running_tools.push(crate::session::PreToolUseContext {
+                tool_name: tool.into(),
+                tool_input: Some(input),
+            });
+            doing_now(&s).unwrap()
+        };
+        let command = "export A=1; cargo test";
+        let json = serde_json::json!({ "command": command, "description": "Run every test" });
+        assert_eq!(doing("Bash", json), "Run every test");
+        let json = serde_json::json!({ "command": command, "description": " " });
+        assert_eq!(doing("Bash", json), "Running export A=1; cargo test");
+        let none = serde_json::json!({});
+        assert_eq!(
+            doing("mcp__linear__get_issue", none.clone()),
+            "Using get issue"
+        );
+        let read = serde_json::json!({ "file_path": "/a/b/c.rs", "description": "x" });
+        assert_eq!(doing("Read", read), "Reading b/c.rs");
+        let idle = session_in(SessionStatus::Running, None, AttentionKind::Idle);
+        assert_eq!(doing_now(&idle), None, "no tool runs");
     }
 
     #[test]

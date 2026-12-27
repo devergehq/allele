@@ -52,7 +52,6 @@ impl Conversation {
     pub fn push_user_prompt(&mut self, prompt: Prompt) {
         let id = self.document.push_user_prompt(prompt);
         self.index_block(id);
-        self.document.push_awaiting_indicator();
     }
 
     /// The id the next block will get. Two readings of the same lines give

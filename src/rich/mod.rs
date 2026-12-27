@@ -26,6 +26,7 @@ pub mod compose_bar;
 mod conversation;
 pub use conversation::Conversation;
 pub mod document;
+pub mod working;
 pub use document::truncate_to_char_boundary;
 pub(crate) mod markdown;
 // The agent status contract (DEV-514): the versioned, credential-free channel

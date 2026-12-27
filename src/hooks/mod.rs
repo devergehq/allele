@@ -154,6 +154,13 @@ fi
 ts=$(date +%s)
 out="$events_dir/$session_id.jsonl"
 
+# The end of a batch of tools. Its payload holds every result, so nothing more
+# is read from it.
+if [ "$kind" = "post_tool_batch" ]; then
+    printf '{"ts":%s,"kind":"%s"}\n' "$ts" "$kind" >> "$out"
+    exit 0
+fi
+
 # Build the event line with optional rich fields extracted from the payload.
 # jq is required for rich fields — without it we fall back to ts+kind only.
 if command -v jq >/dev/null 2>&1; then
@@ -166,6 +173,9 @@ if command -v jq >/dev/null 2>&1; then
     # is stable across a rotation, so it's the anchor Allele matches on.
     cwd=$(printf '%s' "$payload" | jq -r '.cwd // empty' 2>/dev/null)
 
+    # Set when a subagent does this, under the id of the session it works for.
+    agent_id=$(printf '%s' "$payload" | jq -r '.agent_id // empty' 2>/dev/null)
+
     # Construct JSON with only non-empty fields to keep lines compact.
     # All string values go through jq -Rs for proper JSON escaping.
     line=$(printf '{"ts":%s,"kind":"%s"' "$ts" "$kind")
@@ -174,6 +184,7 @@ if command -v jq >/dev/null 2>&1; then
     [ -n "$message" ] && line="$line,\"message\":$(printf '%s' "$message" | jq -Rs .)"
     [ -n "$title" ] && line="$line,\"title\":$(printf '%s' "$title" | jq -Rs .)"
     [ -n "$cwd" ] && line="$line,\"cwd\":$(printf '%s' "$cwd" | jq -Rs .)"
+    [ -n "$agent_id" ] && line="$line,\"agent_id\":$(printf '%s' "$agent_id" | jq -Rs .)"
     line="$line}"
 
     printf '%s\n' "$line" >> "$out"
@@ -254,6 +265,8 @@ fn build_hooks_json(receiver: &Path) -> serde_json::Value {
             // permission prompt leaves the ⚠ icon stuck on the sidebar.
             "PreToolUse":          [make_hook("pre_tool_use")],
             "PostToolUse":         [make_hook("post_tool_use")],
+            // A tool that failed or was refused has no PostToolUse.
+            "PostToolBatch":       [make_hook("post_tool_batch")],
         }
     })
 }
@@ -339,6 +352,9 @@ pub struct HookEventLine {
     /// the rotation, so it anchors the new id back to the right workspace.
     #[serde(default)]
     pub cwd: Option<String>,
+    /// The subagent the event came from, if it was one.
+    #[serde(default)]
+    pub agent_id: Option<String>,
 }
 
 /// A fully-resolved agent event ready for the main thread to consume.
@@ -368,6 +384,8 @@ pub struct HookPayload {
     pub message: Option<String>,
     pub tool_name: Option<String>,
     pub tool_input: Option<serde_json::Value>,
+    /// A subagent did this, not the session's own agent.
+    pub by_subagent: bool,
 }
 
 /// How often the events directory is swept. The poller ticks four times a
@@ -501,6 +519,7 @@ impl EventWatcher {
                                 message: parsed.message,
                                 tool_name: parsed.tool_name,
                                 tool_input: parsed.tool_input,
+                                by_subagent: parsed.agent_id.is_some(),
                             })
                         } else {
                             None
@@ -882,6 +901,50 @@ mod tests {
             line.contains(r#""kind":"session_start""#),
             "unexpected event line: {line}",
         );
+
+        fs::remove_dir_all(&root).ok();
+    }
+
+    /// What the working line rests on (DEV-1930): who ran a tool, and that a
+    /// batch is over, without a copy of every result in the events file.
+    #[test]
+    fn the_receiver_tells_a_subagents_tool_and_keeps_a_batch_small() {
+        let root = unique_dir("working-line");
+        let base = root.join(".allele");
+        install_in(&base).expect("install should succeed");
+        let send = |kind: &str, payload: &str| {
+            use std::io::Write;
+            let mut child = std::process::Command::new(receiver_script_path_in(&base))
+                .arg(kind)
+                .stdin(std::process::Stdio::piped())
+                .spawn()
+                .expect("spawn the receiver");
+            let mut stdin = child.stdin.take().expect("receiver stdin");
+            stdin.write_all(payload.as_bytes()).expect("payload");
+            drop(stdin);
+            assert!(child.wait().expect("exit").success());
+        };
+        send(
+            "pre_tool_use",
+            r#"{"session_id":"s","tool_name":"Read","agent_id":"a1"}"#,
+        );
+        send("pre_tool_use", r#"{"session_id":"s","tool_name":"Read"}"#);
+        send(
+            "post_tool_batch",
+            r#"{"session_id":"s","tool_calls":[{"tool_response":"a long result"}]}"#,
+        );
+
+        let written = fs::read_to_string(events_dir_in(&base).join("s.jsonl")).expect("events");
+        assert!(!written.contains("a long result"), "{written}");
+        let lines: Vec<HookEventLine> = written
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("an event"))
+            .collect();
+        assert_eq!(lines[0].agent_id.as_deref(), Some("a1"));
+        assert_eq!(lines[1].agent_id, None);
+        assert_eq!(lines[2].kind, "post_tool_batch");
+        let hooks = build_hooks_json(&receiver_script_path_in(&base));
+        assert!(hooks["hooks"]["PostToolBatch"].is_array());
 
         fs::remove_dir_all(&root).ok();
     }
