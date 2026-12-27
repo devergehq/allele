@@ -13,6 +13,8 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+## [0.19.0] - 2026-12-27
+
 ### Added
 - **What a session is for, and where it is** (DEV-1916). The Session tab's panel
   shows the purpose, step, progress and next action that the agent reports, and how
@@ -885,7 +887,8 @@ merge batch. Core proof-of-concept complete and runnable.
   browser with merge/delete actions.
 - Per-session drawer terminal panel and auto-naming of sessions from the first prompt.
 
-[Unreleased]: https://github.com/devergehq/allele/compare/v0.18.0...HEAD
+[Unreleased]: https://github.com/devergehq/allele/compare/v0.19.0...HEAD
+[0.19.0]: https://github.com/devergehq/allele/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/devergehq/allele/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/devergehq/allele/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/devergehq/allele/compare/v0.15.0...v0.16.0
