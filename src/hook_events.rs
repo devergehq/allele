@@ -281,20 +281,24 @@ impl AppState {
             let message = event.payload.as_ref().and_then(|p| p.message.clone());
             let inline_tool = event.payload.as_ref().and_then(|p| p.tool_name.clone());
 
-            let (tool_name, tool_summary, request) = if let Some(name) = inline_tool {
+            let menu = crate::terminal::question_menu::menu;
+            let (tool_name, tool_summary, request, menu) = if let Some(name) = inline_tool {
                 let input = event.payload.as_ref().and_then(|p| p.tool_input.as_ref());
                 let summary = summarise_tool_input(&name, input);
                 let request =
                     input.map(|i| crate::rich::permissions::PermissionRequest::from_tool(&name, i));
-                (Some(name), summary, request)
+                let menu = input.and_then(|i| menu(&name, i));
+                (Some(name), summary, request, menu)
             } else if let Some(ctx) = session.last_pre_tool_use.take() {
                 let summary = summarise_tool_input(&ctx.tool_name, ctx.tool_input.as_ref());
                 let request = ctx.tool_input.as_ref().map(|i| {
                     crate::rich::permissions::PermissionRequest::from_tool(&ctx.tool_name, i)
                 });
-                (Some(ctx.tool_name), summary, request)
+                let input = ctx.tool_input.as_ref();
+                let menu = input.and_then(|i| menu(&ctx.tool_name, i));
+                (Some(ctx.tool_name), summary, request, menu)
             } else {
-                (None, None, None)
+                (None, None, None, None)
             };
 
             // Classify here, not at render time: `last_pre_tool_use.take()`
@@ -308,6 +312,7 @@ impl AppState {
                 tool_input_summary: tool_summary,
                 message,
                 request,
+                menu,
                 prompt_id: session::next_prompt_id(),
             });
         }

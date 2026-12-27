@@ -425,6 +425,7 @@ mod tests {
             tool_input_summary: Some("cargo test".into()),
             message: None,
             request: None,
+            menu: None,
             prompt_id: 1,
         });
         s

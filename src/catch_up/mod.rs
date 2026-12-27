@@ -488,7 +488,7 @@ impl AppState {
 
     /// "Open the terminal" / "Answer in terminal": fold the strip and put the
     /// keyboard in the terminal, where Claude's menu is.
-    fn open_active_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_active_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.main_tab = MainTab::Claude;
         self.fold_catch_up(cx);
         if let Some(tv) = self.active_session().and_then(|s| s.terminal_view.clone()) {

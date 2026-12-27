@@ -428,6 +428,7 @@ mod tests {
             message: None,
             request: tool
                 .map(|t| crate::rich::permissions::PermissionRequest::from_tool(t, &input)),
+            menu: None,
             prompt_id: 1,
         });
         s

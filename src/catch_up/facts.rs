@@ -107,7 +107,8 @@ pub enum WantsNow {
         /// What it would act on (a command, a path).
         target: Option<String>,
     },
-    /// Blocked on Claude's own menu. Only the terminal can answer it.
+    /// Blocked on Claude's own menu. It is answered in the terminal, or in the
+    /// Session tab's panel when it is one question with one choice.
     TerminalOnly { ask: TerminalAsk },
     /// Reopened after Allele quit in the middle of its turn (DEV-1449). It is
     /// waiting for you and will not carry on by itself.
@@ -180,9 +181,7 @@ impl WantsNow {
                     .into(),
             }),
             WantsNow::TerminalOnly { .. } => Some(
-                "This is Claude's own menu, answered with the arrow keys. \
-                 Only the terminal can answer it."
-                    .into(),
+                "This is Claude's own menu, answered with the arrow keys in the terminal.".into(),
             ),
         }
     }
@@ -446,10 +445,7 @@ mod tests {
             ask: TerminalAsk::Plan,
         };
         assert_eq!(w.title(), "Wants you to approve its plan");
-        assert!(w
-            .detail(0)
-            .unwrap()
-            .contains("Only the terminal can answer it"));
+        assert!(w.detail(0).unwrap().contains("arrow keys in the terminal"));
     }
 
     #[test]

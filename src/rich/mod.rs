@@ -44,6 +44,7 @@ pub mod locus_status;
 // The transcript reader (DEV-31) is its consumer; allow dead_code until then.
 #[allow(dead_code)]
 mod narrative;
+mod open_question;
 // Tool-activity classification (DEV-35). classify_tool/default_collapsed drive
 // the document's collapse behaviour today; the rail summary lands with the
 // reader UI (DEV-31).

@@ -393,6 +393,11 @@ impl RichView {
         &self.conversation.pull_requests
     }
 
+    /// The question Claude ended a reply with and you have not answered.
+    pub fn open_question(&self) -> Option<String> {
+        super::open_question::open_question(self.conversation.document.blocks())
+    }
+
     /// The last status the session's agent sent about itself, if any.
     pub fn agent_status(&self) -> Option<&super::locus_status::StatusFrame> {
         self.conversation.document.agent_status()

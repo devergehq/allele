@@ -16,6 +16,7 @@ fn waiting(kind: AttentionKind, tool: Option<&str>, detail: Option<&str>) -> Att
         tool_input_summary: detail.map(Into::into),
         message: Some("Claude is waiting for your input".into()),
         request: None,
+        menu: None,
         prompt_id: 1,
     }
 }

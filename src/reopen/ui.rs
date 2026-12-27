@@ -1468,6 +1468,7 @@ mod tests {
                     tool_input_summary: None,
                     message: Some("Claude is waiting for your input".into()),
                     request: None,
+                    menu: None,
                     prompt_id: 1,
                 });
         });
