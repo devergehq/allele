@@ -103,16 +103,12 @@ impl AppState {
         session.claude_session_id = Some(event.session_id.clone());
         self.mark_state_dirty();
 
-        // If the re-keyed session is the one on screen, drop the cached rich
-        // cursor so `ensure_rich_view` rebuilds the transcript tailer against
-        // the new conversation's `.jsonl` on the next render.
+        // If the re-keyed session is the one on screen, `ensure_rich_view`
+        // opens the new conversation's `.jsonl` on the next render.
         let cursor = crate::actions::SessionCursor {
             project_idx: p_idx,
             session_idx: s_idx,
         };
-        if self.rich.cursor == Some(cursor) {
-            self.rich.cursor = None;
-        }
         cx.notify();
 
         Some(cursor)
@@ -471,17 +467,15 @@ impl AppState {
             project_idx: p_idx,
             session_idx: s_idx,
         };
-        if self.rich.cursor == Some(cursor) {
-            if let Some(view) = self.rich.view.as_ref().cloned() {
-                if let Some((tool_name, summary, input)) = attention_for_rich {
-                    view.update(cx, |rv, cx| {
-                        rv.push_permission_request(tool_name, summary, input, cx);
-                    });
-                } else if prior == SessionStatus::AwaitingInput {
-                    view.update(cx, |rv, cx| {
-                        rv.clear_permission_request(cx);
-                    });
-                }
+        if let Some(view) = self.rich_view_at(cursor) {
+            if let Some((tool_name, summary, input)) = attention_for_rich {
+                view.update(cx, |rv, cx| {
+                    rv.push_permission_request(tool_name, summary, input, cx);
+                });
+            } else if prior == SessionStatus::AwaitingInput {
+                view.update(cx, |rv, cx| {
+                    rv.clear_permission_request(cx);
+                });
             }
         }
 

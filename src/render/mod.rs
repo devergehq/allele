@@ -175,7 +175,7 @@ impl AppState {
                                                 this.main_tab = MainTab::Claude;
                                             }
                                             HeaderAction::GoToTranscript => {
-                                                this.main_tab = MainTab::Transcript;
+                                                this.main_tab = MainTab::Session;
                                             }
                                             HeaderAction::ReviewChanges => {
                                                 this.right_panel.visible = true;
@@ -348,7 +348,7 @@ impl AppState {
     }
 
     /// Tab strip above the main content column: Claude / Reader.
-    fn render_main_tab_strip(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_main_tab_strip(&self, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
         let active = self.main_tab;
 
         let tab = |id: &'static str, label: &'static str, tab: MainTab| {
@@ -410,18 +410,14 @@ impl AppState {
             .gap(px(4.0))
             .child(tab("main-tab-claude", "Claude", MainTab::Claude))
             .child(tab("main-tab-reader", "Reader", MainTab::Reader))
-            .child(tab(
-                "main-tab-transcript",
-                "Transcript",
-                MainTab::Transcript,
-            ));
+            .child(tab("main-tab-session", "Session", MainTab::Session));
         if self.browser_tab_available() {
             strip = strip.child(tab("main-tab-browser", "Browser", MainTab::Browser));
         }
-        if let Some(chip) = self.render_viewers_chip() {
-            strip = strip.child(div().flex_1()).child(chip);
-        }
         strip
+            .child(div().flex_1())
+            .children(self.render_viewers_chip())
+            .children(self.render_session_panel_toggle(width, cx))
     }
 
     /// "<Machine> is viewing" while a paired Mac has this session attached
@@ -466,12 +462,12 @@ impl AppState {
         )
     }
 
-    /// Render the Transcript tab. Shows a "no active session" placeholder
+    /// Render the Session tab. Shows a "no active session" placeholder
     /// when nothing is selected; otherwise renders the RichView, which
     /// handles its own empty state internally (e.g. "Send a message to
     /// start.") and auto-populates as soon as the tailer sees the first
     /// appended line.
-    fn render_transcript_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_session_view(&mut self, width: f32, cx: &mut Context<Self>) -> AnyElement {
         let Some(view) = self.ensure_rich_view(cx) else {
             return div()
                 .size_full()
@@ -502,11 +498,17 @@ impl AppState {
                     div()
                         .text_size(px(11.0))
                         .text_color(theme().text_faint)
-                        .child("Open a project and start a session to see its transcript here."),
+                        .child("Open a project and start a session to see it here."),
                 )
                 .into_any_element();
         };
-        view.into_any_element()
+        div()
+            .size_full()
+            .flex()
+            .flex_row()
+            .child(div().flex_1().min_w_0().h_full().child(view))
+            .children(self.render_session_panel(width, cx))
+            .into_any_element()
     }
 
     /// Compute the global-screen rect where Chrome should sit when the
@@ -1208,7 +1210,7 @@ impl Render for AppState {
                     MainTab::Claude => "claude",
                     MainTab::Reader => "reader",
                     MainTab::Browser => "browser",
-                    MainTab::Transcript => "transcript",
+                    MainTab::Session => "transcript",
                 },
                 sidebar_visible: self.sidebar.visible,
                 changes_visible: self.right_panel.visible,
@@ -1860,7 +1862,8 @@ impl Render for AppState {
 
             // --- Main-area tab strip: Claude / Reader ---
             if remote_view.is_none() {
-                content_col = content_col.child(self.render_main_tab_strip(cx));
+                content_col = content_col
+                    .child(self.render_main_tab_strip(self.main_column_width(window), cx));
                 main_area_idx += 1;
             }
 
@@ -1972,8 +1975,9 @@ impl Render for AppState {
                         MainTab::Browser => {
                             main_area = main_area.child(self.render_browser_placeholder(cx));
                         }
-                        MainTab::Transcript => {
-                            main_area = main_area.child(self.render_transcript_view(cx));
+                        MainTab::Session => {
+                            let width = self.main_column_width(window);
+                            main_area = main_area.child(self.render_session_view(width, cx));
                         }
                     }
                 }

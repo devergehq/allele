@@ -188,6 +188,11 @@ pub(crate) const SETTINGS: &[SettingDoc] = &[
         "Collapse the attention bar to its summary header.",
     ),
     doc(
+        "session_panel_visible",
+        "bool",
+        "Show the side panel of the Session tab: what needs you, and what the session has made.",
+    ),
+    doc(
         "sidebar_collapsed_projects",
         "string[]",
         "Ids of local projects folded in the sidebar.",

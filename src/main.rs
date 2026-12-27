@@ -65,6 +65,7 @@ mod scratch_pad;
 mod senders;
 mod session;
 mod session_ops;
+mod session_panel;
 mod settings;
 mod settings_reload;
 mod settings_window;
@@ -90,7 +91,7 @@ mod workspace_ui;
 
 use crate::theme::theme;
 use actions::{ProjectAction, SessionAction, SessionCursor, SettingsAction};
-use app_state::{AppState, ConfirmationState, MainTab, StructuralStamp};
+use app_state::{AppState, ConfirmationState, MainTab, Shown, StructuralStamp};
 use gpui::*;
 use project::Project;
 actions!(
@@ -434,17 +435,27 @@ impl AppState {
         cx.notify();
     }
 
+    /// The conversation view, if it shows what the session at `cursor` is
+    /// talking about now. The one place that decides whether it does.
+    fn rich_view_at(&self, cursor: SessionCursor) -> Option<Entity<rich::RichView>> {
+        let project = self.projects.get(cursor.project_idx)?;
+        let session = project.sessions.get(cursor.session_idx)?;
+        let shows = self.rich.shows.as_ref()?;
+        (*shows == Shown::of(session))
+            .then(|| self.rich.view.clone())
+            .flatten()
+    }
+
     /// Build the RichView for the active session and start reading into it,
     /// rebuilding when the active session changes. Returns the entity
     /// to render, or `None` when there is no active session.
     fn ensure_rich_view(&mut self, cx: &mut Context<Self>) -> Option<Entity<rich::RichView>> {
         let active = self.active?;
-        let changed = self.rich.cursor != Some(active);
-        if !changed && self.rich.view.is_some() {
-            return self.rich.view.clone();
+        if let Some(view) = self.rich_view_at(active) {
+            return Some(view);
         }
 
-        let (allele_session_id, claude_session_id, cwd, agent_kind) = {
+        let (shows, cwd, agent_kind) = {
             let project = self.projects.get(active.project_idx)?;
             let session = project.sessions.get(active.session_idx)?;
             let cwd = session
@@ -457,13 +468,9 @@ impl AppState {
             // Resolve which agent format the transcript is in, so the tailer
             // uses the matching normalizing adapter (DEV-32).
             let agent_kind = self.agent_kind_of(session);
-            (
-                session.id.clone(),
-                session.claude_session_id().to_string(),
-                cwd,
-                agent_kind,
-            )
+            (Shown::of(session), cwd, agent_kind)
         };
+        let allele_session_id = shows.session_id.clone();
         // The conversation reads like the terminal, so it is set at the
         // terminal's size (DEV-1909).
         let font_size = crate::terminal::clamp_font_size(self.user_settings.font_size);
@@ -527,7 +534,7 @@ impl AppState {
         // brand-new session shows the internal empty state ("Send a message to
         // start.") and fills in as soon as the first turn lands on disk.
         self.rich.reading =
-            transcript::expected_session_jsonl(&cwd, &claude_session_id).map(|jsonl| {
+            transcript::expected_session_jsonl(&cwd, &shows.claude_session_id).map(|jsonl| {
                 let source = transcript_reader::Source {
                     jsonl,
                     agent_kind,
@@ -537,7 +544,7 @@ impl AppState {
                 transcript_reader::read_into(&view, source, cx)
             });
         self.rich.view = Some(view);
-        self.rich.cursor = Some(active);
+        self.rich.shows = Some(shows);
         self.rich.view.clone()
     }
 

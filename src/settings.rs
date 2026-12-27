@@ -408,6 +408,10 @@ pub struct Settings {
     #[serde(default)]
     pub attention_bar_collapsed: bool,
 
+    /// Whether the Session tab shows its side panel (DEV-1914).
+    #[serde(default = "default_true")]
+    pub session_panel_visible: bool,
+
     /// Sidebar fold state (DEV-1235). Ids of local projects whose rows are
     /// folded under their header. Keyed by project id, so a rename or a
     /// reorder keeps the fold.
@@ -819,6 +823,7 @@ impl Default for Settings {
             archive_retention_days: default_archive_retention_days(),
             sidebar_active_only: false,
             attention_bar_collapsed: false,
+            session_panel_visible: true,
             sidebar_collapsed_projects: BTreeSet::new(),
             sidebar_collapsed_machines: BTreeSet::new(),
             sidebar_collapsed_remote_projects: BTreeSet::new(),

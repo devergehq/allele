@@ -211,7 +211,7 @@ impl AppState {
             }
             DeepLink::Transcript { project, session } => {
                 self.restore_context(&project, &session);
-                self.main_tab = MainTab::Transcript;
+                self.main_tab = MainTab::Session;
                 cx.notify();
             }
             DeepLink::Diff { path, line } => {
@@ -252,7 +252,7 @@ impl AppState {
             // are still ignored: the originating session is the context.
             DeepLink::Transcript { .. } => {
                 if self.activate_session_by_id(session_id) {
-                    self.main_tab = MainTab::Transcript;
+                    self.main_tab = MainTab::Session;
                 }
                 cx.notify();
                 return;

@@ -141,8 +141,8 @@ pub(crate) fn register_all(cx: &mut App) {
             handle
                 .update(cx, |this: &mut AppState, cx| {
                     this.main_tab = match this.main_tab {
-                        MainTab::Transcript => MainTab::Claude,
-                        _ => MainTab::Transcript,
+                        MainTab::Session => MainTab::Claude,
+                        _ => MainTab::Session,
                     };
                     cx.notify();
                 })
@@ -152,7 +152,7 @@ pub(crate) fn register_all(cx: &mut App) {
     // Commands that were command-palette cases until DEV-1264.
     on_state::<GoToClaudeTab>(cx, |this, _| this.main_tab = MainTab::Claude);
     on_state::<GoToReaderTab>(cx, |this, _| this.main_tab = MainTab::Reader);
-    on_state::<GoToTranscriptTab>(cx, |this, _| this.main_tab = MainTab::Transcript);
+    on_state::<GoToTranscriptTab>(cx, |this, _| this.main_tab = MainTab::Session);
     on_state::<GoToBrowserTab>(cx, |this, _| {
         if this.browser_tab_available() {
             this.main_tab = MainTab::Browser;

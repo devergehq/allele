@@ -1,0 +1,598 @@
+//! The side panel of the Session tab (DEV-1914): what needs the user, and what
+//! the session has made so far.
+//!
+//! The panel asks the tools about the session it shows and only while it is
+//! shown. What it draws comes from [`made`], which knows nothing about windows.
+
+pub(crate) mod made;
+
+use std::time::{Duration, Instant};
+
+use gpui::prelude::FluentBuilder as _;
+use gpui::*;
+
+use crate::app_state::{AppState, MainTab};
+use crate::catch_up::facts::WantsNow;
+use crate::decisions::{ago, Decision};
+use crate::theme::{theme, FONT_UI};
+use made::{Asked, Opens, Row, Tone};
+
+const WIDTH: f32 = 320.0;
+
+/// How old an answer may get while the panel is on screen.
+const ASK_AGAIN: Duration = Duration::from_secs(30);
+
+#[derive(Default)]
+pub(crate) struct SessionPanelState {
+    /// What was last asked, and when.
+    asked: Option<(Asked, Instant)>,
+    /// Whether an answer to `asked` is on its way.
+    waiting: bool,
+    /// The answer, and the session it is about.
+    made: Option<(String, Vec<Row>)>,
+}
+
+/// Whether to ask now.
+fn due(last: Option<&(Asked, Instant)>, waiting: bool, asking: &Asked, now: Instant) -> bool {
+    match last {
+        None => true,
+        Some((asked, at)) => asked != asking || (!waiting && now >= *at + ASK_AGAIN),
+    }
+}
+
+/// Whether `width` holds the panel and still leaves the conversation its full
+/// reading measure.
+pub(crate) fn fits(width: f32, font_size: f32) -> bool {
+    let conversation = f32::from(crate::rich::column::terminal_prose_width(font_size));
+    width - WIDTH >= conversation + 24.0
+}
+
+/// Ask again now and then while a panel is on screen, also when nothing else
+/// redraws the window.
+pub(crate) fn spawn_poller(cx: &mut Context<AppState>) {
+    cx.spawn(async move |this, cx| loop {
+        cx.background_executor().timer(Duration::from_secs(5)).await;
+        let polled = this.update(cx, |state: &mut AppState, cx| {
+            // Nobody is looking while another app is in front.
+            if cx.active_window().is_some() {
+                state.ensure_session_panel_fresh(cx);
+            }
+        });
+        if polled.is_err() {
+            break;
+        }
+    })
+    .detach();
+}
+
+impl AppState {
+    /// Width of the main column: what the side bars leave.
+    pub(crate) fn main_column_width(&self, window: &Window) -> f32 {
+        let mut width = f32::from(window.viewport_size().width);
+        if self.sidebar.visible {
+            width -= self.sidebar.width;
+        }
+        if self.right_panel.visible {
+            width -= self.right_panel.width;
+        }
+        width
+    }
+
+    /// What to ask for the active session, or `None` while the panel is not
+    /// what the user is looking at.
+    fn session_panel_asks(&self, cx: &App) -> Option<Asked> {
+        if self.main_tab != MainTab::Session || !self.user_settings.session_panel_visible {
+            return None;
+        }
+        let session = self.active_session()?;
+        let view = self.rich_view_at(self.active?)?;
+        Some(Asked {
+            session_id: session.id.clone(),
+            claude_session_id: session.claude_session_id().to_string(),
+            clone: session.clone_path.clone(),
+            pull_requests: view.read(cx).pull_requests().to_vec(),
+        })
+    }
+
+    /// Ask the tools about the active session, unless a recent answer is
+    /// there or on its way.
+    fn ensure_session_panel_fresh(&mut self, cx: &mut Context<Self>) {
+        let Some(asking) = self.session_panel_asks(cx) else {
+            return;
+        };
+        let panel = &mut self.session_panel;
+        let now = Instant::now();
+        if !due(panel.asked.as_ref(), panel.waiting, &asking, now) {
+            return;
+        }
+        panel.asked = Some((asking.clone(), now));
+        panel.waiting = true;
+        self.refresh_changes(cx);
+        cx.spawn(async move |this, cx| {
+            let (asked, rows) = cx
+                .background_executor()
+                .spawn(async move {
+                    let rows = made::gather(&asking);
+                    (asking, rows)
+                })
+                .await;
+            let _ = this.update(cx, |this: &mut Self, cx| {
+                this.session_panel_answered(asked, rows);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn session_panel_answered(&mut self, asked: Asked, rows: Vec<Row>) {
+        let panel = &mut self.session_panel;
+        // Another session, or another pull request, has been asked about
+        // since: that answer is the one to show.
+        if panel.asked.as_ref().is_some_and(|(last, _)| *last == asked) {
+            panel.waiting = false;
+            panel.made = Some((asked.session_id, rows));
+        }
+    }
+
+    /// What a session has asked and nobody has answered. The same record the
+    /// decisions list shows, so an answer given in either place clears both.
+    fn questions_from(&self, session_id: &str) -> Vec<Decision> {
+        let decisions = self.decisions.borrow();
+        let open = decisions.book.open().into_iter();
+        open.filter(|d| d.session_id == session_id)
+            .cloned()
+            .collect()
+    }
+
+    /// The panel, or `None` when it is hidden or `width` is too narrow.
+    pub(crate) fn render_session_panel(
+        &mut self,
+        width: f32,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if !self.user_settings.session_panel_visible || !fits(width, self.user_settings.font_size) {
+            return None;
+        }
+        self.ensure_session_panel_fresh(cx);
+        let session = self.active_session()?;
+        let (session_id, clone) = (session.id.clone(), session.clone_path.clone());
+        let wants = crate::catch_up::gather::wants_from_session(session);
+
+        let mut asks: Vec<AnyElement> = Vec::new();
+        if let WantsNow::Permission {
+            purpose, target, ..
+        } = &wants
+        {
+            asks.push(render_permission(purpose, target.as_deref(), cx));
+        }
+        for question in self.questions_from(&session_id) {
+            asks.push(render_question(&question, cx));
+        }
+
+        let made = self.session_panel.made.as_ref();
+        let made = made.filter(|(id, _)| *id == session_id);
+        let mut rows: Vec<Row> = made.map(|(_, rows)| rows.clone()).unwrap_or_default();
+        if self.changes.repo_dir == clone {
+            // Under the pull requests, as in the design.
+            let at = rows.iter().take_while(|r| r.label.contains("ull request"));
+            let at = at.count();
+            rows.splice(at..at, made::files_changed(&self.changes));
+        }
+        let note = match (made, rows.is_empty()) {
+            (None, _) => Some("Checking…"),
+            (Some(_), true) => Some("Nothing yet."),
+            (Some(_), false) => None,
+        };
+
+        Some(
+            div()
+                .id("session-panel")
+                .w(px(WIDTH))
+                .h_full()
+                .flex_shrink_0()
+                .overflow_y_scroll()
+                .bg(theme().bg_surface)
+                .border_l_1()
+                .border_color(theme().border_subtle)
+                .font_family(FONT_UI)
+                .text_size(px(12.0))
+                .children(asks)
+                .child(
+                    section()
+                        .child(heading("Made so far", theme().text_secondary))
+                        .children(
+                            rows.into_iter()
+                                .enumerate()
+                                .map(|(ix, row)| render_row(ix, row, cx)),
+                        )
+                        .children(note.map(|note| div().text_color(theme().text_dim).child(note))),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// Shows or hides the panel, from the tab strip.
+    pub(crate) fn render_session_panel_toggle(
+        &self,
+        width: f32,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if self.main_tab != MainTab::Session || self.active_session().is_none() {
+            return None;
+        }
+        let shown = self.user_settings.session_panel_visible;
+        let fits = fits(width, self.user_settings.font_size);
+        let label = match (shown, fits) {
+            (true, true) => "Hide panel",
+            (true, false) => "Panel needs a wider window",
+            (false, _) => "Show panel",
+        };
+        let usable = fits || !shown;
+        Some(
+            div()
+                .id("session-panel-toggle")
+                .flex_shrink_0()
+                .px(px(8.0))
+                .py(px(4.0))
+                .rounded(px(6.0))
+                .text_size(px(11.0))
+                .text_color(theme().text_secondary)
+                .child(label)
+                .when(usable, |d| {
+                    d.cursor_pointer()
+                        .hover(|s| s.bg(theme().bg_hover))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this: &mut Self, _e, _w, cx| {
+                                this.toggle_session_panel();
+                                cx.notify();
+                            }),
+                        )
+                })
+                .into_any_element(),
+        )
+    }
+
+    fn toggle_session_panel(&mut self) {
+        let shown = &mut self.user_settings.session_panel_visible;
+        *shown = !*shown;
+        self.mark_settings_dirty();
+    }
+
+    fn open_made(&mut self, opens: &Opens, cx: &mut Context<Self>) {
+        match opens {
+            Opens::Url(url) => self.platform.shell.open_url(url),
+            Opens::ChangesPanel => {
+                self.right_panel.visible = true;
+                self.mark_settings_dirty();
+                self.refresh_changes(cx);
+            }
+        }
+        cx.notify();
+    }
+}
+
+// ── Pieces ───────────────────────────────────────────────────────
+
+fn section() -> Div {
+    div()
+        .w_full()
+        .px(px(15.0))
+        .py(px(14.0))
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .border_b_1()
+        .border_color(theme().border_subtle)
+}
+
+fn heading(text: &'static str, colour: Hsla) -> Div {
+    div()
+        .text_size(px(11.0))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(colour)
+        .child(text)
+}
+
+fn needs_you(waiting: Option<String>) -> Div {
+    let head = div()
+        .flex()
+        .flex_row()
+        .justify_between()
+        .child(heading("Needs you", theme().attention))
+        .children(waiting.map(|text| {
+            div()
+                .text_size(px(11.0))
+                .text_color(theme().text_secondary)
+                .child(text)
+        }));
+    section().bg(theme().bg_attention).child(head)
+}
+
+fn asked_for(text: String) -> Div {
+    div()
+        .w_full()
+        .min_w_0()
+        .text_size(px(13.0))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(theme().text_primary)
+        .child(text)
+}
+
+fn button(id: impl Into<ElementId>, label: String, main: bool) -> Stateful<Div> {
+    let (bg, fg) = if main {
+        (theme().accent, theme().text_on_accent)
+    } else {
+        (theme().bg_raised, theme().text_primary)
+    };
+    div()
+        .id(id)
+        .max_w_full()
+        .px(px(9.0))
+        .py(px(4.0))
+        .rounded(px(6.0))
+        .bg(bg)
+        .text_size(px(12.0))
+        .text_color(fg)
+        .cursor_pointer()
+        .hover(|s| s.opacity(0.85))
+        .child(label)
+}
+
+fn render_permission(
+    purpose: &str,
+    target: Option<&str>,
+    cx: &mut Context<AppState>,
+) -> AnyElement {
+    let answer = |id: &'static str, label: &str, allow: bool, cx: &mut Context<AppState>| {
+        button(id, label.to_string(), allow).on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this: &mut AppState, _e, _w, cx| {
+                this.answer_active_permission(allow, cx);
+            }),
+        )
+    };
+    needs_you(None)
+        .child(asked_for(format!("Claude wants to {purpose}")))
+        .children(target.map(|target| {
+            div()
+                .w_full()
+                .min_w_0()
+                .max_h(px(120.0))
+                .overflow_hidden()
+                .font_family(crate::theme::FONT_MONO)
+                .text_size(px(11.0))
+                .text_color(theme().text_secondary)
+                .child(target.to_string())
+        }))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .gap(px(6.0))
+                .child(answer("panel-allow", "Allow once", true, cx))
+                .child(answer("panel-deny", "Deny", false, cx)),
+        )
+        .into_any_element()
+}
+
+fn render_question(question: &Decision, cx: &mut Context<AppState>) -> AnyElement {
+    let assumed = question.options.get(question.assumed);
+    let options = question.options.iter().enumerate().map(|(ix, option)| {
+        let id = question.id.clone();
+        let name = SharedString::from(format!("panel-decision-{id}-{ix}"));
+        button(name, option.clone(), ix == question.assumed).on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this: &mut AppState, _e, _w, cx| {
+                this.answer_decision(&id, ix, cx);
+            }),
+        )
+    });
+    let options: Vec<_> = options.collect();
+    needs_you(Some(format!("asked {}", ago(question.posted_at))))
+        .child(asked_for(question.question.clone()))
+        .children(assumed.map(|assumed| {
+            div()
+                .w_full()
+                .min_w_0()
+                .text_color(theme().text_secondary)
+                .child(format!("Carrying on as if you chose: {assumed}"))
+        }))
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .gap(px(6.0))
+                .children(options),
+        )
+        .into_any_element()
+}
+
+fn render_row(ix: usize, row: Row, cx: &mut Context<AppState>) -> AnyElement {
+    let colour = match row.tone {
+        Tone::Plain => theme().text_secondary,
+        Tone::Good => theme().success,
+        Tone::Attention => theme().attention,
+        Tone::Bad => theme().danger,
+    };
+    div()
+        .id(("session-panel-row", ix))
+        .w_full()
+        .flex()
+        .flex_row()
+        .justify_between()
+        .gap(px(12.0))
+        .child(
+            div()
+                .flex_shrink_0()
+                .text_color(theme().text_primary)
+                .child(row.label),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .text_right()
+                .text_color(colour)
+                .child(row.value),
+        )
+        .when_some(row.opens, |d, opens| {
+            d.cursor_pointer()
+                .hover(|s| s.bg(theme().bg_hover))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this: &mut AppState, _e, _w, cx| {
+                        this.open_made(&opens, cx);
+                    }),
+                )
+        })
+        .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{due, fits, made::Row, made::Tone, Asked, ASK_AGAIN};
+    use crate::actions::SessionCursor;
+    use crate::app_state::{fixture::Fixture, AppState};
+    use crate::decisions::PostRequest;
+    use crate::dispatch::protocol::Request;
+    use crate::project::Project;
+    use crate::session::{Orchestration, Session};
+    use gpui::{Context, TestAppContext, Window};
+    use std::time::{Duration, Instant, SystemTime};
+
+    fn asked(session: &str, pulls: usize) -> Asked {
+        Asked {
+            session_id: session.into(),
+            claude_session_id: session.into(),
+            clone: None,
+            pull_requests: vec!["https://github.com/o/r/pull/1".into(); pulls],
+        }
+    }
+
+    fn row(value: &str) -> Row {
+        Row {
+            label: "Pull request 1".into(),
+            value: value.into(),
+            tone: Tone::Plain,
+            opens: None,
+        }
+    }
+
+    #[test]
+    fn it_asks_when_something_changed_or_time_passed() {
+        let start = Instant::now();
+        let last = (asked("a", 1), start);
+        let later = start + ASK_AGAIN;
+        assert!(due(None, false, &asked("a", 1), start));
+        assert!(!due(Some(&last), false, &asked("a", 1), start));
+        assert!(due(Some(&last), false, &asked("a", 1), later));
+        assert!(!due(Some(&last), true, &asked("a", 1), later), "still busy");
+        assert!(due(Some(&last), true, &asked("a", 2), start));
+        assert!(due(Some(&last), true, &asked("b", 1), start));
+    }
+
+    #[test]
+    fn a_narrow_window_keeps_the_conversation() {
+        assert!(fits(1150.0, 13.0));
+        assert!(!fits(990.0, 13.0));
+        // Larger type needs more room for the same measure.
+        assert!(!fits(1150.0, 18.0));
+    }
+
+    #[gpui::test]
+    fn a_late_answer_about_another_session_is_dropped(cx: &mut TestAppContext) {
+        let fx = Fixture::new(cx);
+        fx.update(cx, |state, _w, _cx| {
+            state.session_panel.asked = Some((asked("b", 0), Instant::now()));
+            state.session_panel.waiting = true;
+            state.session_panel_answered(asked("a", 0), vec![row("Merged")]);
+            assert!(state.session_panel.made.is_none());
+            assert!(state.session_panel.waiting);
+            state.session_panel_answered(asked("b", 0), vec![row("Closed")]);
+            let (id, rows) = state.session_panel.made.as_ref().unwrap();
+            assert_eq!((id.as_str(), rows[0].value.as_str()), ("b", "Closed"));
+        });
+    }
+
+    #[gpui::test]
+    fn hiding_the_panel_is_saved(cx: &mut TestAppContext) {
+        let fx = Fixture::new(cx);
+        assert!(fx.settings.snapshot().session_panel_visible);
+        fx.update(cx, |state, _w, _cx| state.toggle_session_panel());
+        fx.checkpoint(cx);
+        assert!(!fx.settings.snapshot().session_panel_visible);
+    }
+
+    fn session(id: &str) -> Session {
+        let now = SystemTime::now();
+        let whole = Orchestration::Full;
+        Session::suspended_from_persisted(
+            id.into(),
+            id.into(),
+            now,
+            now,
+            Duration::ZERO,
+            None,
+            whole,
+        )
+    }
+
+    fn two_sessions(cx: &mut TestAppContext) -> Fixture {
+        let mut project = Project::new("alpha".into(), "/nowhere/alpha".into());
+        project.sessions = vec![session("a"), session("b")];
+        Fixture::with_projects(vec![project], cx)
+    }
+
+    const FIRST: SessionCursor = SessionCursor {
+        project_idx: 0,
+        session_idx: 0,
+    };
+
+    #[gpui::test]
+    fn a_question_leaves_the_panel_when_it_is_answered(cx: &mut TestAppContext) {
+        let fx = two_sessions(cx);
+        let ask =
+            |state: &mut AppState, from: &str, window: &mut Window, cx: &mut Context<AppState>| {
+                let request = Request::DecisionsPost(PostRequest {
+                    question: format!("From {from}?"),
+                    options: vec!["Yes".into(), "No".into()],
+                    assumed: 0,
+                    unblocks: Vec::new(),
+                    caller_session_id: Some(from.into()),
+                });
+                crate::dispatch::handler::handle(request, state, window, cx);
+            };
+        fx.update(cx, |state, window, cx| {
+            ask(state, "a", window, cx);
+            ask(state, "b", window, cx);
+            let asked = state.questions_from("a");
+            assert_eq!(asked.len(), 1);
+            assert_eq!(asked[0].question, "From a?");
+            state.answer_decision(&asked[0].id, 1, cx);
+            assert!(state.questions_from("a").is_empty());
+            assert_eq!(state.questions_from("b").len(), 1);
+        });
+    }
+
+    #[gpui::test]
+    fn the_conversation_follows_its_session_not_its_place_in_the_list(cx: &mut TestAppContext) {
+        let fx = two_sessions(cx);
+        fx.update(cx, |state, _w, cx| {
+            state.active = Some(FIRST);
+            let first = state.ensure_rich_view(cx).unwrap();
+            assert_eq!(state.ensure_rich_view(cx).as_ref(), Some(&first), "kept");
+
+            // "b" moves up into the place "a" had.
+            state.projects[0].sessions.remove(0);
+            assert!(state.rich_view_at(FIRST).is_none());
+            let second = state.ensure_rich_view(cx).unwrap();
+            assert_ne!(first, second);
+
+            // The same session on to another conversation, as after /clear.
+            state.projects[0].sessions[0].claude_session_id = Some("later".into());
+            assert_ne!(state.ensure_rich_view(cx).unwrap(), second);
+        });
+    }
+}
