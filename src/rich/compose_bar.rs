@@ -26,17 +26,18 @@ use std::ops::Range;
 use std::path::PathBuf;
 
 use gpui::{
-    actions, fill, point, prelude::*, px, relative, size, App, Bounds, ClipboardEntry,
+    actions, fill, point, prelude::*, px, relative, size, AnyElement, App, Bounds, ClipboardEntry,
     ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler, EntityInputHandler,
     EventEmitter, ExternalPaths, FocusHandle, Focusable, GlobalElementId, KeyDownEvent, LayoutId,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, PathPromptOptions,
-    Pixels, ShapedLine, SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window,
+    Pixels, ShapedLine, SharedString, Style, Task, TextRun, UTF16Selection, UnderlineStyle, Window,
 };
 use tracing::warn;
 use unicode_segmentation::UnicodeSegmentation;
 use uuid::Uuid;
 
 use super::attachments::{self, Attachment};
+use super::completion::{self, Asked, Choice, Command};
 use super::composer_model::{AttachmentChip, AttachmentKind, AttachmentState};
 
 // ── Actions ───────────────────────────────────────────────────────
@@ -118,6 +119,7 @@ pub struct ComposeBar {
     selection_reversed: bool,
     /// IME composition range.
     marked_range: Option<Range<usize>>,
+    completion: Completion,
     /// Room below the box.
     clearance: f32,
     /// Layout state populated by the TextElement during paint.
@@ -179,6 +181,8 @@ impl ComposeBar {
     }
 
     pub fn new(cx: &mut Context<Self>, font_size: f32, session_id: String) -> Self {
+        // Every change to the text or the cursor notifies.
+        cx.observe_self(Self::update_choices).detach();
         Self {
             focus_handle: cx.focus_handle(),
             content: String::new(),
@@ -196,6 +200,7 @@ impl ComposeBar {
             attachment_failures: Vec::new(),
             attachment_error: None,
             clearance: 28.0,
+            completion: Completion::default(),
             pasted_chunks: Vec::new(),
             next_paste_id: 0,
             attachments_enabled: true,
@@ -214,6 +219,178 @@ impl ComposeBar {
     pub fn above_a_line(mut self) -> Self {
         self.clearance = 6.0;
         self
+    }
+
+    /// The commands `/` offers.
+    pub fn set_commands(&mut self, commands: Vec<Command>) {
+        self.completion.commands = commands;
+    }
+
+    /// The folder whose files `@` offers.
+    pub fn set_files_root(&mut self, root: std::path::PathBuf) {
+        self.completion.root = Some(root);
+    }
+
+    /// Follow what is typed. Runs after every change to the box.
+    fn update_choices(&mut self, cx: &mut Context<Self>) {
+        let cursor = self.selected_range.is_empty() && self.marked_range.is_none();
+        let asked = cursor
+            .then(|| completion::asked(&self.content, self.cursor_offset()))
+            .flatten();
+        let completion = &mut self.completion;
+        if asked == completion.asked {
+            return;
+        }
+        // Escape closes the list for the word it was about.
+        let start = |asked: &Option<Asked>| asked.as_ref().map(|a| (a.kind, a.range.start));
+        if start(&asked) != start(&completion.asked) {
+            completion.dismissed = false;
+            completion.choices.clear();
+        }
+        completion.asked = asked.clone();
+        completion.at = 0;
+        completion.looking = None;
+        cx.notify();
+        let Some(asked) = asked else {
+            completion.choices.clear();
+            completion.files = None;
+            return;
+        };
+        match asked.kind {
+            completion::Kind::Command => {
+                completion.choices = completion::commands(&asked.query, &completion.commands);
+            }
+            completion::Kind::File => {
+                let Some(root) = completion.root.clone() else {
+                    return;
+                };
+                // Listed once for each `@`, so a new file is there next time.
+                let known = completion.files.clone();
+                completion.looking = Some(cx.spawn(async move |this, cx| {
+                    let found = cx.background_executor().spawn(async move {
+                        let files = known
+                            .unwrap_or_else(|| std::sync::Arc::new(completion::list_files(&root)));
+                        (completion::files(&asked.query, &files), files)
+                    });
+                    let (choices, files) = found.await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.completion.choices = choices;
+                        this.completion.files = Some(files);
+                        cx.notify();
+                    });
+                }));
+            }
+        }
+    }
+
+    fn choices(&self) -> &[Choice] {
+        if self.completion.dismissed {
+            &[]
+        } else {
+            &self.completion.choices
+        }
+    }
+
+    /// Move through an open list. `false` when none is open.
+    fn choose_next(&mut self, by: isize, cx: &mut Context<Self>) -> bool {
+        let count = self.choices().len() as isize;
+        if count == 0 {
+            return false;
+        }
+        self.completion.at = (self.completion.at as isize + by).rem_euclid(count) as usize;
+        cx.notify();
+        true
+    }
+
+    /// Put the chosen entry into the message. `false` when no list is open, or
+    /// when the entry is typed out already: Enter then sends it, unless `tab`.
+    fn accept_choice(&mut self, tab: bool, cx: &mut Context<Self>) -> bool {
+        let Some(choice) = self.choices().get(self.completion.at).cloned() else {
+            return false;
+        };
+        let Some(asked) = self.completion.asked.clone() else {
+            return false;
+        };
+        if !tab && self.content[asked.range.clone()] == choice.text {
+            return false;
+        }
+        let spaced = self.content[asked.range.end..].starts_with(char::is_whitespace);
+        let text = format!("{}{}", choice.text, if spaced { "" } else { " " });
+        self.selected_range = asked.range;
+        self.replace_selection(&text, cx);
+        true
+    }
+
+    fn dismiss_choices(&mut self, cx: &mut Context<Self>) -> bool {
+        let open = !self.choices().is_empty();
+        if open {
+            self.completion.dismissed = true;
+            cx.notify();
+        }
+        open
+    }
+
+    fn render_choices(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let choices = self.choices();
+        if choices.is_empty() {
+            return None;
+        }
+        let rows = choices.iter().enumerate().map(|(ix, choice)| {
+            let chosen = ix == self.completion.at;
+            gpui::div()
+                .id(("compose-choice", ix))
+                .flex()
+                .gap(px(12.0))
+                .px(px(12.0))
+                .py(px(4.0))
+                .cursor(CursorStyle::PointingHand)
+                .when(chosen, |row| row.bg(theme().bg_hover))
+                .child(
+                    gpui::div()
+                        .flex_shrink_0()
+                        .text_color(theme().text_primary)
+                        .child(choice.text.clone()),
+                )
+                .child(
+                    gpui::div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_color(theme().text_dim)
+                        .child(choice.about.clone()),
+                )
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this: &mut Self, _event, _window, cx| {
+                        cx.stop_propagation();
+                        this.completion.at = ix;
+                        this.accept_choice(true, cx);
+                    }),
+                )
+        });
+        let list = gpui::div()
+            .occlude()
+            .w_full()
+            .py(px(4.0))
+            .rounded(px(6.0))
+            .bg(theme().bg_surface)
+            .border_1()
+            .border_color(theme().border_default)
+            .shadow_lg()
+            .font_family(crate::theme::FONT_MONO)
+            .text_size(px(self.font_size - 1.0))
+            .children(rows);
+        // Above the box, over the end of the conversation.
+        let above = gpui::div()
+            .absolute()
+            .left(px(8.0))
+            .right(px(8.0))
+            .bottom(gpui::relative(1.0))
+            .pb(px(4.0))
+            .child(list);
+        Some(gpui::deferred(above).into_any_element())
     }
 
     /// Lock sending, saying why, or unlock with `None`. Typing still works,
@@ -413,11 +590,17 @@ impl ComposeBar {
     }
 
     fn cursor_up(&mut self, _: &CursorUp, _: &mut Window, cx: &mut Context<Self>) {
+        if self.choose_next(-1, cx) {
+            return;
+        }
         let target = self.cursor_up_offset();
         self.move_to(target, cx);
     }
 
     fn cursor_down(&mut self, _: &CursorDown, _: &mut Window, cx: &mut Context<Self>) {
+        if self.choose_next(1, cx) {
+            return;
+        }
         let target = self.cursor_down_offset();
         self.move_to(target, cx);
     }
@@ -604,7 +787,7 @@ impl ComposeBar {
 
     /// Enter. While an input method composes text, it ends that text instead.
     fn on_submit_key(&mut self, action: &Submit, window: &mut Window, cx: &mut Context<Self>) {
-        if self.marked_range.is_none() {
+        if self.marked_range.is_none() && !self.accept_choice(false, cx) {
             self.submit(action, window, cx);
         }
     }
@@ -1484,6 +1667,16 @@ impl Render for ComposeBar {
             .on_key_down(
                 cx.listener(|this: &mut Self, event: &KeyDownEvent, window, cx| {
                     let mods = &event.keystroke.modifiers;
+                    let taken = !mods.modified()
+                        && match event.keystroke.key.as_str() {
+                            "tab" => this.accept_choice(true, cx),
+                            "escape" => this.dismiss_choices(cx),
+                            _ => false,
+                        };
+                    if taken {
+                        cx.stop_propagation();
+                        return;
+                    }
                     if event.keystroke.key.as_str() == "enter" && mods.platform {
                         this.submit(&Submit, window, cx);
                         cx.stop_propagation();
@@ -1543,6 +1736,8 @@ impl Render for ComposeBar {
             .border_t_1()
             .border_color(with_alpha(theme().bg_hover, 0.5))
             .bg(theme().bg_sunken)
+            .relative()
+            .children(self.render_choices(cx))
             .flex()
             .gap(px(8.0))
             // The text starts level with Send, whatever the buttons' height.
@@ -1598,6 +1793,21 @@ fn attachment_kind_for(path: &std::path::Path) -> AttachmentKind {
     }
 }
 
+/// The list that `/` and `@` open.
+#[derive(Default)]
+struct Completion {
+    commands: Vec<Command>,
+    root: Option<PathBuf>,
+    asked: Option<Asked>,
+    choices: Vec<Choice>,
+    /// The chosen one.
+    at: usize,
+    /// Closed with Escape, until another word asks.
+    dismissed: bool,
+    files: Option<std::sync::Arc<Vec<String>>>,
+    looking: Option<Task<()>>,
+}
+
 fn expand_paste_tokens(content: &str, chunks: &[PastedChunk]) -> String {
     // Fast path: no chunks tracked → no substitution possible.
     if chunks.is_empty() {
@@ -1635,6 +1845,78 @@ fn expand_paste_tokens(content: &str, chunks: &[PastedChunk]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn a_list_takes_the_keys_only_while_it_is_open(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            for command in crate::commands::COMMANDS {
+                for key in command.default_keys {
+                    cx.bind_keys([command.binding(key, command.context)]);
+                }
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("oven.md"), "x").unwrap();
+        let (bar, cx) = cx.add_window_view(|_, cx| {
+            let mut bar = ComposeBar::new(cx, 13.0, String::new());
+            bar.set_commands(completion::built_in().collect());
+            bar.set_files_root(dir.path().into());
+            bar
+        });
+        let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let log = sent.clone();
+        cx.update(|window, cx| {
+            let focus = bar.read(cx).focus_handle.clone();
+            window.focus(&focus, cx);
+            cx.subscribe(&bar, move |_, event: &ComposeBarEvent, _| match event {
+                ComposeBarEvent::Submit { text, .. } => log.borrow_mut().push(text.clone()),
+            })
+            .detach();
+        });
+        let content =
+            |cx: &mut gpui::VisualTestContext| bar.read_with(cx, |b, _| b.content.clone());
+
+        cx.simulate_input("/comp");
+        cx.simulate_keystrokes("enter");
+        assert_eq!(content(cx), "/compact ", "Enter took the first choice");
+        assert!(sent.borrow().is_empty());
+        cx.simulate_keystrokes("enter");
+        assert_eq!(*sent.borrow(), ["/compact"]);
+
+        // Typed out in full, one Enter sends it.
+        cx.simulate_input("/compact");
+        cx.simulate_keystrokes("enter");
+        assert_eq!(sent.borrow().len(), 2);
+
+        cx.simulate_input("/c");
+        let first = bar.read_with(cx, |b, _| b.choices()[0].text.clone());
+        cx.simulate_keystrokes("down");
+        cx.simulate_keystrokes("tab");
+        assert_ne!(content(cx).trim(), first);
+        bar.update(cx, |b, cx| {
+            b.content.clear();
+            b.selected_range = 0..0;
+            cx.notify();
+        });
+
+        cx.simulate_input("/zebra");
+        cx.simulate_keystrokes("enter");
+        assert_eq!(sent.borrow().last().unwrap(), "/zebra", "nothing to choose");
+
+        cx.simulate_input("/comp");
+        cx.simulate_keystrokes("escape");
+        cx.simulate_keystrokes("enter");
+        assert_eq!(
+            sent.borrow().last().unwrap(),
+            "/comp",
+            "closed, Enter sends"
+        );
+
+        cx.simulate_input("read @ov");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("tab");
+        assert_eq!(content(cx), "read @oven.md ");
+    }
 
     #[gpui::test]
     fn enter_sends_and_shift_enter_adds_a_line(cx: &mut gpui::TestAppContext) {

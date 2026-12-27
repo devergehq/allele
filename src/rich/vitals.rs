@@ -4,6 +4,7 @@
 
 use gpui::*;
 
+use super::completion::{read_listing, Command};
 use super::rich_view::RichView;
 use crate::theme::theme;
 
@@ -17,6 +18,8 @@ pub struct Vitals {
     pub context: Option<u64>,
     /// As Claude Code names it: "auto", "plan".
     pub mode: Option<String>,
+    /// The skills and custom commands it can use.
+    pub commands: Vec<Command>,
 }
 
 #[derive(serde::Deserialize)]
@@ -28,6 +31,17 @@ struct Line {
     session_id: Option<String>,
     permission_mode: Option<String>,
     message: Option<Message>,
+    attachment: Option<Attachment>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum Attachment {
+    SkillListing {
+        content: String,
+    },
+    #[serde(other)]
+    Other,
 }
 
 /// Any part can be of another shape in a line that isn't Claude's.
@@ -45,7 +59,8 @@ impl Vitals {
     /// What one line of the main transcript says.
     pub fn read(line: &str) -> Option<Self> {
         // Most lines say nothing new, and some are megabytes long.
-        if !line.contains("\"usage\"") && !line.contains("\"permissionMode\"") {
+        let news = ["\"usage\"", "\"permissionMode\"", "\"skill_listing\""];
+        if !news.iter().any(|key| line.contains(key)) {
             return None;
         }
         let line: Line = serde_json::from_str(line).ok()?;
@@ -73,6 +88,9 @@ impl Vitals {
                 });
             }
         }
+        if let Some(Attachment::SkillListing { content }) = line.attachment {
+            vitals.commands = read_listing(&content);
+        }
         Some(vitals)
     }
 
@@ -84,12 +102,20 @@ impl Vitals {
             session_id,
             context,
             mode,
+            commands,
         } = newer;
         self.model = model.or(self.model.take());
         self.branch = branch.or(self.branch.take());
         self.session_id = session_id.or(self.session_id.take());
         self.context = context.or(self.context);
         self.mode = mode.or(self.mode.take());
+        // A later list can hold only what is new.
+        for command in commands {
+            match self.commands.iter_mut().find(|c| c.name == command.name) {
+                Some(known) => *known = command,
+                None => self.commands.push(command),
+            }
+        }
     }
 
     /// `window` is how many tokens fit, when Claude Code has said.
@@ -253,6 +279,19 @@ mod tests {
         assert_eq!(now.mode.as_deref(), Some("plan"));
         assert_eq!(now.branch.as_deref(), Some("main"));
         assert_eq!(now.model.as_deref(), Some("claude-opus-5-6"));
+    }
+
+    #[test]
+    fn a_later_skill_list_adds_to_the_first() {
+        let list = |skills: &str| {
+            let attachment = serde_json::json!({ "type": "skill_listing", "content": skills });
+            let line = serde_json::json!({ "type": "attachment", "attachment": attachment });
+            Vitals::read(&line.to_string()).unwrap()
+        };
+        let mut now = list("- a: One.\n- b: Two.");
+        now.update(list("- b: Two again.\n- c: Three."));
+        let known: Vec<_> = now.commands.iter().map(|c| c.about.as_str()).collect();
+        assert_eq!(known, ["One.", "Two again.", "Three."]);
     }
 
     #[test]

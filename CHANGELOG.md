@@ -23,6 +23,19 @@ Changes on `master` awaiting the next tagged release.
   notices the session got. Behind it, the Floor view lists what they led to, what
   the session posted, and the notices that needed nothing, each with the session's
   reply. It never alerts you. Its posts need the next release of the Floor.
+- **The Session tab says that Claude is working, and on what** (DEV-1930), with the
+  time and a Stop button. Replies show up while Claude writes them (DEV-1931).
+- **Model, branch, session id, context used and permission mode** below the message
+  box (DEV-1933). Click the id to copy it.
+- **`/` and `@` in the message box** (DEV-1934) offer the session's commands and
+  skills, and the workspace's files. A command that opens a menu brings the Claude tab
+  to the front.
+- **Pictures open in your image app** (DEV-1937), or in Finder with a right click.
+
+### Changed
+- **Enter sends a message, and Shift+Enter adds a line** (DEV-1932), as in Claude
+  Code. Cmd+Enter still sends.
+- **Claude's thinking is open** (DEV-1936), and quieter than its replies.
 
 ## [0.18.0] - 2026-12-27
 

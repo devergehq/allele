@@ -78,7 +78,7 @@ impl AppState {
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { crate::reader::palette::collect_files_result(&root) })
+                .spawn(async move { crate::file_search::collect_files_result(&root) })
                 .await;
             let _ = this.update(cx, |this: &mut Self, cx| {
                 if this.file_index.generation != generation {

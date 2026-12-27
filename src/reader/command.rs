@@ -111,7 +111,7 @@ impl AppState {
                 .enumerate()
                 .filter_map(|(i, c)| {
                     let hay = format!("{} {}", c.title, c.keywords).to_lowercase();
-                    super::palette::fuzzy_score(&query, &hay).map(|s| (s, i))
+                    crate::file_search::fuzzy_score(&query, &hay).map(|s| (s, i))
                 })
                 .collect();
             scored.sort_by(|a, b| b.0.cmp(&a.0));
