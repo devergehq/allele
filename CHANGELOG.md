@@ -23,6 +23,8 @@ Changes on `master` awaiting the next tagged release.
 ### Changed
 - **Images pasted into the Session tab are numbered and show a preview** (DEV-1959).
   Claude gets the same numbers, so "look at Image 2" means the same to both of you.
+- **Pasted messages show without tags in the Session tab** (DEV-1962). Claude Code
+  puts `pasted_content` tags around pasted text for Claude; they are no longer shown.
 
 ## [0.20.0] - 2026-12-27
 
