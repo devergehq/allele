@@ -84,6 +84,7 @@ pub(crate) fn read_into(view: &Entity<RichView>, source: Source, cx: &mut App) -
                             for event in some {
                                 match event {
                                     TranscriptEvent::Rich(event) => view.apply_event(event, cx),
+                                    TranscriptEvent::Vitals(now) => view.set_vitals(now, cx),
                                     TranscriptEvent::UserPrompt(prompt) => {
                                         view.push_user_prompt(prompt, cx)
                                     }
@@ -250,6 +251,7 @@ fn add(conversation: &mut Conversation, events: Vec<TranscriptEvent>) {
     for event in events {
         match event {
             TranscriptEvent::Rich(event) => conversation.apply_event(event),
+            TranscriptEvent::Vitals(now) => conversation.vitals = now,
             TranscriptEvent::UserPrompt(prompt) => conversation.push_user_prompt(prompt),
         }
     }

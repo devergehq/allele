@@ -108,6 +108,10 @@ pub struct RichView {
     search_pos: usize,
     /// What the session is doing, drawn above the compose bar.
     working: Option<Working>,
+    /// How many tokens fit in the session's context, once Claude Code said.
+    context_window: Option<u64>,
+    /// The session id was just copied, and the line says so.
+    copied: Option<Task<()>>,
     /// Draw the compose bar under the feed. Off where the parent draws its
     /// own below other parts (the remote conversation view, DEV-1272).
     compose_visible: bool,
@@ -142,7 +146,8 @@ impl RichView {
     ) -> Self {
         let focus_handle = cx.focus_handle();
 
-        let compose_bar = cx.new(|cx| ComposeBar::new(cx, font_size, session_id.clone()));
+        let compose_bar =
+            cx.new(|cx| ComposeBar::new(cx, font_size, session_id.clone()).above_a_line());
 
         // Re-emit compose bar submits upward so the parent can route to
         // the PTY. The view never writes to `claude`'s stdin directly.
@@ -189,6 +194,8 @@ impl RichView {
             agent_label: agent_display_name(agent_kind).into(),
             busy: false,
             working: None,
+            context_window: None,
+            copied: None,
             list_state,
             last_jump_seq: None,
             unread: UnreadTracker::new(),
@@ -352,6 +359,38 @@ impl RichView {
             self.working = working;
             cx.notify();
         }
+    }
+
+    pub fn set_vitals(&mut self, now: super::vitals::Vitals, cx: &mut Context<Self>) {
+        self.conversation.vitals = now;
+        cx.notify();
+    }
+
+    pub fn set_context_window(&mut self, tokens: Option<u64>, cx: &mut Context<Self>) {
+        if self.context_window != tokens {
+            self.context_window = tokens;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn say_copied(&mut self, cx: &mut Context<Self>) {
+        self.copied = Some(cx.spawn(async move |this, cx| {
+            let shown_for = std::time::Duration::from_millis(1500);
+            cx.background_executor().timer(shown_for).await;
+            let _ = this.update(cx, |this, cx| {
+                this.copied = None;
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn render_vitals(&self, cx: &mut Context<Self>) -> Div {
+        let vitals = &self.conversation.vitals;
+        let line = vitals.render(self.context_window, self.font_size, cx);
+        line.when(self.copied.is_some(), |line| {
+            line.child(div().text_color(theme().ready).child("Copied"))
+        })
     }
 
     fn render_working(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -700,7 +739,10 @@ impl Render for RichView {
                     ),
                 )
                 .children(self.render_working(cx))
-                .when(self.compose_visible, |d| d.child(self.compose_bar.clone()));
+                .when(self.compose_visible, |d| {
+                    d.child(self.compose_bar.clone())
+                        .child(self.render_vitals(cx))
+                });
         }
 
         // DEV-76: baseline the "since last viewed" tracker on the first render
@@ -751,7 +793,10 @@ impl Render for RichView {
                     .child(scrollbar),
             )
             .children(self.render_working(cx))
-            .when(self.compose_visible, |d| d.child(self.compose_bar.clone()))
+            .when(self.compose_visible, |d| {
+                d.child(self.compose_bar.clone())
+                    .child(self.render_vitals(cx))
+            })
     }
 }
 

@@ -353,6 +353,7 @@ impl ConversationPane {
             for event in events {
                 match event {
                     TranscriptEvent::Rich(event) => rv.apply_event(event, cx),
+                    TranscriptEvent::Vitals(now) => rv.set_vitals(now, cx),
                     TranscriptEvent::UserPrompt(prompt) => {
                         // Nothing answers this one.
                         let interrupted = prompt.text.starts_with(crate::interrupted::MARKER);

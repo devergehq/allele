@@ -118,6 +118,8 @@ pub struct ComposeBar {
     selection_reversed: bool,
     /// IME composition range.
     marked_range: Option<Range<usize>>,
+    /// Room below the box.
+    clearance: f32,
     /// Layout state populated by the TextElement during paint.
     last_layout: Option<MultilineLayout>,
     last_bounds: Option<Bounds<Pixels>>,
@@ -193,6 +195,7 @@ impl ComposeBar {
             attachments: Vec::new(),
             attachment_failures: Vec::new(),
             attachment_error: None,
+            clearance: 28.0,
             pasted_chunks: Vec::new(),
             next_paste_id: 0,
             attachments_enabled: true,
@@ -203,6 +206,13 @@ impl ComposeBar {
     /// No attaching: no 📎 button, dropped files and pasted images ignored.
     pub fn without_attachments(mut self) -> Self {
         self.attachments_enabled = false;
+        self
+    }
+
+    /// For a parent that draws a line of its own below: that line is what
+    /// keeps the box clear of the window's edge.
+    pub fn above_a_line(mut self) -> Self {
+        self.clearance = 6.0;
         self
     }
 
@@ -1529,7 +1539,7 @@ impl Render for ComposeBar {
             .flex_shrink_0()
             .p(px(8.0))
             // Clear of the window's edge (DEV-1932).
-            .pb(px(28.0))
+            .pb(px(self.clearance))
             .border_t_1()
             .border_color(with_alpha(theme().bg_hover, 0.5))
             .bg(theme().bg_sunken)
