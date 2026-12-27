@@ -1080,4 +1080,49 @@ mod tests {
             assert_ne!(state.ensure_rich_view(cx).unwrap(), second);
         });
     }
+
+    #[gpui::test]
+    fn an_unsent_message_waits_in_its_own_session(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let fx = two_sessions(cx);
+        const SECOND: SessionCursor = SessionCursor {
+            project_idx: 0,
+            session_idx: 1,
+        };
+        fx.update(cx, |state, window, cx| {
+            let message_box = |state: &mut AppState, at, cx: &mut Context<AppState>| {
+                state.active = Some(at);
+                let view = state.ensure_rich_view(cx).unwrap();
+                view.read(cx).compose_bar().clone()
+            };
+            let unsent = |state: &mut AppState, at, cx: &mut Context<AppState>| {
+                message_box(state, at, cx).read(cx).unsent()
+            };
+            let empty = (String::new(), 0);
+            let picture = std::path::Path::new("/nowhere/loaf.png");
+
+            message_box(state, FIRST, cx).update(cx, |b, cx| {
+                b.write_for_test("How is this loaf?", picture, cx)
+            });
+            assert_eq!(unsent(state, SECOND, cx), empty, "not in another session");
+            message_box(state, SECOND, cx)
+                .update(cx, |b, cx| b.write_for_test("And this?", picture, cx));
+            let first = ("How is this loaf?".to_string(), 1);
+            assert_eq!(unsent(state, FIRST, cx), first, "still there");
+
+            // Another conversation in the same session, as after /clear.
+            state.projects[0].sessions[0].claude_session_id = Some("later".into());
+            assert_eq!(unsent(state, FIRST, cx), first, "still there after /clear");
+
+            message_box(state, FIRST, cx).update(cx, |b, cx| b.send_for_test(window, cx));
+            assert_eq!(unsent(state, FIRST, cx), empty, "sent");
+            assert_eq!(unsent(state, SECOND, cx), ("And this?".to_string(), 1));
+
+            // A session that is gone takes its message with it.
+            state.projects[0].sessions.remove(0);
+            state.rich.shows = None;
+            unsent(state, FIRST, cx);
+            assert_eq!(state.rich.message_boxes.len(), 1);
+        });
+    }
 }

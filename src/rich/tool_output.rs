@@ -273,6 +273,12 @@ impl Asset for DecodeScaled {
     }
 }
 
+/// `picture`, decoded no larger than `bounds`.
+pub(super) fn scaled(picture: Arc<Picture>, bounds: (f32, f32)) -> Img {
+    let source = Scaled::new(picture, bounds);
+    img(move |window: &mut Window, cx: &mut App| window.use_asset::<DecodeScaled>(&source, cx))
+}
+
 fn unreadable(why: &'static str, font_size: f32) -> Div {
     div()
         .text_color(theme().text_faint)
@@ -305,7 +311,6 @@ pub(super) fn render_pictures(
             }
         };
         let (width, height) = fit(picture.width, picture.height, THUMBNAIL);
-        let source = Scaled::new(picture.clone(), THUMBNAIL);
         let same = picture.clone();
         row = row.child(
             div()
@@ -320,16 +325,14 @@ pub(super) fn render_pictures(
                     place
                 })
                 .child(
-                    img(move |window: &mut Window, cx: &mut App| {
-                        window.use_asset::<DecodeScaled>(&source, cx)
-                    })
-                    .size_full()
-                    .object_fit(ObjectFit::ScaleDown)
-                    .rounded(px(4.0))
-                    .with_fallback(move || {
-                        unreadable("Picture not shown: it could not be read", font_size)
-                            .into_any_element()
-                    }),
+                    scaled(picture.clone(), THUMBNAIL)
+                        .size_full()
+                        .object_fit(ObjectFit::ScaleDown)
+                        .rounded(px(4.0))
+                        .with_fallback(move || {
+                            unreadable("Picture not shown: it could not be read", font_size)
+                                .into_any_element()
+                        }),
                 )
                 .on_mouse_down(
                     MouseButton::Left,
