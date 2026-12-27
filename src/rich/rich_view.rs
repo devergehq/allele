@@ -340,6 +340,22 @@ impl RichView {
         self.conversation.document.agent_status()
     }
 
+    /// What came of each notice from the Floor, oldest first.
+    pub fn floor_came(&self) -> Vec<super::document::Came> {
+        self.conversation.document.floor_came()
+    }
+
+    /// Every notice from the Floor with the reply to it, oldest first.
+    pub fn floor_notices(&self) -> Vec<super::document::FloorNotice> {
+        self.conversation.document.floor_notices()
+    }
+
+    /// Bring a block of the conversation into view.
+    pub fn show_block(&mut self, id: BlockId, cx: &mut Context<Self>) {
+        self.scroll_to_seq(id);
+        cx.notify();
+    }
+
     /// Counts of navigable points, for the navigation strip.
     #[allow(dead_code)]
     pub fn nav_counts(&self) -> NavCounts {

@@ -4,6 +4,7 @@
 //! The panel asks the tools about the session it shows and only while it is
 //! shown. What it draws comes from [`made`], which knows nothing about windows.
 
+mod floor;
 pub(crate) mod made;
 mod now;
 
@@ -15,6 +16,7 @@ use gpui::*;
 use crate::app_state::{AppState, MainTab};
 use crate::catch_up::facts::WantsNow;
 use crate::decisions::{ago, Decision};
+use crate::rich::document::{BlockId, FloorNotice};
 use crate::text_input::{TextInput, TextInputEvent};
 use crate::theme::{theme, FONT_UI};
 use made::{Asked, Opens, Row, Tone};
@@ -31,10 +33,31 @@ pub(crate) struct SessionPanelState {
     /// Whether an answer to `asked` is on its way.
     waiting: bool,
     /// The answer, and the session it is about.
-    made: Option<(String, Vec<Row>)>,
+    made: Option<(String, Vec<Row>, floor::Posts)>,
+    view: View,
+    /// What is unfolded in the Floor view, and for which session.
+    unfolded: Option<(String, Unfolded)>,
     /// The purpose being typed, and the session it is for.
     typing: Option<(String, Entity<TextInput>)>,
 }
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum View {
+    #[default]
+    Now,
+    Floor,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct Unfolded {
+    /// The notice shown in full.
+    notice: Option<BlockId>,
+    /// Whether all notices with nothing to do are listed.
+    all: bool,
+}
+
+/// How many notices with nothing to do are listed before "Show more".
+const FEW: usize = 8;
 
 /// Whether to ask now.
 fn due(last: Option<&(Asked, Instant)>, waiting: bool, asking: &Asked, now: Instant) -> bool {
@@ -113,28 +136,28 @@ impl AppState {
         panel.waiting = true;
         self.refresh_changes(cx);
         cx.spawn(async move |this, cx| {
-            let (asked, rows) = cx
+            let (asked, (rows, posts)) = cx
                 .background_executor()
                 .spawn(async move {
-                    let rows = made::gather(&asking);
-                    (asking, rows)
+                    let made = made::gather(&asking);
+                    (asking, made)
                 })
                 .await;
             let _ = this.update(cx, |this: &mut Self, cx| {
-                this.session_panel_answered(asked, rows);
+                this.session_panel_answered(asked, rows, posts);
                 cx.notify();
             });
         })
         .detach();
     }
 
-    fn session_panel_answered(&mut self, asked: Asked, rows: Vec<Row>) {
+    fn session_panel_answered(&mut self, asked: Asked, rows: Vec<Row>, posts: floor::Posts) {
         let panel = &mut self.session_panel;
         // Another session, or another pull request, has been asked about
         // since: that answer is the one to show.
         if panel.asked.as_ref().is_some_and(|(last, _)| *last == asked) {
             panel.waiting = false;
-            panel.made = Some((asked.session_id, rows));
+            panel.made = Some((asked.session_id, rows, posts));
         }
     }
 
@@ -173,10 +196,31 @@ impl AppState {
             asks.push(render_question(&question, cx));
         }
 
-        let frame = self
-            .active
-            .and_then(|at| self.rich_view_at(at))
-            .and_then(|view| view.read(cx).agent_status().cloned());
+        let made = self.session_panel.made.as_ref();
+        let made = made.filter(|(id, ..)| *id == session_id);
+        let view = self.active.and_then(|at| self.rich_view_at(at));
+        let told = view.as_ref().map(|view| view.read(cx).floor_came());
+        let line = made.and_then(|(.., posts)| floor::line(&told.unwrap_or_default(), posts));
+        // Until the Floor has answered for this session, stay where the user is.
+        let on_floor = self.session_panel.view == View::Floor && (line.is_some() || made.is_none());
+        let tabs = (on_floor || line.is_some()).then(|| render_tabs(on_floor, cx));
+        if on_floor {
+            let notices = view.map(|view| view.read(cx).floor_notices());
+            let posts = made.map(|(.., posts)| posts.clone());
+            let unfolded = self.session_panel.unfolded.as_ref();
+            let unfolded = unfolded.filter(|(id, _)| *id == session_id);
+            let unfolded = unfolded.map(|(_, u)| *u).unwrap_or_default();
+            let groups = render_floor(notices.unwrap_or_default(), posts, unfolded, cx);
+            return Some(
+                panel()
+                    .children(tabs)
+                    .children(asks)
+                    .children(groups)
+                    .into_any_element(),
+            );
+        }
+
+        let frame = view.and_then(|view| view.read(cx).agent_status().cloned());
         let typed = session.purpose.as_deref();
         let purpose = now::purpose(typed, frame.as_ref());
         let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
@@ -189,9 +233,7 @@ impl AppState {
             None => purpose.map(|purpose| render_purpose(purpose, cx)),
         };
 
-        let made = self.session_panel.made.as_ref();
-        let made = made.filter(|(id, _)| *id == session_id);
-        let mut rows: Vec<Row> = made.map(|(_, rows)| rows.clone()).unwrap_or_default();
+        let mut rows: Vec<Row> = made.map(|(_, rows, _)| rows.clone()).unwrap_or_default();
         if self.changes.repo_dir == clone {
             // Under the pull requests, as in the design.
             let at = rows.iter().take_while(|r| r.label.contains("ull request"));
@@ -205,17 +247,8 @@ impl AppState {
         };
 
         Some(
-            div()
-                .id("session-panel")
-                .w(px(WIDTH))
-                .h_full()
-                .flex_shrink_0()
-                .overflow_y_scroll()
-                .bg(theme().bg_surface)
-                .border_l_1()
-                .border_color(theme().border_subtle)
-                .font_family(FONT_UI)
-                .text_size(px(12.0))
+            panel()
+                .children(tabs)
                 .children(asks)
                 .children(purpose)
                 .children(now.map(render_now))
@@ -229,8 +262,21 @@ impl AppState {
                         )
                         .children(note.map(|note| div().text_color(theme().text_dim).child(note))),
                 )
+                .children(line.map(|line| render_floor_line(line, cx)))
                 .into_any_element(),
         )
+    }
+
+    /// Change what is unfolded in the Floor view of the active session.
+    fn unfold(&mut self, change: impl FnOnce(&mut Unfolded), cx: &mut Context<Self>) {
+        let Some(id) = self.active_session().map(|s| s.id.clone()) else {
+            return;
+        };
+        let now = self.session_panel.unfolded.take();
+        let mut now = now.filter(|(of, _)| *of == id).unwrap_or_default().1;
+        change(&mut now);
+        self.session_panel.unfolded = Some((id, now));
+        cx.notify();
     }
 
     /// Let the user type what the active session is for.
@@ -335,6 +381,211 @@ impl AppState {
 }
 
 // ── Pieces ───────────────────────────────────────────────────────
+
+fn panel() -> Stateful<Div> {
+    div()
+        .id("session-panel")
+        .w(px(WIDTH))
+        .h_full()
+        .flex_shrink_0()
+        .overflow_y_scroll()
+        .bg(theme().bg_surface)
+        .border_l_1()
+        .border_color(theme().border_subtle)
+        .font_family(FONT_UI)
+        .text_size(px(12.0))
+}
+
+fn render_tabs(on_floor: bool, cx: &mut Context<AppState>) -> AnyElement {
+    let tab = |id, label, view: View, on: bool, cx: &mut Context<AppState>| {
+        link(id, label, cx, move |this, _w, cx| {
+            this.session_panel.view = view;
+            cx.notify();
+        })
+        .px(px(8.0))
+        .py(px(4.0))
+        .rounded(px(6.0))
+        .when(on, |d| {
+            d.bg(theme().bg_raised).text_color(theme().text_primary)
+        })
+    };
+    div()
+        .w_full()
+        .px(px(8.0))
+        .py(px(6.0))
+        .flex()
+        .flex_row()
+        .gap(px(4.0))
+        .border_b_1()
+        .border_color(theme().border_subtle)
+        .child(tab("panel-tab-now", "Now", View::Now, !on_floor, cx))
+        .child(tab("panel-tab-floor", "Floor", View::Floor, on_floor, cx))
+        .into_any_element()
+}
+
+/// Quiet on purpose: the Floor never asks the user for anything.
+fn render_floor_line(line: String, cx: &mut Context<AppState>) -> AnyElement {
+    let open = link("panel-floor-line", "", cx, |this, _w, cx| {
+        this.session_panel.view = View::Floor;
+        cx.notify();
+    });
+    let heading = heading("Floor", theme().text_secondary);
+    open.child(
+        section()
+            .child(heading)
+            .child(wrapped(line, theme().text_dim)),
+    )
+    .into_any_element()
+}
+
+fn render_floor(
+    notices: Vec<FloorNotice>,
+    posts: Option<floor::Posts>,
+    unfolded: Unfolded,
+    cx: &mut Context<AppState>,
+) -> Vec<AnyElement> {
+    let [led, during, idle] = floor::groups(notices);
+    let mut groups = Vec::new();
+    let count = |n: u64| div().text_color(theme().text_dim).child(n.to_string());
+    for (name, group) in [
+        ("Led to something", led),
+        ("Arrived during other work", during),
+    ] {
+        if !group.is_empty() {
+            let head = heading_row(name, count(group.len() as u64));
+            let rows = group.into_iter().map(|notice| {
+                let id = notice.id;
+                notice_row(&notice, theme().text_primary)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this: &mut AppState, _e, _w, cx| {
+                            let view = this.active.and_then(|at| this.rich_view_at(at));
+                            if let Some(view) = view {
+                                view.update(cx, |view, cx| view.show_block(id, cx));
+                            }
+                        }),
+                    )
+                    .into_any_element()
+            });
+            groups.push(
+                section()
+                    .child(head)
+                    .children(rows.collect::<Vec<_>>())
+                    .into_any_element(),
+            );
+        }
+    }
+    let posted = "Posted by this session";
+    groups.extend(
+        match posts {
+            None => Some(section().child(wrapped("Checking…".into(), theme().text_dim))),
+            Some(floor::Posts::Unreadable(why)) => Some(
+                section()
+                    .child(heading(posted, theme().text_secondary))
+                    .child(wrapped(format!("Not shown: {why}"), theme().text_dim)),
+            ),
+            Some(floor::Posts::Known { count: all, newest }) if all > 0 => {
+                let earlier = all.saturating_sub(newest.len() as u64);
+                let rows = newest.into_iter().map(|post| {
+                    let text = format!("{} #{}: {}", post.kind, post.id, post.body);
+                    wrapped(text, theme().text_primary).line_clamp(3)
+                });
+                Some(
+                    section()
+                        .child(heading_row(posted, count(all)))
+                        .children(rows)
+                        .when(earlier > 0, |d| {
+                            d.child(wrapped(format!("And {earlier} earlier"), theme().text_dim))
+                        }),
+                )
+            }
+            Some(_) => None,
+        }
+        .map(|section| section.into_any_element()),
+    );
+    if !idle.is_empty() {
+        let hidden = if unfolded.all {
+            0
+        } else {
+            idle.len().saturating_sub(FEW)
+        };
+        let shown = idle.len() - hidden;
+        let head = heading_row("Read, nothing to do", count(idle.len() as u64));
+        let rows: Vec<_> = idle
+            .into_iter()
+            .take(shown)
+            .map(|notice| render_idle(notice, unfolded.notice, cx))
+            .collect();
+        let more = (hidden > 0).then(|| {
+            link("panel-floor-more", "", cx, |this, _w, cx| {
+                this.unfold(|now| now.all = true, cx);
+            })
+            .text_color(theme().accent)
+            .child(format!("Show {hidden} more"))
+        });
+        groups.push(
+            section()
+                .child(head)
+                .children(rows)
+                .children(more)
+                .into_any_element(),
+        );
+    }
+    groups
+}
+
+fn notice_row(notice: &FloorNotice, colour: Hsla) -> Stateful<Div> {
+    div()
+        .id(("panel-notice", notice.id))
+        .w_full()
+        .cursor_pointer()
+        .hover(|s| s.bg(theme().bg_hover))
+        .child(wrapped(floor::gist(&notice.notice), colour).line_clamp(2))
+}
+
+/// A notice that is not in the conversation. A click shows it in full, with
+/// what the session said to it.
+fn render_idle(
+    notice: FloorNotice,
+    open: Option<BlockId>,
+    cx: &mut Context<AppState>,
+) -> AnyElement {
+    let id = notice.id;
+    let open = open == Some(id);
+    let reply = if notice.reply.is_empty() {
+        "No reply.".to_string()
+    } else {
+        notice.reply.clone()
+    };
+    let row = notice_row(&notice, theme().text_dim).on_mouse_down(
+        MouseButton::Left,
+        cx.listener(move |this: &mut AppState, _e, _w, cx| {
+            this.unfold(|now| now.notice = (!open).then_some(id), cx);
+        }),
+    );
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .child(row)
+        .when(open, |d| {
+            d.child(
+                div()
+                    .w_full()
+                    .p(px(8.0))
+                    .rounded(px(6.0))
+                    .bg(theme().bg_sunken)
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .child(wrapped(notice.notice, theme().text_secondary))
+                    .child(heading("The session's reply", theme().text_secondary))
+                    .child(wrapped(reply, theme().text_primary)),
+            )
+        })
+        .into_any_element()
+}
 
 fn section() -> Div {
     div()
@@ -652,6 +903,8 @@ mod tests {
         }
     }
 
+    const NONE: super::floor::Posts = super::floor::Posts::NotInstalled;
+
     fn row(value: &str) -> Row {
         Row {
             label: "Pull request 1".into(),
@@ -688,11 +941,11 @@ mod tests {
         fx.update(cx, |state, _w, _cx| {
             state.session_panel.asked = Some((asked("b", 0), Instant::now()));
             state.session_panel.waiting = true;
-            state.session_panel_answered(asked("a", 0), vec![row("Merged")]);
+            state.session_panel_answered(asked("a", 0), vec![row("Merged")], NONE);
             assert!(state.session_panel.made.is_none());
             assert!(state.session_panel.waiting);
-            state.session_panel_answered(asked("b", 0), vec![row("Closed")]);
-            let (id, rows) = state.session_panel.made.as_ref().unwrap();
+            state.session_panel_answered(asked("b", 0), vec![row("Closed")], NONE);
+            let (id, rows, _) = state.session_panel.made.as_ref().unwrap();
             assert_eq!((id.as_str(), rows[0].value.as_str()), ("b", "Closed"));
         });
     }
