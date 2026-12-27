@@ -23,6 +23,7 @@ use gpui::{Action, KeyBinding};
 
 use crate::app_state::AppState;
 use crate::rich::compose_bar as cb;
+use crate::rich::selection as ts;
 use crate::text_input as ti;
 use crate::{
     About, CaptureUi, CycleAttentionSession, OpenCommandPaletteAction, OpenFilePaletteAction,
@@ -277,6 +278,7 @@ pub(crate) const COMMANDS: &[Command] = &[
     edit!("compose.delete_word_right", cb::DeleteWordRight, cb::KEY_CONTEXT, ["alt-delete"], "Delete forward to the end of the next word."),
     edit!("compose.delete_line_left", cb::DeleteLineLeft, cb::KEY_CONTEXT, ["cmd-backspace"], "Delete back to the start of the line."),
     edit!("compose.copy", cb::Copy, cb::KEY_CONTEXT, ["cmd-c"], "Copy the selection to the clipboard."),
+    edit!("transcript.copy", ts::Copy, ts::KEY_CONTEXT, ["cmd-c"], "Copy the text selected in the Session tab's conversation."),
     edit!("compose.cut", cb::Cut, cb::KEY_CONTEXT, ["cmd-x"], "Cut the selection to the clipboard."),
     edit!("compose.paste", cb::Paste, cb::KEY_CONTEXT, ["cmd-v"], "Paste from the clipboard (images become attachments)."),
     edit!("compose.insert_newline", cb::InsertNewline, cb::KEY_CONTEXT, ["shift-enter"], "Insert a newline without sending."),
@@ -339,7 +341,7 @@ mod tests {
         for c in COMMANDS {
             let (ns, rest) = c.name.split_once('.').expect("name has a namespace");
             assert!(
-                ["allele", "compose", "text_input"].contains(&ns),
+                ["allele", "compose", "text_input", "transcript"].contains(&ns),
                 "`{}`: unknown namespace",
                 c.name
             );

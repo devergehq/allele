@@ -20,14 +20,13 @@ use std::hash::{Hash as _, Hasher as _};
 use std::ops::Range;
 use std::rc::Rc;
 
-use super::links;
+use super::{links, selection};
 use crate::rich::column::{mono_width, prose_width, scroll_x, terminal_prose_width};
 use crate::syntax::{self, HlLine, TokenColors};
 use crate::theme::{theme, with_alpha};
 use gpui::{
     div, px, AnyElement, App, Div, ElementId, Font, FontFeatures, FontStyle, FontWeight, Hsla,
-    IntoElement as _, ParentElement as _, SharedString, Styled as _, StyledText, TextRun,
-    UnderlineStyle, Window,
+    ParentElement as _, SharedString, Styled as _, StyledText, TextRun, UnderlineStyle, Window,
 };
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
@@ -318,23 +317,22 @@ impl LinkCtx {
     /// call the sink and show their destination on hover.
     fn element(&self, inline: InlineText, find: bool) -> AnyElement {
         let Some(sink) = self.sink.clone() else {
-            return StyledText::new(inline.text)
-                .with_runs(inline.runs)
-                .into_any_element();
+            let styled = StyledText::new(inline.text.clone()).with_runs(inline.runs);
+            return selection::styled(inline.text, styled);
         };
         let inline = if find {
             with_plain_links(inline, true)
         } else {
             inline
         };
-        let styled = StyledText::new(inline.text).with_runs(inline.runs);
+        let styled = StyledText::new(inline.text.clone()).with_runs(inline.runs);
         if inline.links.is_empty() {
-            return styled.into_any_element();
+            return selection::styled(inline.text, styled);
         }
         let ix = self.serial.get();
         self.serial.set(ix + 1);
         let id = ElementId::Name(format!("md-links-{}-{ix}", self.seed).into());
-        links::live(id, styled, inline.links, sink)
+        links::live(id, inline.text, styled, inline.links, sink)
     }
 }
 
@@ -1213,7 +1211,7 @@ fn list_item_element(
                 .whitespace_nowrap()
                 .text_size(px(font_size))
                 .text_color(m.color)
-                .child(m.text),
+                .child(selection::text(m.text)),
             None => div().flex_shrink_0().w(marker_w),
         })
         .child(

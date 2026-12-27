@@ -34,6 +34,8 @@ Changes on `master` awaiting the next tagged release.
 - **Web addresses and file paths in the Session tab are links** (DEV-1942): in replies,
   thinking, messages, tool calls and notices. A picture opens in your image app, a file
   of the workspace in the Reader, and any other file is shown in Finder.
+- **Text in the Session tab can be selected and copied** (DEV-1948), across blocks
+  too. Two clicks take a word and three a paragraph. Cmd+C copies.
 
 ### Changed
 - **Enter sends a message, and Shift+Enter adds a line** (DEV-1932), as in Claude
