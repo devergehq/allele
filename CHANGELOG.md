@@ -20,6 +20,9 @@ Changes on `master` awaiting the next tagged release.
   the font size setting while open.
 - **A tool call is one line until you open it** (DEV-1910), summed up by its own
   description when it has one. File changes still start open.
+- **Long conversations open at once** (DEV-1913). The end shows first and the rest
+  fills in behind it, read away from the UI thread. New lines appear as they are
+  written instead of twice a second, and a large transcript takes far less memory.
 
 ### Fixed
 

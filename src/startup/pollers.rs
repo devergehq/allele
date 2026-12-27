@@ -363,34 +363,6 @@ pub(crate) fn spawn_window(cx: &mut Context<AppState>) {
         }
     })
     .detach();
-
-    // Rich Sidecar transcript tailer poll. Runs on a much
-    // gentler cadence than the old 120ms spinner timer so
-    // it doesn't drive full AppState re-renders that trigger
-    // spurious terminal resizes and destroy scrollback.
-    cx.spawn(async move |this, cx| {
-        loop {
-            cx.background_executor()
-                .timer(std::time::Duration::from_millis(500))
-                .await;
-
-            if this
-                .update(cx, |state: &mut AppState, cx| {
-                    // Drain the transcript tailer (if built) and
-                    // feed events into the RichView. Runs
-                    // regardless of which main tab is visible so
-                    // the document stays current when the user
-                    // flips to Transcript. No cx.notify() here —
-                    // the RichView entity updates itself.
-                    state.poll_transcript_tailer(cx);
-                })
-                .is_err()
-            {
-                break;
-            }
-        }
-    })
-    .detach();
 }
 
 /// Redraw when a paired Mac attaches to or detaches from a session, so the

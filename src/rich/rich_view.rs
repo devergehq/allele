@@ -21,14 +21,13 @@ use similar::{ChangeTag, TextDiff};
 
 use super::column::{framed, mono_width, scroll_x, terminal_prose_width};
 use super::compose_bar::{ComposeBar, ComposeBarEvent};
-use super::document::{
-    short_path, truncate_to_char_boundary, Block, BlockId, BlockKind, RichDocument,
-};
+use super::conversation::Conversation;
+use super::document::{short_path, truncate_to_char_boundary, Block, BlockId, BlockKind};
 use super::locus_status::Stage;
 use super::markdown::{half_line, TypeStyle};
 use super::narrative::{Annotation, NarrativeRole, StageSource};
 use super::permissions::{PermissionAction, PermissionRequest, RiskLevel};
-use super::reader::{JumpKind, NarrativeIndex, NavCounts, UnreadTracker};
+use super::reader::{JumpKind, NavCounts, UnreadTracker};
 use super::tool_output::{render_pictures, render_text, Opened, Part};
 use crate::stream::{NoticeKind, Prompt, RichEvent, Sender};
 use crate::text_input::{TextInput, TextInputEvent};
@@ -66,7 +65,8 @@ pub enum RichViewEvent {
 
 pub struct RichView {
     focus_handle: FocusHandle,
-    document: RichDocument,
+    /// What is said. Everything else here is how it is shown.
+    conversation: Conversation,
     compose_bar: Entity<ComposeBar>,
     font_size: f32,
     /// What the reader opened or closed inside tool calls (DEV-576).
@@ -89,9 +89,6 @@ pub struct RichView {
     /// GPUI virtual list state — only renders visible blocks + overdraw,
     /// giving O(visible) render cost instead of O(total).
     list_state: ListState,
-    /// Navigation index over the narrative (DEV-31): powers the jump strip
-    /// and (later) search. Populated as blocks are added.
-    index: NarrativeIndex,
     /// Seq (BlockId) most recently jumped to, so repeated clicks on a nav
     /// chip cycle through that category's targets (DEV-75).
     last_jump_seq: Option<usize>,
@@ -100,8 +97,6 @@ pub struct RichView {
     /// afterwards are unread until acknowledged.
     unread: UnreadTracker,
     unread_baselined: bool,
-    /// Blocks of a Floor turn that nothing has come of yet.
-    unindexed: Vec<BlockId>,
     /// Transcript search (DEV-75): embedded query input, whether the search
     /// bar is open, matching block seqs, and the current match position.
     search_input: Entity<TextInput>,
@@ -161,9 +156,6 @@ impl RichView {
 
         let list_state = ListState::new(0, ListAlignment::Bottom, px(200.0));
 
-        let mut document = RichDocument::new();
-        document.set_tool_visibility(tool_visibility);
-
         // DEV-75: embedded search input. Changed → recompute matches;
         // Submitted (Enter) → advance to the next match.
         let search_input = cx.new(|cx| TextInput::new(cx, "", "Search transcript…"));
@@ -176,9 +168,15 @@ impl RichView {
         )
         .detach();
 
+        cx.on_release(|this, cx| {
+            let empty = Conversation::new(Default::default());
+            drop_elsewhere(std::mem::replace(&mut this.conversation, empty), cx);
+        })
+        .detach();
+
         Self {
             focus_handle,
-            document,
+            conversation: Conversation::new(tool_visibility),
             compose_bar,
             font_size,
             opened: Opened::default(),
@@ -186,11 +184,9 @@ impl RichView {
             agent_label: agent_display_name(agent_kind).into(),
             busy: false,
             list_state,
-            index: NarrativeIndex::new(),
             last_jump_seq: None,
             unread: UnreadTracker::new(),
             unread_baselined: false,
-            unindexed: Vec::new(),
             search_input,
             search_open: false,
             search_matches: Vec::new(),
@@ -224,7 +220,7 @@ impl RichView {
 
     /// Scroll the virtual list to the block with the given stable seq (BlockId).
     fn scroll_to_seq(&self, seq: usize) {
-        if let Some(ix) = self.document.blocks().iter().position(|b| b.id == seq) {
+        if let Some(ix) = self.conversation.document.index_of(seq) {
             self.list_state.scroll_to_reveal_item(ix);
         }
     }
@@ -246,7 +242,7 @@ impl RichView {
     /// Recompute matches from the current query and jump to the first (DEV-75).
     fn recompute_search(&mut self, cx: &mut Context<Self>) {
         let query = self.search_input.read(cx).text().to_string();
-        self.search_matches = self.index.search(&query);
+        self.search_matches = self.conversation.index.search(&query);
         self.search_pos = 0;
         if let Some(&seq) = self.search_matches.first() {
             self.scroll_to_seq(seq);
@@ -268,7 +264,7 @@ impl RichView {
 
     /// Highest block id currently in the document (its newest seq), if any.
     fn highest_seq(&self) -> Option<usize> {
-        self.document.blocks().iter().map(|b| b.id).max()
+        self.conversation.document.blocks().last().map(|b| b.id)
     }
 
     /// Number of unread *content* blocks (arrived since the baseline / last
@@ -278,13 +274,14 @@ impl RichView {
         if !self.unread_baselined {
             return 0;
         }
-        self.document
+        self.conversation
+            .document
             .blocks()
             .iter()
             .filter(|b| {
                 is_content_block(&b.kind)
                     && self.unread.is_unread(b.id)
-                    && !self.document.is_left_out(b.id)
+                    && !self.conversation.document.is_left_out(b.id)
             })
             .count()
     }
@@ -292,18 +289,19 @@ impl RichView {
     /// Scroll to the first unread block and mark everything read (DEV-76).
     fn jump_to_first_unread(&mut self, cx: &mut Context<Self>) {
         let first_unread = self
+            .conversation
             .document
             .blocks()
             .iter()
             .filter(|b| {
                 is_content_block(&b.kind)
                     && self.unread.is_unread(b.id)
-                    && !self.document.is_left_out(b.id)
+                    && !self.conversation.document.is_left_out(b.id)
             })
             .map(|b| b.id)
             .min();
         if let Some(id) = first_unread {
-            if let Some(ix) = self.document.blocks().iter().position(|b| b.id == id) {
+            if let Some(ix) = self.conversation.document.index_of(id) {
                 self.list_state.scroll_to_reveal_item(ix);
             }
         }
@@ -322,69 +320,86 @@ impl RichView {
             JumpCategory::Error => matches!(k, JumpKind::Error),
             JumpCategory::Artifact => matches!(k, JumpKind::Artifact),
         };
-        if let Some(target) = self.index.jump_after(self.last_jump_seq, pred) {
+        if let Some(target) = self.conversation.index.jump_after(self.last_jump_seq, pred) {
             self.last_jump_seq = Some(target.seq);
             // JumpTarget.seq is a stable BlockId; map it to the list index.
-            if let Some(ix) = self
-                .document
-                .blocks()
-                .iter()
-                .position(|b| b.id == target.seq)
-            {
+            if let Some(ix) = self.conversation.document.index_of(target.seq) {
                 self.list_state.scroll_to_reveal_item(ix);
             }
             cx.notify();
         }
     }
 
-    /// Record a freshly-created block into the navigation index (DEV-31).
-    fn index_block(&mut self, id: BlockId) {
-        // What is left out can't be jumped to. Its blocks wait here, in case
-        // something comes of the turn after all.
-        if self.document.is_left_out(id) {
-            self.unindexed.push(id);
-            return;
-        }
-        for id in std::mem::take(&mut self.unindexed) {
-            if !self.document.is_left_out(id) {
-                self.record_in_index(id);
-            }
-        }
-        self.record_in_index(id);
-    }
-
-    fn record_in_index(&mut self, id: BlockId) {
-        let Some((text, artifact, annotation)) =
-            self.document.blocks().iter().find(|b| b.id == id).map(|b| {
-                let (text, artifact) = block_index_fields(&b.kind);
-                (text, artifact, self.document.annotation(id).cloned())
-            })
-        else {
-            return;
-        };
-        if let Some(annotation) = annotation {
-            self.index
-                .record(id, &annotation, &text, artifact.as_deref());
-        }
-    }
-
     /// Counts of navigable points, for the navigation strip.
     #[allow(dead_code)]
     pub fn nav_counts(&self) -> NavCounts {
-        self.index.counts()
+        self.conversation.index.counts()
     }
 
     /// Apply one event from the transcript tailer. The caller is
     /// responsible for watching `~/.claude/projects/<cwd>/<session>.jsonl`
     /// (+ `subagents/*.jsonl`) and feeding each parsed event in order.
     pub fn apply_event(&mut self, event: RichEvent, cx: &mut Context<Self>) {
-        let old_count = self.document.block_count();
-        let created = self.document.apply_event(event);
-        if let Some(id) = created {
-            self.index_block(id);
-        }
-        let new_count = self.document.block_count();
+        let old_count = self.conversation.document.block_count();
+        self.conversation.apply_event(event);
+        let new_count = self.conversation.document.block_count();
         self.sync_list_state(old_count, new_count);
+        cx.notify();
+    }
+
+    /// Show `next` in place of what is shown: the same conversation, read from
+    /// further back or read again (DEV-1913).
+    ///
+    /// `moved` is how much higher its ids are for the blocks both have, and
+    /// the reader keeps their place, what they opened and what they had read.
+    /// `None` when the two have nothing in common, as after a rewrite.
+    pub fn replace(
+        &mut self,
+        mut next: Conversation,
+        moved: Option<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        next.take_permission_from(&mut self.conversation);
+        let old = std::mem::replace(&mut self.conversation, next);
+        let document = &self.conversation.document;
+
+        let top = self.list_state.logical_scroll_top();
+        let reading = old.document.blocks().get(top.item_ix).map(|b| b.id);
+        self.list_state.reset(document.block_count());
+        if let Some(by) = moved {
+            // At the end there is no block at the top, and the end is where a
+            // reset list is.
+            if let Some(item_ix) = reading.and_then(|id| document.index_of(id + by)) {
+                self.list_state.scroll_to(ListOffset {
+                    item_ix,
+                    offset_in_item: top.offset_in_item,
+                });
+            }
+            self.opened.shift(by);
+            self.expanded_rails = self.expanded_rails.iter().map(|id| id + by).collect();
+            self.last_jump_seq = self.last_jump_seq.map(|id| id + by);
+            self.unread = UnreadTracker::restore(self.unread.last_viewed().map(|id| id + by));
+        } else {
+            self.opened = Opened::default();
+            self.expanded_rails.clear();
+            self.last_jump_seq = None;
+            self.unread = UnreadTracker::new();
+            self.unread_baselined = false;
+        }
+
+        // The same search over more of the conversation, still on the same
+        // match.
+        let on = self.search_matches.get(self.search_pos).copied();
+        let query = self.search_input.read(cx).text().to_string();
+        if self.search_open {
+            self.search_matches = self.conversation.index.search(&query);
+        }
+        self.search_pos = on
+            .zip(moved)
+            .and_then(|(id, by)| self.search_matches.iter().position(|m| *m == id + by))
+            .unwrap_or(0);
+
+        drop_elsewhere(old, cx);
         cx.notify();
     }
 
@@ -393,11 +408,9 @@ impl RichView {
     /// appears in the feed immediately without waiting for Claude Code to
     /// write it to the transcript.
     pub fn push_user_prompt(&mut self, prompt: Prompt, cx: &mut Context<Self>) {
-        let old_count = self.document.block_count();
-        let prompt_id = self.document.push_user_prompt(prompt);
-        self.index_block(prompt_id);
-        self.document.push_awaiting_indicator();
-        let new_count = self.document.block_count();
+        let old_count = self.conversation.document.block_count();
+        self.conversation.push_user_prompt(prompt);
+        let new_count = self.conversation.document.block_count();
         self.sync_list_state(old_count, new_count);
         cx.notify();
     }
@@ -412,10 +425,11 @@ impl RichView {
         input: Option<serde_json::Value>,
         cx: &mut Context<Self>,
     ) {
-        let old_count = self.document.block_count();
-        self.document
+        let old_count = self.conversation.document.block_count();
+        self.conversation
+            .document
             .push_permission_request(tool_name, summary, input);
-        let new_count = self.document.block_count();
+        let new_count = self.conversation.document.block_count();
         self.sync_list_state(old_count, new_count);
         cx.notify();
     }
@@ -423,12 +437,12 @@ impl RichView {
     /// Remove the permission request block. Called by the parent when
     /// the session leaves AwaitingInput.
     pub fn clear_permission_request(&mut self, cx: &mut Context<Self>) {
-        if !self.document.has_permission_block() {
+        if !self.conversation.document.has_permission_block() {
             return;
         }
-        let old_count = self.document.block_count();
-        self.document.clear_permission_request();
-        let new_count = self.document.block_count();
+        let old_count = self.conversation.document.block_count();
+        self.conversation.document.clear_permission_request();
+        let new_count = self.conversation.document.block_count();
         self.sync_list_state(old_count, new_count);
         cx.notify();
     }
@@ -451,10 +465,11 @@ impl RichView {
         let font_size = self.font_size;
         // DEV-1911: left out, but it keeps its slot like the cases below.
         if self
+            .conversation
             .document
             .blocks()
             .get(ix)
-            .is_some_and(|b| self.document.is_left_out(b.id))
+            .is_some_and(|b| self.conversation.document.is_left_out(b.id))
         {
             return div().into_any_element();
         }
@@ -462,7 +477,7 @@ impl RichView {
         // markdown document. `run_len_at` reports 0 for a block an earlier run
         // already absorbed — it still occupies its list slot, so every index
         // the jump and search indexes hold stays valid, it just draws nothing.
-        let run_len = self.document.run_len_at(ix);
+        let run_len = self.conversation.document.run_len_at(ix);
         if run_len == 0 {
             return div().into_any_element();
         }
@@ -471,8 +486,9 @@ impl RichView {
         // it is opened the same line stays on as a header, so the run is still
         // legible as a group and there is somewhere to click to close it again.
         let mut rail_header = None;
-        if let Some((start, len)) = self.document.rail_run_at(ix) {
-            let Some(start_id) = self.document.blocks().get(start).map(|b| b.id) else {
+        if let Some((start, len)) = self.conversation.document.rail_run_at(ix) {
+            let Some(start_id) = self.conversation.document.blocks().get(start).map(|b| b.id)
+            else {
                 return div().into_any_element();
             };
             let open = self.expanded_rails.contains(&start_id);
@@ -480,7 +496,7 @@ impl RichView {
                 return div().into_any_element();
             }
             if ix == start {
-                let (summary, count) = self.document.rail_summary(start, len);
+                let (summary, count) = self.conversation.document.rail_summary(start, len);
                 let header = render_rail(start_id, &summary, count, open, font_size, cx);
                 if !open {
                     return framed(font_size, header).into_any_element();
@@ -488,15 +504,16 @@ impl RichView {
                 rail_header = Some(header);
             }
         }
-        let merged = (run_len > 1).then(|| self.document.run_content(ix, run_len));
+        let merged = (run_len > 1).then(|| self.conversation.document.run_content(ix, run_len));
         let speaker = self
+            .conversation
             .document
             .starts_turn_prose(ix)
             .then(|| self.agent_label.clone());
-        let Some(block) = self.document.blocks().get(ix) else {
+        let Some(block) = self.conversation.document.blocks().get(ix) else {
             return div().into_any_element();
         };
-        let annotation = self.document.annotation(block.id);
+        let annotation = self.conversation.document.annotation(block.id);
 
         // DEV-77: label the start of a delegated-agent run so a block of
         // subagent output reads as one grouped unit rather than anonymous
@@ -504,7 +521,7 @@ impl RichView {
         let cur_agent = block.parent_agent_id.as_deref();
         let prev_agent = ix
             .checked_sub(1)
-            .and_then(|p| self.document.blocks().get(p))
+            .and_then(|p| self.conversation.document.blocks().get(p))
             .and_then(|b| b.parent_agent_id.as_deref());
         let agent_header = starts_agent_run(prev_agent, cur_agent).then(|| {
             render_agent_header(cur_agent.map(short_agent).unwrap_or_default(), font_size)
@@ -592,7 +609,7 @@ impl Render for RichView {
             .update(cx, |bar, cx| bar.set_busy(busy, cx));
 
         // Empty state — show placeholder instead of the virtual list.
-        if self.document.block_count() == 0 {
+        if self.conversation.document.block_count() == 0 {
             let message: SharedString = if busy {
                 "Waiting for response...".into()
             } else {
@@ -633,7 +650,7 @@ impl Render for RichView {
             .size_full();
 
         let scrollbar = self.render_scrollbar();
-        let nav_counts = self.index.counts();
+        let nav_counts = self.conversation.index.counts();
         let unread = self.unread_block_count();
 
         // `size_full()` is critical — see comment in previous version.
@@ -665,6 +682,14 @@ impl Render for RichView {
             )
             .when(self.compose_visible, |d| d.child(self.compose_bar.clone()))
     }
+}
+
+/// Freeing a long conversation takes long enough to be felt, so it is done
+/// away from the UI thread.
+fn drop_elsewhere(conversation: Conversation, cx: &App) {
+    cx.background_executor()
+        .spawn(async move { drop(conversation) })
+        .detach();
 }
 
 /// What to call the agent in a turn's speaker label (DEV-574).
@@ -952,7 +977,7 @@ fn is_content_block(kind: &BlockKind) -> bool {
 }
 
 /// Extract (searchable text, artifact path) for the nav index from a block.
-fn block_index_fields(kind: &BlockKind) -> (String, Option<String>) {
+pub(super) fn block_index_fields(kind: &BlockKind) -> (String, Option<String>) {
     match kind {
         BlockKind::Text { content, .. } => (content.clone(), None),
         BlockKind::Thinking { content } => (content.clone(), None),
@@ -1015,7 +1040,7 @@ impl RichView {
                     cx.listener(|this, _event, window, cx| this.toggle_search(window, cx)),
                 ),
         );
-        let left_out = self.document.left_out_count();
+        let left_out = self.conversation.document.left_out_count();
         if left_out > 0 {
             row = row.child(
                 div()
@@ -1373,7 +1398,7 @@ fn render_thinking_block(
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, _event, _window, cx| {
-                this.document.toggle_collapsed(block_id);
+                this.conversation.document.toggle_collapsed(block_id);
                 cx.notify();
             }),
         );
@@ -1470,7 +1495,7 @@ fn render_tool_call(
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _event, _window, cx| {
-                    this.document.toggle_collapsed(block_id);
+                    this.conversation.document.toggle_collapsed(block_id);
                     cx.notify();
                 }),
             ),
@@ -1786,7 +1811,7 @@ fn render_diff(
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _event, _window, cx| {
-                    this.document.toggle_collapsed(block_id);
+                    this.conversation.document.toggle_collapsed(block_id);
                     cx.notify();
                 }),
             ),
@@ -2471,7 +2496,9 @@ fn permission_action_button(
             MouseButton::Left,
             cx.listener(move |this, _event, _window, cx| {
                 // Retain the decision before resolving (DEV-34/78).
-                this.document.record_permission_decision(action);
+                this.conversation
+                    .document
+                    .record_permission_decision(action);
                 cx.emit(match action {
                     PermissionAction::Allow => RichViewEvent::AllowPermission,
                     PermissionAction::Reject => RichViewEvent::RejectPermission,
@@ -2634,7 +2661,8 @@ mod agent_group_tests {
 
 #[cfg(test)]
 mod unread_tests {
-    use super::{is_content_block, RichDocument};
+    use super::is_content_block;
+    use crate::rich::document::RichDocument;
     use crate::rich::reader::UnreadTracker;
     use crate::stream::RichEvent;
 
@@ -2677,5 +2705,106 @@ mod unread_tests {
             unread.mark_viewed(h);
         }
         assert_eq!(count(&doc, &unread), 0, "acknowledging clears unread");
+    }
+}
+
+#[cfg(test)]
+mod replace_tests {
+    use super::{block_index_fields, Conversation, RichView};
+    use crate::stream::{Prompt, RichEvent};
+    // Not `gpui::*`: it has a `test` that hides the usual one.
+    use gpui::{px, AppContext as _, Entity, ListOffset, TestAppContext};
+
+    fn conversation(texts: std::ops::Range<usize>) -> Conversation {
+        let mut conversation = Conversation::new(Default::default());
+        for n in texts {
+            conversation.apply_event(RichEvent::TextBlock {
+                text: format!("said {n}"),
+                parent_agent_id: None,
+            });
+        }
+        conversation
+    }
+
+    fn view(cx: &mut TestAppContext) -> Entity<RichView> {
+        cx.update(|cx| {
+            cx.new(|cx| {
+                let kind = crate::settings::AgentKind::Claude;
+                RichView::new(cx, "s".into(), 13.0, Default::default(), kind)
+            })
+        })
+    }
+
+    fn at_top(view: &RichView) -> Option<String> {
+        let ix = view.list_state.logical_scroll_top().item_ix;
+        let block = view.conversation.document.blocks().get(ix)?;
+        Some(block_index_fields(&block.kind).0)
+    }
+
+    #[gpui::test]
+    fn the_reader_keeps_their_place_when_the_rest_arrives(cx: &mut TestAppContext) {
+        view(cx).update(cx, |view, cx| {
+            view.replace(conversation(80..100), None, cx);
+            view.list_state.scroll_to(ListOffset {
+                item_ix: 5,
+                offset_in_item: px(7.0),
+            });
+            view.expanded_rails.insert(5);
+            view.unread.mark_viewed(12);
+            view.unread_baselined = true;
+            view.push_permission_request(Some("Bash".into()), None, None, cx);
+
+            view.replace(conversation(0..100), Some(80), cx);
+
+            assert_eq!(at_top(view).as_deref(), Some("said 85"));
+            let top = view.list_state.logical_scroll_top();
+            assert_eq!(top.offset_in_item, px(7.0));
+            assert!(view.expanded_rails.contains(&85));
+            assert_eq!(view.unread.last_viewed(), Some(92));
+            assert!(view.conversation.document.has_permission_block());
+            assert_eq!(view.list_state.item_count(), 101);
+        });
+    }
+
+    #[gpui::test]
+    fn a_reader_at_the_end_stays_at_the_end(cx: &mut TestAppContext) {
+        view(cx).update(cx, |view, cx| {
+            view.replace(conversation(80..100), None, cx);
+            view.replace(conversation(0..100), Some(80), cx);
+            assert_eq!(view.list_state.logical_scroll_top().item_ix, 100);
+        });
+    }
+
+    #[gpui::test]
+    fn nothing_carries_over_from_a_rewritten_conversation(cx: &mut TestAppContext) {
+        view(cx).update(cx, |view, cx| {
+            view.replace(conversation(0..20), None, cx);
+            view.list_state.scroll_to(ListOffset {
+                item_ix: 2,
+                offset_in_item: px(0.0),
+            });
+            view.expanded_rails.insert(5);
+            view.replace(conversation(0..20), None, cx);
+            assert_eq!(view.list_state.logical_scroll_top().item_ix, 20);
+            assert!(view.expanded_rails.is_empty());
+        });
+    }
+
+    #[test]
+    fn only_the_first_prose_of_a_turn_names_its_speaker() {
+        let mut c = conversation(0..2);
+        c.push_user_prompt(Prompt::from("go on"));
+        c.apply_event(RichEvent::TextBlock {
+            text: "a".into(),
+            parent_agent_id: None,
+        });
+        c.apply_event(RichEvent::TextBlock {
+            text: "b".into(),
+            parent_agent_id: None,
+        });
+        let named: Vec<_> = (0..c.document.block_count())
+            .filter(|ix| c.document.starts_turn_prose(*ix))
+            .collect();
+        assert_eq!(named, [0, 3]);
     }
 }

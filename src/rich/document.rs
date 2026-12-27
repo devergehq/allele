@@ -378,12 +378,18 @@ impl RichDocument {
             return false;
         }
         let turn = self.annotation(block.id).map(|a| a.turn);
-        !self.blocks[..ix].iter().rev().any(|earlier| {
-            let same_turn = self.annotation(earlier.id).map(|a| a.turn) == turn;
-            same_turn
-                && earlier.parent_agent_id.is_none()
-                && matches!(earlier.kind, BlockKind::Text { .. })
-        })
+        // Turns only go up, so an earlier turn's block ends the search. Without
+        // that, a turn's first prose looks through the whole conversation.
+        !self.blocks[..ix]
+            .iter()
+            .rev()
+            .map(|earlier| (earlier, self.annotation(earlier.id).map(|a| a.turn)))
+            .take_while(|(_, t)| t.is_none() || *t >= turn)
+            .any(|(earlier, t)| {
+                t == turn
+                    && earlier.parent_agent_id.is_none()
+                    && matches!(earlier.kind, BlockKind::Text { .. })
+            })
     }
 
     /// Whether a block belongs to a Floor turn that came to nothing.
@@ -465,7 +471,7 @@ impl RichDocument {
     /// Remove the "thinking" indicator (call when first real output arrives).
     pub fn clear_awaiting_indicator(&mut self) {
         if let Some(id) = self.awaiting_block.take() {
-            if let Some(pos) = self.blocks.iter().position(|b| b.id == id) {
+            if let Some(pos) = self.index_of(id) {
                 self.blocks.remove(pos);
             }
         }
@@ -501,7 +507,7 @@ impl RichDocument {
     /// carries no tool name.
     pub fn record_permission_decision(&mut self, action: PermissionAction) {
         let built = self.permission_block.and_then(|id| {
-            let block = self.blocks.iter().find(|b| b.id == id)?;
+            let block = self.block(id)?;
             if let BlockKind::PermissionRequest {
                 tool_name: Some(name),
                 input,
@@ -529,10 +535,17 @@ impl RichDocument {
     /// Remove the permission request block (session left AwaitingInput).
     pub fn clear_permission_request(&mut self) {
         if let Some(id) = self.permission_block.take() {
-            if let Some(pos) = self.blocks.iter().position(|b| b.id == id) {
+            if let Some(pos) = self.index_of(id) {
                 self.blocks.remove(pos);
             }
         }
+    }
+
+    /// Take the permission request out, for another document to show.
+    pub fn take_permission_request(&mut self) -> Option<BlockKind> {
+        let id = self.permission_block.take()?;
+        let at = self.index_of(id)?;
+        Some(self.blocks.remove(at).kind)
     }
 
     pub fn has_permission_block(&self) -> bool {
@@ -554,8 +567,19 @@ impl RichDocument {
     /// awaiting-indicator) shifts indices but leaves ids untouched, so
     /// `blocks.get(id)` returns the wrong block. Always route id-based
     /// lookups through these helpers.
-    fn index_of(&self, id: BlockId) -> Option<usize> {
-        self.blocks.iter().position(|b| b.id == id)
+    ///
+    /// Ids only grow and blocks are only appended or removed, so the list is
+    /// always in id order.
+    pub fn index_of(&self, id: BlockId) -> Option<usize> {
+        self.blocks.binary_search_by_key(&id, |b| b.id).ok()
+    }
+
+    pub fn block(&self, id: BlockId) -> Option<&Block> {
+        self.blocks.get(self.index_of(id)?)
+    }
+
+    pub fn next_id(&self) -> BlockId {
+        self.next_id
     }
 
     fn block_mut_by_id(&mut self, id: BlockId) -> Option<&mut Block> {

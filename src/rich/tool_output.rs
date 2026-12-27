@@ -34,6 +34,15 @@ impl Opened {
         self.0.get(&(block, part)).copied()
     }
 
+    /// The same parts, in a conversation whose ids are `by` higher.
+    pub(super) fn shift(&mut self, by: usize) {
+        self.0 = self
+            .0
+            .drain()
+            .map(|((block, part), open)| ((block + by, part), open))
+            .collect();
+    }
+
     fn set(&mut self, block: BlockId, part: Part, open: bool) {
         self.0.insert((block, part), open);
     }

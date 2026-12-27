@@ -722,7 +722,7 @@ fn open(cx: &mut App, seed: Seed) -> WindowHandle<AppState> {
                         loss_verdicts: Default::default(),
                         rich: RichState {
                             view: None,
-                            transcript_tailer: None,
+                            reading: None,
                             cursor: None,
                         },
                         hooks_settings_path: hooks_settings_path_for_window,

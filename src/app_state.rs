@@ -16,7 +16,7 @@ use crate::actions::{PendingAction, SessionCursor};
 use crate::config;
 use crate::project::Project;
 use crate::settings::Settings;
-use crate::{new_session_modal, rich, scratch_pad, settings_window, state, text_input, transcript};
+use crate::{new_session_modal, rich, scratch_pad, settings_window, state, text_input};
 
 pub(crate) const SIDEBAR_MIN_WIDTH: f32 = 160.0;
 pub(crate) const DRAWER_MIN_HEIGHT: f32 = 100.0;
@@ -46,8 +46,8 @@ pub(crate) enum MainTab {
     Reader,
     Browser,
     /// Read-only structured view of the active session's Claude Code
-    /// transcript — rendered by `rich::RichView`, fed by `transcript::
-    /// TranscriptTailer`. Toggled with ⌘⇧R.
+    /// transcript — rendered by `rich::RichView`, fed by
+    /// `transcript_reader`. Toggled with ⌘⇧R.
     Transcript,
 }
 
@@ -331,10 +331,10 @@ impl ConfirmationState {
 /// tailer is scoped to one session's JSONL).
 pub(crate) struct RichState {
     pub(crate) view: Option<Entity<rich::RichView>>,
-    /// Tails `~/.claude/projects/<dashed-cwd>/<session>.jsonl` for the
-    /// active session. `None` until the first Transcript-tab render.
-    pub(crate) transcript_tailer: Option<transcript::TranscriptTailer>,
-    /// The allele session cursor the current `view`/`transcript_tailer`
+    /// Reads `~/.claude/projects/<dashed-cwd>/<session>.jsonl` into `view`,
+    /// and stops when dropped. `None` until the first Transcript-tab render.
+    pub(crate) reading: Option<gpui::Task<()>>,
+    /// The allele session cursor the current `view`/`reading`
     /// was built for. Used to detect when the active session has changed
     /// and the sidecar needs to be rebuilt from a fresh JSONL.
     pub(crate) cursor: Option<SessionCursor>,
@@ -1193,7 +1193,7 @@ pub(crate) mod fixture {
                     loss_verdicts: Default::default(),
                     rich: RichState {
                         view: None,
-                        transcript_tailer: None,
+                        reading: None,
                         cursor: None,
                     },
                     hooks_settings_path: None,

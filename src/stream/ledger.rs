@@ -64,11 +64,11 @@ pub struct CoverageStats {
 }
 
 impl CoverageStats {
-    fn record(&mut self, entry: &LedgerEntry) {
+    fn record(&mut self, coverage: Coverage, events: u64, diagnostics: u64) {
         self.total_lines += 1;
-        self.total_events += entry.events.len() as u64;
-        self.total_diagnostics += entry.diagnostics.len() as u64;
-        match entry.coverage {
+        self.total_events += events;
+        self.total_diagnostics += diagnostics;
+        match coverage {
             Coverage::Full => self.full += 1,
             Coverage::Partial => self.partial += 1,
             Coverage::Ignored => self.ignored += 1,
@@ -90,11 +90,23 @@ pub struct SessionLedger {
     entries: Vec<LedgerEntry>,
     stats: CoverageStats,
     next_seq: u64,
+    /// Count lines without keeping them.
+    counts_only: bool,
 }
 
 impl SessionLedger {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A ledger that counts lines and keeps none. For a reader of a file that
+    /// stays on disk: the file is the lossless record, and a second one in
+    /// memory took about four times its size (DEV-1913).
+    pub fn counting() -> Self {
+        Self {
+            counts_only: true,
+            ..Self::default()
+        }
     }
 
     /// Ingest one raw line, driving `adapter` to normalise it, and append the
@@ -116,6 +128,12 @@ impl SessionLedger {
             coverage,
             diagnostics,
         } = adapter.feed_line(raw_line);
+        if self.counts_only {
+            self.next_seq += 1;
+            self.stats
+                .record(coverage, events.len() as u64, diagnostics.len() as u64);
+            return events;
+        }
         let entry = LedgerEntry {
             seq: self.next_seq,
             source,
@@ -126,7 +144,11 @@ impl SessionLedger {
             diagnostics,
         };
         self.next_seq += 1;
-        self.stats.record(&entry);
+        self.stats.record(
+            entry.coverage,
+            entry.events.len() as u64,
+            entry.diagnostics.len() as u64,
+        );
         self.entries.push(entry);
         events
     }

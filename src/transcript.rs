@@ -310,21 +310,38 @@ impl TailedFile {
         }
     }
 
-    /// Read newly-appended lines, ingest every one into the ledger, and
-    /// return the events to render (empty when `emit_live` is off).
-    fn read_new(&mut self, ledger: &mut SessionLedger) -> Vec<TranscriptEvent> {
-        let mut out = Vec::new();
-        let read = self.tail.read(u64::MAX);
+    /// Read newly-appended lines, up to about `budget` bytes, ingest every one
+    /// into the ledger, and return the events to render (none when `emit_live`
+    /// is off).
+    fn read_new(&mut self, budget: u64, ledger: &mut SessionLedger) -> NewLines {
+        let read = self.tail.read(budget);
         // Handle rotation/truncation: the file is now shorter than our last
         // offset, so it was read again from 0 with a fresh adapter.
         if read.restarted {
             self.feed.restart();
         }
-        for line in read.lines {
-            self.feed.process_line(&line.text, ledger, &mut out);
+        let lines = read
+            .lines
+            .into_iter()
+            .map(|line| {
+                let mut events = Vec::new();
+                self.feed.process_line(&line.text, ledger, &mut events);
+                (line.end, events)
+            })
+            .collect();
+        NewLines {
+            restarted: read.restarted,
+            lines,
         }
-        out
     }
+}
+
+/// What the lines appended to one file make.
+pub struct NewLines {
+    /// The file was rewritten, and these lines are from its start again.
+    pub restarted: bool,
+    /// Where each line ends in the file, and the events it makes.
+    pub lines: Vec<(u64, Vec<TranscriptEvent>)>,
 }
 
 fn stamp_parent_agent(event: &mut RichEvent, agent: String) {
@@ -414,11 +431,36 @@ impl TranscriptTailer {
         &self.ledger
     }
 
-    /// Return new events since the last call. Empty vec if nothing
-    /// changed. Scans for new subagent files each call (they appear
-    /// mid-session when the agent is first spawned).
+    /// Count the lines read without keeping them.
+    pub fn without_record(mut self) -> Self {
+        self.ledger = SessionLedger::counting();
+        self
+    }
+
+    /// Start reading the main file at `offset`, the start of a line.
+    pub fn starting_at(mut self, offset: u64) -> Self {
+        self.main.tail.offset = offset;
+        self
+    }
+
+    /// Return new events since the last call. Empty vec if nothing changed.
+    #[cfg(test)]
     pub fn poll(&mut self) -> Vec<TranscriptEvent> {
-        let mut out = self.main.read_new(&mut self.ledger);
+        let main = self.poll_main(u64::MAX).lines;
+        let mut out: Vec<_> = main.into_iter().flat_map(|(_, events)| events).collect();
+        out.extend(self.poll_subagents());
+        out
+    }
+
+    /// New lines of the main transcript, up to about `budget` bytes of them.
+    pub fn poll_main(&mut self, budget: u64) -> NewLines {
+        self.main.read_new(budget, &mut self.ledger)
+    }
+
+    /// New events from subagents. Scans for new files each call (they appear
+    /// mid-session when the agent is first spawned).
+    pub fn poll_subagents(&mut self) -> Vec<TranscriptEvent> {
+        let mut out = Vec::new();
 
         // Discover subagent files (each `agent-<id>.jsonl` appears when
         // the agent's first turn is written).
@@ -464,7 +506,8 @@ impl TranscriptTailer {
 
         // Drain each known subagent file (historical ones ingest silently).
         for (_, tail) in self.subagents.iter_mut() {
-            out.extend(tail.read_new(&mut self.ledger));
+            let new = tail.read_new(u64::MAX, &mut self.ledger);
+            out.extend(new.lines.into_iter().flat_map(|(_, events)| events));
         }
         out
     }
