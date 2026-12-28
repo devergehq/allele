@@ -77,7 +77,8 @@ use crate::dispatch::protocol::{ErrorCode, Response};
 use crate::errors::{AlleleError, Result};
 use crate::senders::Senders;
 use crate::stream::{Prompt, Sender};
-use crate::transcript::RawTail;
+use crate::transcript::{RawLine, RawTail};
+use crate::transcript_reader::{last_lines_from, END_BYTES};
 
 /// The name a line's file goes by on the wire: empty for the main transcript,
 /// else the subagent file's own name (`agent-<id>.jsonl`).
@@ -249,6 +250,11 @@ impl HostTranscript {
         self.started_at_ms
     }
 
+    /// How long the main file is now.
+    pub fn bytes(&self) -> Option<u64> {
+        std::fs::metadata(self.main_path()).ok().map(|m| m.len())
+    }
+
     /// The same transcript read again from the start (it was rewritten).
     pub fn restart(&self) -> Self {
         Self::open(self.main_path(), None).0
@@ -308,12 +314,7 @@ impl HostTranscript {
         let mut taken: u64 = 0;
         for line in main.lines {
             taken += line.text.len() as u64;
-            let prompt = Prompt::read(&line.text);
-            let sender = prompt.and_then(|p| self.senders.claim(&p.text));
-            push_pieces(&mut lines, MAIN_FILE, line.end, line.text);
-            if let Some(last) = lines.last_mut() {
-                last.sender = sender;
-            }
+            push_main(&mut lines, line, &mut self.senders);
         }
         self.discover();
         for (name, tail) in self.subagents.iter_mut() {
@@ -332,6 +333,28 @@ impl HostTranscript {
         }
         Batch::Lines(lines)
     }
+}
+
+/// Add a line of the main file, and who sent it when this Mac typed it.
+fn push_main(out: &mut Vec<WireLine>, line: RawLine, senders: &mut Senders) {
+    let prompt = Prompt::read(&line.text);
+    let sender = prompt.and_then(|p| senders.claim(&p.text));
+    push_pieces(out, MAIN_FILE, line.end, line.text);
+    if let Some(last) = out.last_mut() {
+        last.sender = sender;
+    }
+}
+
+/// The last lines of a transcript. None when it is short enough to send whole
+/// just as quickly.
+fn end_of(main: PathBuf, mut senders: Senders) -> Vec<WireLine> {
+    let mut lines = Vec::new();
+    if let Some(from) = last_lines_from(&main, END_BYTES) {
+        for line in RawTail::from(main, from).read(u64::MAX).lines {
+            push_main(&mut lines, line, &mut senders);
+        }
+    }
+    lines
 }
 
 /// Add `text` as one line, or as pieces of at most [`PIECE_BYTES`] when it
@@ -392,9 +415,14 @@ pub fn frames(lines: Vec<WireLine>) -> Vec<Vec<WireLine>> {
 pub enum Feed {
     /// Start again: forget every line shown so far.
     Clear,
+    /// The end of a long transcript, to show until the lines that follow,
+    /// which start from the beginning, have reached `read_to`.
+    End { lines: Vec<Feed>, read_to: u64 },
     /// One complete line from `file`, and who sent it when the host knows.
     Line {
         file: String,
+        /// The position after it in its file.
+        end: u64,
         text: String,
         sender: Option<Sender>,
     },
@@ -414,6 +442,12 @@ impl ViewerTranscript {
     /// What to send in `resume_from`.
     pub fn resume(&self) -> Option<TranscriptCursor> {
         self.cursor.clone()
+    }
+
+    /// How far into the main file the lines received go.
+    pub fn main_bytes(&self) -> u64 {
+        let files = self.cursor.as_ref().map(|c| &c.files);
+        files.and_then(|f| f.get(MAIN_FILE)).copied().unwrap_or(0)
     }
 
     /// The host opened (or reopened) the stream. A line half-received
@@ -483,6 +517,7 @@ impl ViewerTranscript {
             cursor.files.insert(line.file.clone(), line.end);
             out.push(Feed::Line {
                 file: line.file,
+                end: line.end,
                 text,
                 sender: line.sender,
             });
@@ -630,13 +665,13 @@ pub async fn serve(
     source: Arc<dyn ConversationSource>,
 ) {
     let peer = conn.remote_id();
-    let resume = match timeout(
+    let (resume, end_first) = match timeout(
         RESUME_TIMEOUT,
         read_frame_within(&mut stream.recv, MAX_PEER_FRAME),
     )
     .await
     {
-        Ok(Ok(Frame::ResumeFrom { cursor })) => cursor,
+        Ok(Ok(Frame::ResumeFrom { cursor, end_first })) => (cursor, end_first),
         _ => {
             tracing::debug!("{} watched a conversation and sent no resume", peer.short());
             return;
@@ -697,7 +732,7 @@ pub async fn serve(
         }
     };
     if let Some(end) = Watch::new(peer, session_id, registry.clone(), source)
-        .run(stream, look, resume)
+        .run(stream, look, resume, end_first)
         .await
     {
         tracing::debug!(
@@ -742,6 +777,7 @@ impl Watch {
         stream: PeerStream,
         look: SessionLook,
         resume: Option<TranscriptCursor>,
+        end_first: bool,
     ) -> Option<String> {
         let PeerStream { mut send, recv } = stream;
         let (mut reader, fresh) = self.open_transcript(look.transcript.clone(), resume.as_ref());
@@ -754,6 +790,7 @@ impl Watch {
             started_at_ms: reader.as_ref().map(|r| r.started_at_ms()).unwrap_or(0),
             fresh,
             panel: true,
+            bytes: reader.as_ref().and_then(HostTranscript::bytes),
             files: true,
         };
         write_frame(&mut send, &open).await.ok()?;
@@ -767,6 +804,19 @@ impl Watch {
         )
         .await
         .ok()?;
+
+        if let Some(main) = reader.as_ref().filter(|_| fresh && end_first) {
+            let main = main.main_path();
+            let senders = Senders::of(&self.session_id);
+            let end = tokio::task::spawn_blocking(move || end_of(main, senders)).await;
+            let mut frames = frames(end.ok()?).into_iter().peekable();
+            while let Some(lines) = frames.next() {
+                let last = frames.peek().is_none();
+                write_frame(&mut send, &Frame::TranscriptEnd { lines, last })
+                    .await
+                    .ok()?;
+            }
+        }
 
         // Requests from the client, read in a task of their own so the
         // (not cancel-safe) frame read stays out of the select below.

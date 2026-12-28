@@ -166,6 +166,8 @@ pub(crate) fn spawn_window(cx: &mut Context<AppState>) {
     crate::session_panel::spawn_poller(cx);
     // Reload settings.json when something other than Allele edits it (DEV-1278).
     crate::settings_reload::spawn(cx);
+    // Which repository each project is, for paired Macs (DEV-2028).
+    super::project_remotes::spawn(cx);
 
     // Git workspace-status poller (DEV-9). Every 15s, run a
     // porcelain status for the *active* session's clone on the
