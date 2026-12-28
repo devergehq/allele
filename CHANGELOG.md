@@ -13,6 +13,12 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+### Fixed
+- **A working session no longer uses most of a CPU core** (DEV-2081). The pulsing status
+  dots and the turning marks redrew the whole window on every display frame. They now move
+  eight times a second, and not at all while the window is covered or hidden. A redraw also
+  costs less, because the sidebar no longer resolves every project's settings each time.
+
 ## [0.29.0] - 2026-12-28
 
 ### Added

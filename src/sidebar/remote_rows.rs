@@ -495,15 +495,7 @@ pub(super) fn render_remote_session_row(
     let key = format!("{}-{}", machine.id.short(), session.id);
     let status_dot = icon(status_icon, 11.0, status_color);
     let status_dot = if session.status == SessionStatus::Running && !stale {
-        status_dot
-            .with_animation(
-                SharedString::from(format!("remote-pulse-{key}")),
-                Animation::new(std::time::Duration::from_millis(2200))
-                    .repeat()
-                    .with_easing(pulsating_between(0.35, 1.0)),
-                |dot, delta| dot.opacity(delta),
-            )
-            .into_any_element()
+        crate::motion::breathing(status_dot).into_any_element()
     } else {
         status_dot.into_any_element()
     };

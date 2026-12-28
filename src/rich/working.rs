@@ -76,11 +76,7 @@ impl Working {
             theme().attention,
         );
         let mark = if self.since.is_some() {
-            let turn = Animation::new(std::time::Duration::from_millis(1400)).repeat();
-            mark.with_animation("working-mark", turn, |mark, delta| {
-                mark.with_transformation(Transformation::rotate(percentage(delta)))
-            })
-            .into_any_element()
+            crate::motion::turning(mark, std::time::Duration::from_millis(1400)).into_any_element()
         } else {
             mark.into_any_element()
         };

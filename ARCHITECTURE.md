@@ -1033,6 +1033,17 @@ Related: the machine's secret key goes through `platform::SecretStore` (the
 Keychain), never a file. A platform without a secure store refuses rather than
 falling back to disk.
 
+### 7.14 Don't run an endless animation at the display rate
+
+GPUI's `Animation::repeat` and `Window::request_animation_frame` ask for a new
+frame on every display frame, and one new frame lays out and paints the whole
+window. One pulsing dot used most of a core that way (DEV-2081). For an
+animation that never ends, use `crate::motion`: all of them share one timer and
+move a few times a second. Animations that end (`with_animation` without
+`.repeat()`) are fine.
+
+Enforced by `no_animation_runs_at_the_display_rate` in `tests/architecture.rs`.
+
 ## 8. Open follow-ups
 
 Known work not yet landed, in rough priority order:
