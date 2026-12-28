@@ -695,7 +695,8 @@ mod tests {
         };
         let added = [
             more.to_string_lossy().into_owned(),
-            "relative".to_string(),
+            // There, but not a whole path.
+            "src".to_string(),
             mac.at("missing").to_string_lossy().into_owned(),
         ];
         // Without a Cargo.toml, cargo is not asked.
