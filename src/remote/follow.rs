@@ -615,6 +615,7 @@ mod tests {
             label: "one".into(),
             project_id: "p1".into(),
             project_name: "allele".into(),
+            git_remote: None,
             group: None,
             status,
             attention: (status == FeedStatus::AwaitingInput).then_some(FeedAttention::Permission),

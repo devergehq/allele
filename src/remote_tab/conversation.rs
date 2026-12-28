@@ -52,9 +52,6 @@ pub enum Lock {
     /// Waiting on a permission or something only its terminal can answer:
     /// a prompt typed now would land on that.
     Blocked,
-    /// Its turn is still running (maintainer, 3 Dec 2026: refuse rather than
-    /// queue).
-    Working,
 }
 
 impl Lock {
@@ -66,7 +63,6 @@ impl Lock {
             Lock::NotConnected => format!("Not connected to {host}. You can send once it's back."),
             Lock::Sending => "Sending…".into(),
             Lock::Blocked => "It's waiting on you. Answer that before sending a prompt.".into(),
-            Lock::Working => "It's working. You can send when it finishes.".into(),
         }
     }
 }
@@ -90,9 +86,19 @@ pub fn compose_lock(
     }
     match wants? {
         WantsNow::Permission { .. } | WantsNow::TerminalOnly { .. } => Some(Lock::Blocked),
-        WantsNow::Working { .. } => Some(Lock::Working),
-        WantsNow::Nothing { .. } | WantsNow::Interrupted { .. } => None,
+        // Claude Code queues what it gets while it works (DEV-2016).
+        WantsNow::Working { .. } | WantsNow::Nothing { .. } | WantsNow::Interrupted { .. } => None,
     }
+}
+
+/// What the empty message box says.
+fn placeholder(host: &str, works: bool) -> String {
+    let what = if works {
+        "Queue a message for"
+    } else {
+        "Message"
+    };
+    format!("{what} the session on {host}…   (⏎ to send, ⇧⏎ for a new line)")
 }
 
 /// What a prompt's answer from the host means for this Mac: `None` when it
@@ -179,9 +185,7 @@ impl ConversationPane {
             // Attachment storage is keyed by session; nothing is ever stored
             // under this one, attachments being off.
             let mut bar = ComposeBar::new(cx, font_size, String::new()).without_attachments();
-            bar.set_placeholder(format!(
-                "Message the session on {host_name}…   (⏎ to send, ⇧⏎ for a new line)"
-            ));
+            bar.set_placeholder(placeholder(&host_name, false));
             bar
         });
         cx.subscribe(
@@ -621,8 +625,13 @@ impl Render for ConversationPane {
         let status = self.conversation.status();
         let lock = self.lock();
         let lock_text = lock.map(|l| SharedString::from(l.text(&self.host_name)));
-        self.compose
-            .update(cx, |bar, cx| bar.set_lock(lock_text, cx));
+        let works = status.as_ref().map(|s| &s.facts.wants);
+        let works = matches!(works, Some(WantsNow::Working { .. }));
+        let hint = placeholder(&self.host_name, works);
+        self.compose.update(cx, |bar, cx| {
+            bar.set_placeholder(hint);
+            bar.set_lock(lock_text, cx)
+        });
         let font_size = self.font_size;
         // The panel says what the rows around the conversation would.
         let panel = self.render_side_panel(cx);
@@ -776,6 +785,9 @@ impl Render for ConversationPane {
             .children(notice)
             .child(
                 div()
+                    // Or text as wide as the panel is laid out as no width at
+                    // all: one letter to a line (DEV-2013).
+                    .w_full()
                     .flex_1()
                     .min_h(px(0.0))
                     .flex()
@@ -831,19 +843,19 @@ mod tests {
     }
 
     #[test]
-    fn compose_is_refused_while_it_works_with_the_agreed_wording() {
+    fn a_message_can_be_sent_while_it_works() {
         let working = WantsNow::Working {
             activity: None,
             since: 0,
         };
-        assert_eq!(
-            compose_lock(true, true, false, Some(&working)),
-            Some(Lock::Working)
-        );
-        assert_eq!(
-            Lock::Working.text("Studio"),
-            "It's working. You can send when it finishes."
-        );
+        assert_eq!(compose_lock(true, true, false, Some(&working)), None);
+        // One at a time, and never without control.
+        let sending = compose_lock(true, true, true, Some(&working));
+        assert_eq!(sending, Some(Lock::Sending));
+        let watching = compose_lock(false, true, false, Some(&working));
+        assert_eq!(watching, Some(Lock::ViewOnly));
+        assert!(super::placeholder("Studio", true).starts_with("Queue"));
+        assert!(super::placeholder("Studio", false).starts_with("Message"));
     }
 
     #[test]
