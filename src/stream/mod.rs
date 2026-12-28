@@ -28,4 +28,5 @@ pub use ledger::*;
 #[allow(unused_imports)]
 pub use parser::*;
 pub use prompt::{unwrapped, Prompt, Sender};
+pub(crate) use prompt::{CARRY_ON, DISPATCH_LINE, NO_REPLY_LINE};
 pub use tool_output::{Picture, ToolOutput, ToolPicture};

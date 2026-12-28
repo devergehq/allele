@@ -67,6 +67,8 @@ struct Entry {
     text_lower: String,
     /// A file path this entry produced, if any (drives Artifact jumps).
     artifact: Option<String>,
+    /// A tool call that failed.
+    failed: bool,
 }
 
 /// Searchable index over the projected narrative.
@@ -91,7 +93,16 @@ impl NarrativeIndex {
             text: text.to_string(),
             text_lower: text.to_lowercase(),
             artifact: artifact.map(|s| s.to_string()),
+            failed: false,
         });
+    }
+
+    /// The tool call recorded as `seq` failed. Its result comes later than
+    /// the call itself.
+    pub fn mark_failed(&mut self, seq: usize) {
+        if let Ok(at) = self.entries.binary_search_by_key(&seq, |e| e.seq) {
+            self.entries[at].failed = true;
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -185,6 +196,7 @@ impl NarrativeIndex {
 
     fn target_for(&self, e: &Entry) -> Option<JumpTarget> {
         let kind = match &e.role {
+            _ if e.failed => JumpKind::Error,
             NarrativeRole::PhaseHeader(stage) => {
                 JumpKind::Phase(stage.display_label().unwrap_or_else(|| "STAGE".into()))
             }
