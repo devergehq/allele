@@ -139,6 +139,7 @@ impl NormalizingAdapter for TerminalNormalizer {
         ParsedLine {
             events: vec![RichEvent::TextBlock {
                 text: line.to_string(),
+                said: Default::default(),
                 parent_agent_id: None,
             }],
             coverage: Coverage::Full,
@@ -201,6 +202,7 @@ impl NormalizingAdapter for OpencodeNormalizer {
                 return ParsedLine {
                     events: vec![RichEvent::TextBlock {
                         text: line.to_string(),
+                        said: Default::default(),
                         parent_agent_id: None,
                     }],
                     coverage: Coverage::Full,
@@ -216,6 +218,7 @@ impl NormalizingAdapter for OpencodeNormalizer {
                 if let Some(text) = extract_text(&value) {
                     return ParsedLine::full(vec![RichEvent::TextBlock {
                         text,
+                        said: Default::default(),
                         parent_agent_id: None,
                     }]);
                 }

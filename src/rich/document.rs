@@ -7,7 +7,7 @@
 use crate::rich::narrative::{without_classification, Annotation, NarrativeProjector};
 use crate::rich::permissions::{DecisionLog, PermissionAction, PermissionRequest};
 use crate::rich::tool_rail::{classify_tool, default_collapsed, RoutineRailSummary};
-use crate::stream::{NoticeKind, Prompt, RichEvent, Sender, ToolOutput};
+use crate::stream::{NoticeKind, Prompt, RichEvent, Said, Sender, ToolOutput};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Unique identifier for a block in the document.
@@ -201,6 +201,8 @@ pub struct RichDocument {
     /// What Claude has asked since the last prompt that could answer it.
     /// Replies to the Floor often repeat what is still open (DEV-1984).
     asked: HashSet<String>,
+    /// Whether a text is a reply or a note, for each that says.
+    said: HashMap<BlockId, Said>,
     /// Lines for messages you sent that still wait to be delivered.
     waiting: Vec<BlockId>,
     /// The same once delivered: the message itself is there now (DEV-2044).
@@ -234,6 +236,7 @@ impl RichDocument {
         Self {
             floor_turns: BTreeMap::new(),
             asked: HashSet::new(),
+            said: HashMap::new(),
             waiting: Vec::new(),
             delivered: HashSet::new(),
             blocks: Vec::new(),
@@ -399,7 +402,7 @@ impl RichDocument {
         let (Some(ba), Some(bb)) = (self.blocks.get(a), self.blocks.get(b)) else {
             return false;
         };
-        if ba.parent_agent_id != bb.parent_agent_id {
+        if ba.parent_agent_id != bb.parent_agent_id || self.is_note(ba.id) != self.is_note(bb.id) {
             return false;
         }
         self.annotation(ba.id).map(|a| a.turn) == self.annotation(bb.id).map(|a| a.turn)
@@ -424,14 +427,36 @@ impl RichDocument {
             .join("\n\n")
     }
 
-    /// Whether the block at `ix` is the first prose of its turn, and so the
-    /// one place that turn's speaker should be named (DEV-574).
+    pub fn said(&self, id: BlockId) -> Said {
+        self.said.get(&id).copied().unwrap_or_default()
+    }
+
+    /// Whether a text was said on the way to a tool call (DEV-2045).
+    pub fn is_note(&self, id: BlockId) -> bool {
+        self.said(id) == Said::Note
+    }
+
+    /// Something came of the turn `id` is in, if the Floor started it.
+    pub fn keep_turn_of(&mut self, id: BlockId) {
+        let turn = self.annotation(id).map(|a| a.turn);
+        if let Some(came @ Came::Nothing) = turn.and_then(|t| self.floor_turns.get_mut(&t)) {
+            *came = Came::Something;
+        }
+    }
+
+    /// Whether a block shows a line Allele could not read.
+    pub fn is_unread_event(&self, id: BlockId) -> bool {
+        use crate::rich::narrative::NarrativeRole;
+        self.annotation(id)
+            .is_some_and(|a| a.role == NarrativeRole::Unsupported)
+    }
+
+    /// Whether the text at `ix` has its speaker's name above it.
     ///
-    /// One label per turn, not one per block: a turn emits several text blocks
-    /// and a label on each stuttered down the left edge, which is what DEV-572
-    /// removed. But removing it entirely left a block reached by search with no
-    /// visible owner at all, so it comes back here — once, where the turn does.
-    pub fn starts_turn_prose(&self, ix: usize) -> bool {
+    /// Each reply does, and no note (DEV-2045). Where nothing says which it
+    /// is, the first text of the turn that isn't a note does: a name on each
+    /// stuttered down the left edge (DEV-572, DEV-574).
+    pub fn names_speaker(&self, ix: usize) -> bool {
         let Some(block) = self.blocks.get(ix) else {
             return false;
         };
@@ -441,6 +466,12 @@ impl RichDocument {
         if block.parent_agent_id.is_some() {
             // Subagents are attributed once per run by their own header.
             return false;
+        }
+        match self.said.get(&block.id) {
+            Some(Said::Note) => return false,
+            // Unless it goes on from the text above.
+            Some(Said::Reply) => return ix == 0 || !self.merges_with(ix - 1, ix),
+            _ => {}
         }
         let turn = self.annotation(block.id).map(|a| a.turn);
         // Turns only go up, so an earlier turn's block ends the search. Without
@@ -454,6 +485,7 @@ impl RichDocument {
                 t == turn
                     && earlier.parent_agent_id.is_none()
                     && matches!(earlier.kind, BlockKind::Text { .. })
+                    && !self.is_note(earlier.id)
             })
     }
 
@@ -836,6 +868,7 @@ impl RichDocument {
 
             RichEvent::TextBlock {
                 text,
+                said,
                 parent_agent_id,
             } => {
                 // Complete text block — close any streaming block first
@@ -850,6 +883,9 @@ impl RichDocument {
                     collapsed: false,
                     cached_height: None,
                 });
+                if said != Said::Unknown {
+                    self.said.insert(id, said);
+                }
                 Some(id)
             }
 
@@ -1334,6 +1370,7 @@ mod narrative_wiring_tests {
         let id = doc
             .apply_event(RichEvent::TextBlock {
                 text: "Phase 1: OBSERVE (1/7)".into(),
+                said: Default::default(),
                 parent_agent_id: None,
             })
             .unwrap();
@@ -1353,11 +1390,13 @@ mod narrative_wiring_tests {
 
         doc.apply_event(RichEvent::TextBlock {
             text: "## PLAN".into(),
+            said: Default::default(),
             parent_agent_id: None,
         });
         let prose = doc
             .apply_event(RichEvent::TextBlock {
                 text: "sequencing the work".into(),
+                said: Default::default(),
                 parent_agent_id: None,
             })
             .unwrap();
@@ -1480,6 +1519,7 @@ mod rail_tests {
     fn says(text: &str) -> RichEvent {
         RichEvent::TextBlock {
             text: text.into(),
+            said: Default::default(),
             parent_agent_id: None,
         }
     }
@@ -1697,6 +1737,7 @@ mod turn_grouping_tests {
     fn text(s: &str) -> RichEvent {
         RichEvent::TextBlock {
             text: s.into(),
+            said: Default::default(),
             parent_agent_id: None,
         }
     }
@@ -1704,6 +1745,7 @@ mod turn_grouping_tests {
     fn subagent_text(s: &str, agent: &str) -> RichEvent {
         RichEvent::TextBlock {
             text: s.into(),
+            said: Default::default(),
             parent_agent_id: Some(agent.into()),
         }
     }
@@ -1824,7 +1866,7 @@ mod turn_grouping_tests {
         doc.apply_event(tool("t1"));
         doc.apply_event(text("second"));
         let anchors: Vec<bool> = (0..doc.blocks().len())
-            .map(|i| doc.starts_turn_prose(i))
+            .map(|i| doc.names_speaker(i))
             .collect();
         assert_eq!(
             anchors,
@@ -1834,14 +1876,58 @@ mod turn_grouping_tests {
     }
 
     #[test]
+    fn each_reply_is_named_and_kept_apart_from_the_notes() {
+        let said = |text: &str, said| RichEvent::TextBlock {
+            text: text.into(),
+            said,
+            parent_agent_id: None,
+        };
+        let mut doc = RichDocument::new();
+        doc.push_user_prompt("go".into());
+        doc.apply_event(said("I'll look.", Said::Note));
+        doc.apply_event(tool("t1"));
+        doc.apply_event(said("And there.", Said::Note));
+        doc.apply_event(said("It is baked.", Said::Reply));
+        doc.apply_event(said("Eat it warm.", Said::Reply));
+        // Something else woke it, without a prompt.
+        doc.apply_event(tool("t2"));
+        doc.apply_event(said("It is sliced.", Said::Reply));
+        doc.push_live("Now I".into());
+        let named: Vec<_> = (0..doc.block_count())
+            .filter(|ix| doc.names_speaker(*ix))
+            .collect();
+        assert_eq!(named, [4, 7]);
+        assert_eq!(doc.run_len_at(3), 1, "a note does not join a reply");
+        assert_eq!(doc.run_len_at(4), 2);
+        assert_ne!(
+            doc.annotation(1).unwrap().role,
+            crate::rich::narrative::NarrativeRole::Decision
+        );
+    }
+
+    #[test]
+    fn a_text_being_written_is_named_after_notes_only() {
+        let mut doc = RichDocument::new();
+        doc.push_user_prompt("go".into());
+        doc.apply_event(RichEvent::TextBlock {
+            text: "I'll look.".into(),
+            said: Said::Note,
+            parent_agent_id: None,
+        });
+        doc.push_live("It is".into());
+        assert!(!doc.names_speaker(1));
+        assert!(doc.names_speaker(2));
+    }
+
+    #[test]
     fn each_turn_names_its_speaker_again() {
         let mut doc = RichDocument::new();
         doc.push_user_prompt("one".into());
         doc.apply_event(text("a"));
         doc.push_user_prompt("two".into());
         doc.apply_event(text("b"));
-        assert!(doc.starts_turn_prose(1));
-        assert!(doc.starts_turn_prose(3), "a new turn is named again");
+        assert!(doc.names_speaker(1));
+        assert!(doc.names_speaker(3), "a new turn is named again");
     }
 
     #[test]
@@ -1849,7 +1935,7 @@ mod turn_grouping_tests {
         let mut doc = RichDocument::new();
         doc.push_user_prompt("go".into());
         doc.apply_event(tool("t1"));
-        assert!((0..doc.blocks().len()).all(|i| !doc.starts_turn_prose(i)));
+        assert!((0..doc.blocks().len()).all(|i| !doc.names_speaker(i)));
     }
 
     #[test]
@@ -1858,7 +1944,7 @@ mod turn_grouping_tests {
         let mut doc = RichDocument::new();
         doc.push_user_prompt("go".into());
         doc.apply_event(subagent_text("delegated", "toolu_1"));
-        assert!(!doc.starts_turn_prose(1));
+        assert!(!doc.names_speaker(1));
     }
 
     #[test]
@@ -1899,6 +1985,7 @@ mod rail_grouping_tests {
     fn text(s: &str) -> RichEvent {
         RichEvent::TextBlock {
             text: s.into(),
+            said: Default::default(),
             parent_agent_id: None,
         }
     }
