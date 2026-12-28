@@ -190,6 +190,7 @@ mod tests {
             label: format!("label {id}"),
             project_id: format!("p-{project}"),
             project_name: project.into(),
+            git_remote: None,
             group: None,
             status,
             attention: (status == FeedStatus::AwaitingInput).then_some(FeedAttention::Question),

@@ -35,6 +35,11 @@ pub(crate) struct SessionEntry {
     pub label: String,
     pub project_id: String,
     pub project_name: String,
+    /// Which repository the project is; see
+    /// [`crate::dispatch::protocol::ProjectSummary::git_remote`]. Absent from
+    /// an older host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_remote: Option<String>,
     /// Sidebar group within the project, if any (DEV-853).
     #[serde(default)]
     pub group: Option<String>,
@@ -111,5 +116,23 @@ mod tests {
         assert_eq!(json["change"]["attention"], "permission");
         let back: StatusDelta = serde_json::from_value(json).expect("round trip");
         assert_eq!(back, delta);
+    }
+
+    /// A paired Mac on an older version sends neither message's `git_remote`.
+    #[test]
+    fn messages_from_a_mac_without_git_remotes_still_decode() {
+        let session: SessionEntry = serde_json::from_str(
+            r#"{"id":"s","label":"l","project_id":"p","project_name":"app",
+                "status":"idle","last_activity_ms":1}"#,
+        )
+        .expect("an older feed entry");
+        assert_eq!(session.git_remote, None);
+        let project: crate::dispatch::protocol::ProjectSummary =
+            serde_json::from_str(r#"{"id":"p","name":"app","source_path":"","session_count":0}"#)
+                .expect("an older project summary");
+        assert_eq!(project.git_remote, None);
+        // And nothing new is sent for a project without one.
+        let sent = serde_json::to_value(&session).expect("serialise");
+        assert!(sent.get("git_remote").is_none());
     }
 }

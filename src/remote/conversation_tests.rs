@@ -90,7 +90,7 @@ fn shown(feed: &[Feed]) -> Vec<String> {
     feed.iter()
         .filter_map(|f| match f {
             Feed::Line { text, .. } => Some(text.clone()),
-            Feed::Clear => None,
+            Feed::Clear | Feed::End { .. } => None,
         })
         .collect()
 }
@@ -128,8 +128,16 @@ fn every_conversation_frame_round_trips_through_json() {
         Frame::WatchConversation {
             session_id: "s-1".into(),
         },
-        Frame::ResumeFrom { cursor: None },
         Frame::ResumeFrom {
+            cursor: None,
+            end_first: false,
+        },
+        Frame::TranscriptEnd {
+            lines: Vec::new(),
+            last: true,
+        },
+        Frame::ResumeFrom {
+            end_first: true,
             cursor: Some(cursor),
         },
         Frame::ConversationOpen {
@@ -138,6 +146,7 @@ fn every_conversation_frame_round_trips_through_json() {
             started_at_ms: 42,
             fresh: true,
             panel: true,
+            bytes: Some(9),
         },
         Frame::WatchPanel { on: true },
         Frame::ConversationPanel { panel: panel() },
@@ -591,9 +600,15 @@ async fn watch_session(
         session_id: session_id.into(),
     };
     write_frame(&mut stream.send, &first).await.unwrap();
-    write_frame(&mut stream.send, &Frame::ResumeFrom { cursor })
-        .await
-        .unwrap();
+    write_frame(
+        &mut stream.send,
+        &Frame::ResumeFrom {
+            cursor,
+            end_first: false,
+        },
+    )
+    .await
+    .unwrap();
     stream
 }
 
@@ -634,6 +649,7 @@ impl Viewer {
                     self.shown.clear();
                 }
                 Feed::Line { text, .. } => self.shown.push(text),
+                Feed::End { .. } => panic!("not asked for"),
             }
         }
     }
@@ -1135,10 +1151,11 @@ async fn an_answer_in_the_panel_needs_control() {
 fn an_older_hosts_messages_still_read() {
     let open = r#"{"type":"conversation_open","transcript":"abc","agent":"claude",
         "started_at_ms":1,"fresh":true}"#;
-    let Ok(Frame::ConversationOpen { panel, .. }) = serde_json::from_str(open) else {
+    let Ok(Frame::ConversationOpen { panel, bytes, .. }) = serde_json::from_str(open) else {
         panic!("not read")
     };
     assert!(!panel, "it offers no panel");
+    assert_eq!(bytes, None);
     let lines = r#"{"type":"transcript_lines","lines":[{"file":"","end":3,"text":"{}"}]}"#;
     let Ok(Frame::TranscriptLines { lines }) = serde_json::from_str(lines) else {
         panic!("not read")
@@ -1266,7 +1283,10 @@ fn who_sent_a_prompt_crosses_the_link() {
     let mut feeds = crate::transcript::LineFeeds::new(AgentKind::Claude);
     let mut from = Vec::new();
     for feed in viewer.lines(read_all(&mut host)) {
-        let Feed::Line { file, text, sender } = feed else {
+        let Feed::Line {
+            file, text, sender, ..
+        } = feed
+        else {
             continue;
         };
         for event in feeds.apply(&file, &text, sender) {
@@ -1277,4 +1297,47 @@ fn who_sent_a_prompt_crosses_the_link() {
     }
     let expected = [("bake it", baker), ("eat it", Sender::You)];
     assert_eq!(from, expected.map(|(text, who)| (text.to_string(), who)));
+}
+
+/// A hundred lines, two megabytes.
+fn append_long(path: &Path) {
+    let long = |n: u32| format!("{{\"n\":{n},\"pad\":\"{}\"}}\n", "x".repeat(20_000));
+    append(path, &(1..=100).map(long).collect::<String>());
+}
+
+#[tokio::test]
+async fn an_older_viewer_is_never_sent_the_end_first() {
+    let net = MemNet::new();
+    let host = Host::start(&net);
+    append_long(&host.path);
+    let (_laptop, conn, _control) = host.peer(&net, VIEW).await;
+    let mut stream = watch(&conn, None).await;
+    let mut viewer = Viewer::new();
+    // It fails on a frame it doesn't know.
+    let whole = |v: &Viewer| v.shown.len() == 100;
+    viewer.until(&mut stream, "the whole", whole).await;
+}
+
+#[tokio::test]
+async fn a_long_conversation_sends_its_end_first_to_a_mac_that_asks() {
+    let net = MemNet::new();
+    let host = Host::start(&net);
+    append_long(&host.path);
+    let (_laptop, conn, _control) = host.peer(&net, VIEW).await;
+    let watching = Watching::start(conn);
+    let feed = std::cell::RefCell::new(Vec::new());
+    let whole = |r: &RemoteConversation| {
+        let mut feed = feed.borrow_mut();
+        feed.extend(r.take_feed());
+        shown(&feed).len() == 100
+    };
+    watching.until("the whole", whole).await;
+    let feed = feed.into_inner();
+    let [Feed::Clear, Feed::End { lines, read_to }, rest @ ..] = &feed[..] else {
+        panic!("the end is not first")
+    };
+    let (end, rest) = (shown(lines), shown(rest));
+    assert!((40..60).contains(&end.len()), "{}", end.len());
+    assert_eq!(rest[100 - end.len()..], end);
+    assert_eq!(*read_to, watching.remote.received().bytes);
 }
