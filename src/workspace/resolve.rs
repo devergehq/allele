@@ -113,6 +113,7 @@ pub const ALLELE_ONLY: &[&str] = &[
     "keep_awake_while_working",
     "usage_counting_enabled",
     "discard_cleans_up",
+    "build_folder_places",
     "dispatch",
     "agents",
     "browser_integration_enabled",

@@ -1155,7 +1155,7 @@ fn degraded_body(title: &str, detail: &str) -> Div {
 }
 
 /// Human-readable byte size (e.g. `1.4 MB`).
-fn human_size(bytes: u64) -> String {
+pub(crate) fn human_size(bytes: u64) -> String {
     const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
     let mut val = bytes as f64;
     let mut unit = 0;

@@ -190,6 +190,7 @@ dependencies = [
  "image",
  "iroh",
  "libc",
+ "memchr",
  "notify",
  "objc",
  "objc2",

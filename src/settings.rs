@@ -398,6 +398,11 @@ pub struct Settings {
     #[serde(default = "default_true")]
     pub discard_cleans_up: bool,
 
+    /// Further places with cargo build folders for the daily clean-up
+    /// (DEV-1903). Where cargo builds now is found without this.
+    #[serde(default)]
+    pub build_folder_places: Vec<String>,
+
     /// When true, the sidebar shows only sessions with a live agent attached
     /// (see `SessionStatus::is_active`) and hides any project left with
     /// nothing to show. Suspended/Done sessions are hidden, not deleted —
@@ -831,6 +836,7 @@ impl Default for Settings {
             usage_counting_enabled: true,
             archive_retention_days: default_archive_retention_days(),
             discard_cleans_up: true,
+            build_folder_places: Vec::new(),
             sidebar_active_only: false,
             attention_bar_collapsed: false,
             session_panel_visible: true,

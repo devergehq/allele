@@ -148,7 +148,12 @@ pub(crate) const SETTINGS: &[SettingDoc] = &[
     doc(
         "discard_cleans_up",
         "bool",
-        "Clean up what a discarded session leaves outside its workspace. On discard: the cargo build folder that only its workspace used (`build.build-dir`, `CARGO_TARGET_DIR`), and the build folders of app copies in its Claude Code scratch folder. When its archive is deleted or expires: the scratch folder itself. Kept: a build folder the project's own checkout uses too, one without cargo's `CACHEDIR.TAG`, and anything in use. Default true. Also in Settings → Sessions.",
+        "Clean up what a discarded session leaves outside its workspace. On discard: the cargo build folder that only its workspace used (`build.build-dir`, `CARGO_TARGET_DIR`), and the build folders of app copies in its Claude Code scratch folder. When its archive is deleted or expires: the scratch folder itself. Kept: a build folder the project's own checkout uses too, one without cargo's `CACHEDIR.TAG`, and anything in use. Once a day also the build folders in cargo's `{workspace-path-hash}` layout whose workspace is gone and that did not change for a day; `~/.allele/clean-up.json` lists the last ones. Default true. Also in Settings → Sessions.",
+    ),
+    doc(
+        "build_folder_places",
+        "string[]",
+        "Further folders in which the daily clean-up of `discard_cleans_up` looks for cargo build folders, for example one cargo used before. Absolute, or from `~/`. Where cargo builds now is found without this. Default empty. Also in Settings → Sessions.",
     ),
     doc(
         "archive_retention_days",
