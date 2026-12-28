@@ -547,6 +547,9 @@ fn waits_for_you(text: &str) -> bool {
     {
         from = start + len;
         let rest = &lower[from..];
+        if names_the_list(&lower[..start], rest) {
+            continue;
+        }
         let next = rest.trim_start_matches(|c: char| c.is_alphabetic());
         let of_yours = &rest[..rest.len() - next.len()];
         let is_yours = match of_yours {
@@ -567,6 +570,22 @@ fn waits_for_you(text: &str) -> bool {
         }
     }
     false
+}
+
+/// Whether a "needs you" between `before` and `after` is the name of the list,
+/// in a sentence about it: in quotes, or "Needs you: lists every question".
+fn names_the_list(before: &str, after: &str) -> bool {
+    let is_quoted = before.ends_with(['"', '“'])
+        && after.trim_start_matches(['.', ',']).starts_with(['"', '”']);
+    let says_what_it_does = before.is_empty()
+        && after.strip_prefix(':').is_some_and(|does| {
+            let verb = words(does).next().unwrap_or_default();
+            matches!(
+                verb.as_str(),
+                "lists" | "shows" | "works" | "stays" | "keeps" | "finds" | "says" | "has"
+            )
+        });
+    is_quoted || says_what_it_does
 }
 
 /// "My two questions are still open".
@@ -859,6 +878,32 @@ mod tests {
         assert_eq!(ids(&asks), [("Q1".into(), 1)]);
         assert!(!asks.stated(9, &[]));
         assert!(asks.open().is_empty());
+    }
+
+    #[test]
+    fn a_sentence_about_the_list_asks_nothing() {
+        for reply in [
+            "Allele shows that list in \"Needs you\", with answer buttons.",
+            "1. Bake the rye, with steps 1–3 and \"Needs you\".",
+            "- **Needs you:** lists every question Claude has open for you.",
+            "In this version \"Needs you\" still works out the questions.",
+            "Any reply will end with a numbered “Needs you” list.",
+        ] {
+            assert_eq!(asked(reply), [""; 0], "{reply}");
+        }
+        for (reply, ask) in [
+            (
+                "**Needs you:** may I heat oven 2?",
+                "Needs you: may I heat oven 2?",
+            ),
+            (
+                "- **Needs you:** your yes to the rye.",
+                "Needs you: your yes to the rye.",
+            ),
+            ("The \"rye\" oven needs you.", "The \"rye\" oven needs you."),
+        ] {
+            assert_eq!(asked(reply), [ask]);
+        }
     }
 
     #[test]
