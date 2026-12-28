@@ -13,6 +13,10 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+### Added
+- **The conversation's scroll bar can be dragged and clicked** (DEV-2017), and "Latest"
+  takes you back to the end after scrolling up.
+
 ## [0.25.0] - 2026-12-28
 
 ### Added
