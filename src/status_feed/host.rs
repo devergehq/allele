@@ -158,6 +158,7 @@ fn entry_for(project: &Project, session: &Session) -> SessionEntry {
         label: session.label.clone(),
         project_id: project.id.clone(),
         project_name: project.name.clone(),
+        git_remote: project.git_remote.clone(),
         group: session.group.clone(),
         status,
         attention,

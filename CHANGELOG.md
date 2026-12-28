@@ -13,6 +13,20 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+### Added
+- **Paired Macs can tell that they have the same project** (DEV-2028). Each Mac now says
+  which Git repository a project is, without any user name, password or token. When you
+  start a session on another Mac, New Session preselects the same repository there, even
+  if the project has another name. Both Macs need this version; with an older one,
+  projects are matched by name as before.
+
+### Changed
+- **Session Sync no longer picks one of two projects that share a name** (DEV-2028) when no
+  Git remote tells them apart. It asks you to rename one.
+- **A message can be sent to a session on another Mac while it works** (DEV-2016). Claude
+  Code queues it, as it does what you type in its own terminal. Needs this version on both
+  Macs. Messages from other agents still wait for the turn to end.
+
 ## [0.25.0] - 2026-12-28
 
 ### Added

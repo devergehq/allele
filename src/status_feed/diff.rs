@@ -30,6 +30,7 @@ pub(crate) fn diff(old: &[SessionEntry], new: &[SessionEntry]) -> Vec<StatusChan
         };
         if prev.project_id != entry.project_id
             || prev.project_name != entry.project_name
+            || prev.git_remote != entry.git_remote
             || prev.group != entry.group
         {
             // Structural move: replace the whole entry.
@@ -67,6 +68,7 @@ pub(crate) mod tests {
             label: format!("label {id}"),
             project_id: "p1".into(),
             project_name: "proj".into(),
+            git_remote: None,
             group: None,
             status,
             attention: None,
@@ -145,6 +147,21 @@ pub(crate) mod tests {
         let old = entry("a", FeedStatus::Idle);
         let mut new = old.clone();
         new.project_name = "renamed".into();
+        assert_eq!(
+            diff(&[old], std::slice::from_ref(&new)),
+            vec![StatusChange::Added { session: new }]
+        );
+    }
+
+    /// The remote is read after the first view is published, so without this a
+    /// Mac that is already connected would never hear it (DEV-2028).
+    #[test]
+    fn a_remote_that_arrives_later_replaces_the_entry() {
+        let old = entry("a", FeedStatus::Idle);
+        let new = SessionEntry {
+            git_remote: Some("github.com/org/app".into()),
+            ..old.clone()
+        };
         assert_eq!(
             diff(&[old], std::slice::from_ref(&new)),
             vec![StatusChange::Added { session: new }]

@@ -845,6 +845,7 @@ mod tests {
                 name: "allele".into(),
                 source_path: "/Users/someone/code/allele".into(),
                 session_count: 1,
+                git_remote: Some("github.com/org/allele".into()),
             }],
         });
         let Response::Projects { projects } = projects else {
@@ -852,6 +853,11 @@ mod tests {
         };
         assert_eq!(projects[0].source_path, "");
         assert_eq!(projects[0].name, "allele");
+        assert_eq!(
+            projects[0].git_remote.as_deref(),
+            Some("github.com/org/allele"),
+            "the repository is what tells another Mac which project this is"
+        );
 
         let summary = crate::dispatch::protocol::SessionSummary {
             session_id: "s".into(),
