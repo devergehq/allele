@@ -38,7 +38,7 @@ pub struct SyncHeader {
 /// Project identity carried in the bundle so the target machine can match the
 /// session to a local project. DEV-191 populates `git_remote`; the resolver
 /// matches on remote URL first and falls back to `name`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectIdentity {
     /// Opened-folder name (≈ repo name) — the legacy key.
     pub name: String,

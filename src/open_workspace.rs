@@ -418,6 +418,29 @@ name = "Website"
         assert_eq!(allele_hours, Settings::default().rest_after_hours);
     }
 
+    /// `rest_after` takes a short cut past the resolver (DEV-2081).
+    #[test]
+    fn rest_after_agrees_with_the_resolver() {
+        let allele = Settings {
+            rest_after_hours: 7,
+            ..Settings::default()
+        };
+        for own in [None, Some(0), Some(5)] {
+            let project = crate::settings::ProjectSettings {
+                rest_after_hours: own,
+                ..Default::default()
+            };
+            let resolved = crate::workspace::resolve::Resolution::for_project(&allele, &project)
+                .get_as::<u64>("rest_after_hours")
+                .unwrap();
+            assert_eq!(
+                project.rest_after(&allele),
+                Duration::from_secs(resolved.value * 3600),
+                "{own:?}"
+            );
+        }
+    }
+
     /// ISC-23: one folder in two workspaces is two projects, each with its
     /// own workspace's settings.
     #[test]

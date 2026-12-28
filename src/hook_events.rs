@@ -440,7 +440,7 @@ impl AppState {
                 self.is_looking_at(&alerted_id),
             );
             if let Some(sound) = &response.sound {
-                hooks::play_sound(sound);
+                self.platform.shell.play_sound(sound);
             }
             if response.notify {
                 let body = match event {
@@ -959,6 +959,8 @@ mod permission_card_tests {
     }
 
     fn on_screen(cx: &mut TestAppContext) -> Fixture {
+        // The transcript is read on a real thread, which may answer at any time.
+        cx.executor().allow_parking();
         let mut project = Project::new("alpha".into(), "/nowhere/alpha".into());
         let (now, age) = (SystemTime::now(), Duration::ZERO);
         let whole = Orchestration::Full;

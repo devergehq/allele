@@ -117,6 +117,7 @@ pub enum ClientView {
         confirmation: String,
     },
     Paired {
+        peer: PeerId,
         machine_name: String,
     },
     Failed(String),
@@ -600,6 +601,7 @@ impl RemoteService {
                         host.id.short()
                     );
                     ClientView::Paired {
+                        peer: host.id,
                         machine_name: host.machine_name,
                     }
                 }
@@ -619,6 +621,12 @@ impl RemoteService {
         }
     }
 
+    /// Show `view` as the state of *Add machine*, for a test of the window.
+    #[cfg(test)]
+    pub(crate) fn show_client(&self, view: ClientView) {
+        self.inner.set_client(view);
+    }
+
     pub fn dismiss_client(&self) {
         if !self.inner.client_busy.load(Ordering::SeqCst) {
             self.inner.set_client(ClientView::Idle);
@@ -633,6 +641,11 @@ impl RemoteService {
             if allowed { "granted" } else { "lost" }
         );
         Ok(())
+    }
+
+    /// Change the letters and colour that mark this Mac's sessions here.
+    pub fn set_tag(&self, peer: PeerId, tag: super::tag::MachineTag) -> Result<()> {
+        self.inner.registry.set_tag(peer, tag)
     }
 
     /// *Remove*: revoke the peer and close its connections now.

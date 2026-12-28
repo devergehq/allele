@@ -1,6 +1,7 @@
 use crate::session::Session;
 use crate::settings::ProjectSettings;
 use crate::sidebar::groups::{GroupNameTooLong, GroupOrder};
+use crate::sidebar::row_order::{RowKey, RowOrder};
 use crate::state::ArchivedSession;
 use std::path::PathBuf;
 use uuid::Uuid;
@@ -35,6 +36,14 @@ pub struct Project {
     /// than derived from the sessions, which is what lets a group that empties
     /// and refills come back in its old position instead of jumping to the end.
     pub group_order: GroupOrder,
+    /// Where paired Macs' sessions sit among this Mac's (DEV-2029). Empty
+    /// while the project has none.
+    pub row_order: RowOrder,
+    /// The project's Git remote in the form that may leave this Mac
+    /// ([`crate::sync::identity::shareable_remote`]). `None` until
+    /// `startup::project_remotes` has read it, or when there is none to send.
+    /// Never saved.
+    pub git_remote: Option<String>,
 }
 
 impl Project {
@@ -48,7 +57,47 @@ impl Project {
             archives: Vec::new(),
             settings: ProjectSettings::default(),
             group_order: GroupOrder::default(),
+            row_order: RowOrder::default(),
+            git_remote: None,
         }
+    }
+
+    /// Which project this is, as far as another Mac can tell.
+    pub fn identity(&self) -> crate::sync::ProjectIdentity {
+        crate::sync::ProjectIdentity {
+            name: self.name.clone(),
+            git_remote: self.git_remote.clone(),
+        }
+    }
+
+    /// Move a session row to where `to` is: the drop half of dragging it.
+    /// `sessions` follows, so a session on this Mac has one position and not
+    /// two. Returns whether anything moved.
+    pub(crate) fn move_row(&mut self, from: &RowKey, to: &RowKey) -> bool {
+        // A project with no remote session keeps no list between moves.
+        let mut order = std::mem::take(&mut self.row_order);
+        let only_local = order.is_empty();
+        if only_local {
+            order = RowOrder::of_local(self.sessions.iter().map(|s| s.id.as_str()));
+        }
+        let moved = order.move_row(from, to);
+        if moved {
+            let place: std::collections::HashMap<&str, usize> = order
+                .rows()
+                .iter()
+                .enumerate()
+                .filter_map(|(at, row)| match row {
+                    RowKey::Local(id) => Some((id.as_str(), at)),
+                    RowKey::Remote(_) => None,
+                })
+                .collect();
+            self.sessions
+                .sort_by_key(|s| place.get(s.id.as_str()).copied().unwrap_or(usize::MAX));
+        }
+        if !only_local {
+            self.row_order = order;
+        }
+        moved
     }
 
     /// Clean a group name and resolve it to this project's spelling of it,

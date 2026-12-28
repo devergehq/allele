@@ -21,7 +21,7 @@ use crate::theme::theme;
 
 pub const KEY_CONTEXT: &str = "Transcript";
 
-actions!(transcript, [Copy]);
+actions!(transcript, [Copy, PreviousMessage, NextMessage]);
 
 /// A place in the conversation. The order of the fields is the reading order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -64,6 +64,8 @@ struct Kept {
 #[derive(Default)]
 struct State {
     painted: Vec<Painted>,
+    /// Where each block was put in this frame, also those just out of sight.
+    placed: BTreeMap<BlockId, Bounds<Pixels>>,
     /// The pieces seen since the selection began, for what is scrolled away.
     kept: BTreeMap<(BlockId, usize), Kept>,
     selected: Option<Selected>,
@@ -100,7 +102,29 @@ impl Selection {
 
     /// Forget where things were: the conversation is about to be drawn.
     pub(super) fn new_frame(&self) {
-        self.0.borrow_mut().painted.clear();
+        let mut state = self.0.borrow_mut();
+        state.painted.clear();
+        state.placed.clear();
+    }
+
+    /// The first block of which something is below `y`.
+    pub(super) fn first_below(&self, y: Pixels) -> Option<BlockId> {
+        let state = self.0.borrow();
+        let mut placed = state.placed.iter();
+        placed.find(|(_, at)| at.bottom() > y).map(|(id, _)| *id)
+    }
+
+    pub(super) fn starts_above(&self, block: BlockId, y: Pixels) -> bool {
+        let state = self.0.borrow();
+        state.placed.get(&block).is_some_and(|at| at.top() < y)
+    }
+
+    /// Whether any of `block` can be seen in `list`.
+    pub(super) fn shows(&self, block: BlockId, list: &ListState) -> bool {
+        let state = self.0.borrow();
+        let window = list.viewport_bounds();
+        let at = state.placed.get(&block);
+        at.is_some_and(|at| at.bottom() > window.top() && at.top() < window.bottom())
     }
 
     pub(super) fn clear(&self) {
@@ -525,11 +549,14 @@ impl Element for InBlock {
         &mut self,
         _id: Option<&GlobalElementId>,
         _inspector_id: Option<&InspectorElementId>,
-        _bounds: Bounds<Pixels>,
+        bounds: Bounds<Pixels>,
         _: &mut (),
         window: &mut Window,
         cx: &mut App,
     ) {
+        let mut state = self.selection.0.borrow_mut();
+        state.placed.insert(self.block, bounds);
+        drop(state);
         self.child.prepaint(window, cx);
     }
 
@@ -684,6 +711,7 @@ mod tests {
     fn text(text: &str) -> RichEvent {
         RichEvent::TextBlock {
             text: text.into(),
+            said: Default::default(),
             parent_agent_id: None,
         }
     }

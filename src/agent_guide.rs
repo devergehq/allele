@@ -146,6 +146,16 @@ pub(crate) const SETTINGS: &[SettingDoc] = &[
         "When a quit or crash cut sessions off mid-task, the next launch prompts each reopened one to carry on once its agent is up, three at a time; a session you type into first is skipped. The ⌘Q banner can turn it off for one quit; Quit and update always continues. Default true. Also in Settings → Sessions.",
     ),
     doc(
+        "discard_cleans_up",
+        "bool",
+        "Clean up what a discarded session leaves outside its workspace. On discard: the cargo build folder that only its workspace used (`build.build-dir`, `CARGO_TARGET_DIR`), and the build folders of app copies in its Claude Code scratch folder. When its archive is deleted or expires: the scratch folder itself. Kept: a build folder the project's own checkout uses too, one without cargo's `CACHEDIR.TAG`, and anything in use. Once a day also the build folders in cargo's `{workspace-path-hash}` layout whose workspace is gone and that did not change for a day; `~/.allele/clean-up.json` lists the last ones. Default true. Also in Settings → Sessions.",
+    ),
+    doc(
+        "build_folder_places",
+        "string[]",
+        "Further folders in which the daily clean-up of `discard_cleans_up` looks for cargo build folders, for example one cargo used before. Absolute, or from `~/`. Where cargo builds now is found without this. Default empty. Also in Settings → Sessions.",
+    ),
+    doc(
         "archive_retention_days",
         "integer",
         "Days an archived session is kept. After this its `refs/allele/archive/<id>` ref, its Archives row and its `~/.allele/trash` entry are deleted together; trash entries with no archive go at the same age. Checked at launch and hourly, and at once when changed. Default 14; values below 1 mean 1. Also in Settings → Sessions.",
@@ -198,9 +208,9 @@ pub(crate) const SETTINGS: &[SettingDoc] = &[
         "Ids of local projects folded in the sidebar.",
     ),
     doc(
-        "sidebar_collapsed_machines",
+        "sidebar_expanded_machines",
         "string[]",
-        "Peer ids of paired machines folded in the MACHINES section.",
+        "Peer ids of paired machines whose other sessions are listed in the MACHINES section.",
     ),
     doc(
         "sidebar_collapsed_remote_projects",

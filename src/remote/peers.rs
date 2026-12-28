@@ -45,6 +45,15 @@ pub struct TrustedPeer {
     pub permissions: PeerPermissions,
     /// When the pairing was approved, in seconds since the Unix epoch.
     pub paired_at: u64,
+    /// The letters and colour that mark its sessions on this Mac (DEV-2029).
+    /// The registry fills it in, so only a peer that is not in it yet has
+    /// none.
+    #[serde(
+        default,
+        deserialize_with = "super::tag::lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub tag: Option<super::tag::MachineTag>,
 }
 
 impl TrustedPeer {
@@ -58,6 +67,7 @@ impl TrustedPeer {
                 .duration_since(UNIX_EPOCH)
                 .map(|d| d.as_secs())
                 .unwrap_or(0),
+            tag: None,
         }
     }
 }

@@ -46,6 +46,8 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::stream::{DISPATCH_LINE, NO_REPLY_LINE};
+
 /// Where Claude Code binds its per-process messaging sockets.
 ///
 /// A convention, not a contract — which is why every path built from it is
@@ -130,19 +132,20 @@ pub(crate) fn for_session(session: &crate::session::Session, cx: &gpui::App) -> 
 pub(crate) fn dispatch_preamble(reply_to: Option<&str>) -> String {
     match reply_to {
         Some(address) => format!(
-            "[allele] Reply to the session that dispatched you with:\n\
+            "{DISPATCH_LINE}\n\
              \x20   SendMessage(to: {address:?}, message: \"…\")\n\
              That address is its process socket. It is durable: renaming a session \
              does not change it. Do NOT address the dispatcher by name — an allele \
              session name and a Claude Code process name are different values, and \
              the name you would guess resolves to nothing or to the wrong session.\n\n"
         ),
-        None => "[allele] Your dispatcher supplied no reply address, so you cannot \
+        None => format!(
+            "{NO_REPLY_LINE} so you cannot \
              message it. Do NOT guess a name — an allele session name and a Claude \
              Code process name are different values, and a guessed name resolves to \
              nothing or to the wrong session. Leave your report in this session and \
              say plainly that you could not deliver it.\n\n"
-            .to_string(),
+        ),
     }
 }
 
@@ -159,6 +162,17 @@ pub(crate) fn compose_dispatch_prompt(reply_to: Option<&str>, brief: &str) -> St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The conversation tells a brief from your own message by its first line.
+    #[test]
+    fn a_brief_is_not_shown_as_yours_and_only_the_brief_is_shown() {
+        for reply_to in [None, Some("uds:/x.sock")] {
+            let sent = compose_dispatch_prompt(reply_to, "Bake a loaf.\n\nThen rest.");
+            let shown = crate::stream::Prompt::from(sent.as_str()).sent_by(None);
+            assert_eq!(shown.sender, crate::stream::Sender::Session(None));
+            assert_eq!(shown.text, "Bake a loaf.\n\nThen rest.");
+        }
+    }
 
     /// The property the whole module rests on: a path that is not bound is
     /// never handed out. Everything else degrades gracefully only because of

@@ -315,7 +315,7 @@ impl GroupOrder {
     /// Move the slot at `from` to `to`, shifting the rest.
     ///
     /// Remove-and-insert, deliberately the same semantics as a session
-    /// drag-reorder (`SessionAction::ReorderSession`): dropping A on B puts A
+    /// drag-reorder (`SessionAction::ReorderRow`): dropping A on B puts A
     /// where B was, which is the gesture the sidebar already teaches.
     ///
     /// Returns whether anything moved, so a caller can skip persisting a no-op.

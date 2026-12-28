@@ -15,6 +15,7 @@ use std::path::PathBuf;
 
 use crate::naming;
 use crate::settings;
+use crate::sidebar::row_order::RowKey;
 
 #[derive(Debug)]
 pub enum PendingAction {
@@ -144,15 +145,16 @@ pub enum SessionAction {
         project_idx: usize,
         session_idx: usize,
     },
-    /// Move a session within its project (drag-and-drop reorder).
+    /// Move a session's row within its project (drag-and-drop reorder).
     ///
     /// Since DEV-937 a drop on a row in a *different* group also retags the
     /// session to that row's group, so the gesture means "put it here" in full
-    /// rather than only within one group.
-    ReorderSession {
+    /// rather than only within one group. A session on a paired Mac moves only
+    /// among the rows of its group, which is that Mac's to change (DEV-2029).
+    ReorderRow {
         project_idx: usize,
-        from: usize,
-        to: usize,
+        from: RowKey,
+        to: RowKey,
     },
     /// Put a session in a group, or take it out of one (DEV-937).
     ///
@@ -255,9 +257,10 @@ pub enum SidebarAction {
     /// Fold a local project's rows under its header, or unfold them
     /// (DEV-1235). Keyed by project id so it survives a reorder.
     ToggleProjectCollapsed(String),
-    /// Fold a paired host's sessions under its MACHINES row (DEV-1235).
-    /// Carries the peer id as text.
-    ToggleMachineCollapsed(String),
+    /// List a paired Mac's sessions from projects that are not in this window
+    /// under its MACHINES row, or put them away (DEV-2029). Carries the peer id
+    /// as text.
+    ToggleMachineExpanded(String),
     /// Fold one remote project's sessions under its heading (DEV-1235).
     /// Carries `machines::remote_project_key`.
     ToggleRemoteProjectCollapsed(String),
@@ -373,6 +376,12 @@ pub enum SettingsAction {
     /// Set `archive_retention_days` (DEV-1472) and sweep at once, so a
     /// shorter period applies now rather than at the next hourly sweep.
     UpdateArchiveRetentionDays(u64),
+    /// Toggle cleaning up what a discarded session leaves outside its
+    /// workspace (DEV-1903). Read at the next discard and sweep.
+    UpdateDiscardCleansUp(bool),
+    /// Set `build_folder_places` (DEV-1903): further places the daily clean-up
+    /// looks in. Read at the next one.
+    UpdateBuildFolderPlaces(Vec<String>),
     /// Set `rest_after_hours` (DEV-1511): hours before an idle session's row
     /// fades. `0` turns fading off. Read at every sidebar render.
     UpdateRestAfterHours(u64),
@@ -429,6 +438,11 @@ pub enum SettingsAction {
     SetPeerControl {
         peer: crate::remote::PeerId,
         allowed: bool,
+    },
+    /// Change the letters and colour that mark a paired Mac's sessions here.
+    SetPeerTag {
+        peer: crate::remote::PeerId,
+        tag: crate::remote::tag::MachineTag,
     },
     /// *Remove*: revoke a paired machine and close its connections now.
     RemovePeer(crate::remote::PeerId),
@@ -535,14 +549,13 @@ pub struct SessionCursor {
 
 /// Drag payload for a session row (sidebar drag-and-drop reorder).
 ///
-/// `Copy` again as of DEV-937. DEV-853 added the dragged session's group so a
-/// row could decline to light up for a cross-group drop it would then discard.
-/// Such a drop now retags the session, so every row in the same project is a
-/// landing target and the payload has nothing left to decide.
-#[derive(Clone, Copy)]
-pub(crate) struct DraggedSession {
+/// Carries the group because a paired Mac's session may only be dropped among
+/// the rows of its own (DEV-2029), so a row has to know before it lights up.
+#[derive(Clone)]
+pub(crate) struct DraggedRow {
     pub project_idx: usize,
-    pub session_idx: usize,
+    pub key: RowKey,
+    pub group: Option<String>,
 }
 
 /// Drag payload for a project header.

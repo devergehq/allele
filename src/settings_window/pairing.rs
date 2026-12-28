@@ -10,13 +10,15 @@ use std::time::Duration;
 
 use gpui::*;
 
+use super::machines::MachinesSection;
 use super::row::{switch, SettingRow, Source};
 use super::search::SettingSpec;
 use super::widgets::{card, input_frame};
 use super::SettingsWindowState;
 use crate::remote::pairing::{HostView, Outcome, PairingRequest};
+use crate::remote::tag::{MachineTag, TagColor};
 use crate::remote::{ClientView, PeerId, PeerRow, RemoteStatus};
-use crate::text_input::TextInput;
+use crate::sidebar::remote_rows::tag_chip;
 use crate::theme::{theme, with_alpha};
 use crate::SettingsAction;
 
@@ -49,7 +51,7 @@ pub(super) fn approval_banner(
 /// cannot be read. These are data, not settings, so search does not list them.
 pub(super) fn peer_rows(
     status: &RemoteStatus,
-    confirm_remove: Option<PeerId>,
+    section: &MachinesSection,
     cx: &mut Context<SettingsWindowState>,
 ) -> Vec<AnyElement> {
     let mut rows = Vec::new();
@@ -63,7 +65,7 @@ pub(super) fn peer_rows(
         );
     }
     for (i, peer) in status.peers.iter().enumerate() {
-        rows.push(peer_row(i, peer, confirm_remove == Some(peer.peer.id), cx));
+        rows.push(peer_row(i, peer, status, section, cx));
     }
     rows
 }
@@ -110,11 +112,13 @@ pub(super) fn allow_row(
 fn peer_row(
     i: usize,
     peer_row: &PeerRow,
-    confirming: bool,
+    status: &RemoteStatus,
+    section: &MachinesSection,
     cx: &mut Context<SettingsWindowState>,
 ) -> AnyElement {
     let peer = &peer_row.peer;
     let id = peer.id;
+    let confirming = section.confirm_remove == Some(id);
     let control = peer.permissions.control;
     let access = div()
         .flex()
@@ -169,7 +173,26 @@ fn peer_row(
                 }
             }),
         );
-    SettingRow::new(("peer", i), peer.machine_name.clone())
+    // A Mac that has just paired is asked about on the pairing's own card.
+    let editing =
+        section.editing_tag == Some(id) && super::machines::just_paired(status) != Some(id);
+    let tag = peer.tag.as_ref().map(|tag| {
+        tag_chip(tag, false)
+            .id(("peer-tag", i))
+            .debug_selector(move || format!("peer-tag-{i}"))
+            .cursor_pointer()
+            .tooltip(|_window, cx| {
+                cx.new(|_| crate::SimpleTooltip {
+                    text: "Change the letters and colour that mark its sessions".into(),
+                })
+                .into()
+            })
+            .on_click(cx.listener(move |this, _, _, cx| {
+                let open = this.machines.editing_tag == Some(id);
+                this.edit_tag((!open).then_some(id), cx);
+            }))
+    });
+    let mut row = SettingRow::new(("peer", i), peer.machine_name.clone())
         .help(format!(
             "paired {} \u{b7} {} \u{b7} ID {}",
             date(peer.paired_at),
@@ -186,10 +209,81 @@ fn peer_row(
                 .flex_row()
                 .items_center()
                 .gap(px(16.0))
+                .children(tag)
                 .child(access)
                 .child(remove),
+        );
+    if editing {
+        row = row.body(tag_editor(section, id, cx));
+    }
+    row.into_any_element()
+}
+
+/// Choose the letters and colour that mark a Mac's sessions in the sidebar.
+/// Each change is saved as it is made, so leaving this alone keeps what is
+/// there.
+fn tag_editor(
+    section: &MachinesSection,
+    peer: PeerId,
+    cx: &mut Context<SettingsWindowState>,
+) -> Div {
+    let Some(current) = section.tag_of(peer) else {
+        return div();
+    };
+    let mut colors = row();
+    for color in TagColor::ALL {
+        let chosen = color == current.color();
+        // Shown with the letters it has, so a choice looks as it will.
+        let Ok(tag) = MachineTag::new(current.letters(), color) else {
+            continue;
+        };
+        colors = colors.child(
+            div()
+                .id(SharedString::from(format!("tag-{}", color.name())))
+                .debug_selector(move || format!("tag-{}", color.name()))
+                .cursor_pointer()
+                .p(px(2.0))
+                .rounded(px(7.0))
+                .border_1()
+                .border_color(if chosen {
+                    theme().text_primary
+                } else {
+                    gpui::transparent_black()
+                })
+                .tooltip(move |_window, cx| {
+                    cx.new(|_| crate::SimpleTooltip {
+                        text: color.name().into(),
+                    })
+                    .into()
+                })
+                .child(tag_chip(&tag, false))
+                .on_click(cx.listener(move |this, _, _, cx| this.save_tag(Some(color), cx))),
+        );
+    }
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .child(faint(
+            "Its sessions have this tag in the sidebar, on this Mac only.".into(),
+        ))
+        .child(
+            row()
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .w(px(48.0))
+                        .flex()
+                        .child(input_frame(section.tag_input.clone())),
+                )
+                .child(colors),
         )
-        .into_any_element()
+        .children(
+            section
+                .tag_error
+                .as_ref()
+                .map(|e| danger_line(e.to_string())),
+        )
 }
 
 /// "Pair a new machine": enter another Mac's code, or show this Mac's. A
@@ -197,9 +291,10 @@ fn peer_row(
 pub(super) fn pair_row(
     spec: &'static SettingSpec,
     status: &RemoteStatus,
-    code_input: &Entity<TextInput>,
+    section: &MachinesSection,
     cx: &mut Context<SettingsWindowState>,
 ) -> SettingRow {
+    let code_input = &section.code_input;
     let host_idle = matches!(
         status.host,
         HostView::Idle | HostView::AwaitingApproval { .. }
@@ -242,11 +337,11 @@ pub(super) fn pair_row(
                 )),
         );
     }
-    if let Some(host) = host_body(&status.host, cx) {
+    if let Some(host) = host_body(&status.host, section, cx) {
         body = body.child(host);
         has_body = true;
     }
-    if let Some(client) = client_body(&status.client, cx) {
+    if let Some(client) = client_body(&status.client, section, cx) {
         body = body.child(client);
         has_body = true;
     }
@@ -257,7 +352,11 @@ pub(super) fn pair_row(
 }
 
 /// This Mac's side of a pairing under way, if one is.
-fn host_body(host: &HostView, cx: &mut Context<SettingsWindowState>) -> Option<Div> {
+fn host_body(
+    host: &HostView,
+    section: &MachinesSection,
+    cx: &mut Context<SettingsWindowState>,
+) -> Option<Div> {
     match host {
         HostView::Idle | HostView::AwaitingApproval { .. } => None,
         HostView::Showing {
@@ -326,6 +425,10 @@ fn host_body(host: &HostView, cx: &mut Context<SettingsWindowState>) -> Option<D
                             .text_color(if ok { theme().success } else { theme().warning })
                             .child(text),
                     )
+                    .children(match outcome {
+                        Outcome::Paired { peer, .. } => Some(tag_editor(section, *peer, cx)),
+                        _ => None,
+                    })
                     .child(
                         button("pair-dismiss", "OK", theme().bg_hover, theme().text_primary)
                             .on_click(cx.listener(|this, _e, _w, cx| {
@@ -409,7 +512,11 @@ fn approval_card(
 }
 
 /// This Mac's side of adding another Mac, if one is under way.
-fn client_body(client: &ClientView, cx: &mut Context<SettingsWindowState>) -> Option<Div> {
+fn client_body(
+    client: &ClientView,
+    section: &MachinesSection,
+    cx: &mut Context<SettingsWindowState>,
+) -> Option<Div> {
     let dismiss = |cx: &mut Context<SettingsWindowState>| {
         button("add-dismiss", "OK", theme().bg_hover, theme().text_primary).on_click(cx.listener(
             |this, _e, _w, cx| {
@@ -461,13 +568,14 @@ fn client_body(client: &ClientView, cx: &mut Context<SettingsWindowState>) -> Op
                 "Confirmed. Now approve this Mac on the other Mac.".into(),
             ))
             .child(big_number(confirmation)),
-        ClientView::Paired { machine_name } => card()
+        ClientView::Paired { peer, machine_name } => card()
             .child(
                 div()
                     .text_size(px(12.0))
                     .text_color(theme().success)
                     .child(format!("Paired with \u{201c}{machine_name}\u{201d}.")),
             )
+            .child(tag_editor(section, *peer, cx))
             .child(dismiss(cx)),
     })
 }
@@ -501,7 +609,7 @@ fn qr(text: &str) -> Div {
 
 fn outcome_text(outcome: &Outcome) -> (String, bool) {
     match outcome {
-        Outcome::Paired { machine_name } => (
+        Outcome::Paired { machine_name, .. } => (
             format!("Paired with \u{201c}{machine_name}\u{201d}. It can view sessions; turn on Control below to let it type."),
             true,
         ),

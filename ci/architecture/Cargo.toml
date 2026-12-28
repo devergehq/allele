@@ -1,0 +1,26 @@
+# Runs tests/architecture.rs without building Allele, for the `architecture`
+# check. Those tests only read source files, so they don't need a Mac or GPUI.
+# `cargo test` at the root still runs the same file.
+#
+# Its own workspace and lockfile on purpose: inside the main workspace, cargo
+# would first download the whole Zed repository.
+[package]
+name = "allele-architecture-check"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[lib]
+path = "empty.rs"
+test = false
+doctest = false
+
+[[test]]
+name = "architecture"
+path = "../../tests/architecture.rs"
+
+[dev-dependencies]
+walkdir = "2"
+syn = { version = "2", features = ["full", "visit", "parsing"] }

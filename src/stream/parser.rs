@@ -149,11 +149,12 @@ impl StreamParser {
         if op.operation.as_deref() != Some("enqueue") {
             return ParsedLine::new(Vec::new(), Coverage::Ignored);
         }
-        let content = op.content.unwrap_or_default();
-        let summary = first_line_truncated(&content, 120);
-        if summary.is_empty() {
+        // The message gets its own card when it is delivered. Until then only
+        // you want to know that yours was taken.
+        let Some(line) = op.content.as_deref().and_then(super::prompt::typed) else {
             return ParsedLine::new(Vec::new(), Coverage::Ignored);
-        }
+        };
+        let summary = first_line_truncated(&line, 120);
         ParsedLine::full(vec![RichEvent::Notice {
             kind: NoticeKind::Queued,
             text: summary,
@@ -282,6 +283,7 @@ impl StreamParser {
 
     fn handle_assistant(&mut self, msg: AssistantMessage) -> ParsedLine {
         let parent = msg.parent_tool_use_id;
+        let said = Said::of(msg.message.stop_reason.as_deref());
         let mut events = Vec::new();
         let mut diagnostics = Vec::new();
         let mut fell_back = false;
@@ -311,6 +313,7 @@ impl StreamParser {
                     if !text.is_empty() {
                         events.push(RichEvent::TextBlock {
                             text,
+                            said,
                             parent_agent_id: parent.clone(),
                         });
                     }
@@ -866,6 +869,25 @@ mod tests {
     }
 
     #[test]
+    fn why_a_message_ended_tells_a_reply_from_a_note() {
+        for (reason, expected) in [
+            ("\"tool_use\"", Said::Note),
+            ("\"end_turn\"", Said::Reply),
+            ("\"stop_sequence\"", Said::Reply),
+            ("null", Said::Unknown),
+            ("\"something_new\"", Said::Unknown),
+        ] {
+            let line = format!(
+                r#"{{"type":"assistant","message":{{"content":[{{"type":"text","text":"hi"}}],"stop_reason":{reason}}}}}"#
+            );
+            match &StreamParser::new().feed_line(&line)[..] {
+                [RichEvent::TextBlock { said, .. }] => assert_eq!(*said, expected, "{reason}"),
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
+    #[test]
     fn only_enqueue_queue_operations_surface() {
         let mut parser = StreamParser::new();
         let enqueue = r#"{"type":"queue-operation","operation":"enqueue","sessionId":"s1","content":"run the tests\nthen report"}"#;
@@ -875,6 +897,18 @@ mod tests {
                 assert_eq!(text, "run the tests");
             }
             other => panic!("expected a Queued notice, got {other:?}"),
+        }
+        for sent in [
+            r#"<cross-session-message from=\"uds:/x.sock\">hi</cross-session-message>"#,
+            r"<task-notification>\n<summary>done</summary>",
+            "[From the Floor, the agents' message board. Not from the user.]",
+            super::super::prompt::CARRY_ON,
+        ] {
+            let line =
+                format!(r#"{{"type":"queue-operation","operation":"enqueue","content":"{sent}"}}"#);
+            let parsed = parser.feed_line_detailed(&line);
+            assert_eq!(parsed.coverage, Coverage::Ignored, "{sent}");
+            assert!(parsed.events.is_empty(), "{sent}");
         }
         // The dequeue half of the same action would double every entry.
         let dequeue = r#"{"type":"queue-operation","operation":"dequeue","sessionId":"s1","content":"run the tests"}"#;

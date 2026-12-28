@@ -243,7 +243,7 @@ impl HostFeeds {
         r
     }
 
-    fn snapshot(&self, peer: PeerId, snapshot: StatusSnapshot) {
+    pub(crate) fn snapshot(&self, peer: PeerId, snapshot: StatusSnapshot) {
         let out = self.update(peer, |h| h.apply_snapshot(snapshot, SystemTime::now()));
         if !out.missed.is_empty() {
             // Not notified (a reconnect is not news); logged for the record.
@@ -615,6 +615,7 @@ mod tests {
             label: "one".into(),
             project_id: "p1".into(),
             project_name: "allele".into(),
+            git_remote: None,
             group: None,
             status,
             attention: (status == FeedStatus::AwaitingInput).then_some(FeedAttention::Permission),

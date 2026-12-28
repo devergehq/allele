@@ -1,9 +1,10 @@
 //! The sidebar's MACHINES section, as plain data (DEV-1163).
 //!
-//! Each paired host becomes a [`MachineView`]: its name, how reachable it is,
-//! how many of its sessions need the user, and its sessions grouped by
-//! project in the host's own sidebar order. `render.rs` draws these; keeping
-//! the shaping here means the rules are tested without a window.
+//! Each paired host becomes a [`MachineView`]: its name and tag, how reachable
+//! it is, and its sessions grouped by project in the host's own sidebar order.
+//! `placement.rs` then moves the sessions whose project is in this window into
+//! that project (DEV-2029), and `remote_rows.rs` draws the rest here. Keeping
+//! the shaping in plain data means the rules are tested without a window.
 //!
 //! The paired list (the trusted registry) decides which hosts appear, not the
 //! feeds: a host we have paired with but not yet heard from still gets a row,
@@ -12,11 +13,13 @@
 use std::time::{Duration, SystemTime};
 
 use crate::remote::peers::TrustedPeer;
+use crate::remote::tag::{suggest, MachineTag};
 use crate::remote::PeerId;
 use crate::session::{AttentionKind, SessionStatus};
 use crate::status_feed::client::Reachability;
 use crate::status_feed::model::{FeedAttention, FeedStatus};
 use crate::status_feed::{RemoteHostState, SessionEntry};
+use crate::sync::ProjectIdentity;
 
 /// What the host row says about the link.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,7 +92,18 @@ pub(crate) struct RemoteSessionView {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RemoteProjectView {
     pub name: String,
+    pub git_remote: Option<String>,
     pub sessions: Vec<RemoteSessionView>,
+}
+
+impl RemoteProjectView {
+    /// Which project this is, to be matched with one here.
+    pub(crate) fn identity(&self) -> ProjectIdentity {
+        ProjectIdentity {
+            name: self.name.clone(),
+            git_remote: self.git_remote.clone(),
+        }
+    }
 }
 
 /// One paired host.
@@ -97,8 +111,9 @@ pub(crate) struct RemoteProjectView {
 pub(crate) struct MachineView {
     pub id: PeerId,
     pub name: String,
+    /// The letters and colour that mark its sessions.
+    pub tag: MachineTag,
     pub link: MachineLink,
-    pub awaiting_input: usize,
     pub projects: Vec<RemoteProjectView>,
 }
 
@@ -106,6 +121,14 @@ impl MachineView {
     /// Last-known sessions of a host we cannot reach: listed, but greyed.
     pub(crate) fn is_stale(&self) -> bool {
         matches!(self.link, MachineLink::Unreachable { .. })
+    }
+
+    /// How many of the sessions listed under it wait for the user.
+    pub(crate) fn awaiting_input(&self) -> usize {
+        let sessions = self.projects.iter().flat_map(|p| &p.sessions);
+        sessions
+            .filter(|s| s.status == SessionStatus::AwaitingInput)
+            .count()
     }
 }
 
@@ -122,8 +145,10 @@ pub(crate) fn machine_views(
             MachineView {
                 id: peer.id,
                 name: peer.machine_name.clone(),
+                // The registry gives every peer a tag; this is for one that
+                // did not come from it.
+                tag: (peer.tag.clone()).unwrap_or_else(|| suggest(&peer.machine_name, &[])),
                 link: MachineLink::from_reachability(state.reachability()),
-                awaiting_input: state.awaiting_input().count(),
                 projects: group_by_project(state.sessions()),
             }
         })
@@ -148,6 +173,7 @@ fn group_by_project(sessions: &[SessionEntry]) -> Vec<RemoteProjectView> {
                 s.project_id.clone(),
                 RemoteProjectView {
                     name: s.project_name.clone(),
+                    git_remote: s.git_remote.clone(),
                     sessions: vec![view],
                 },
             )),
@@ -190,6 +216,7 @@ mod tests {
             label: format!("label {id}"),
             project_id: format!("p-{project}"),
             project_name: project.into(),
+            git_remote: None,
             group: None,
             status,
             attention: (status == FeedStatus::AwaitingInput).then_some(FeedAttention::Question),
@@ -265,7 +292,7 @@ mod tests {
             entry("c", "api", FeedStatus::AwaitingInput),
         ]);
         let views = machine_views(&[peer("Studio")], |_| Some(host.clone()));
-        assert_eq!(views[0].awaiting_input, 2);
+        assert_eq!(views[0].awaiting_input(), 2);
     }
 
     #[test]

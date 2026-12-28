@@ -10,7 +10,7 @@
 mod parser;
 mod prompt;
 mod tool_output;
-mod types;
+pub(crate) mod types;
 // The ledger and adapter model are foundational APIs consumed incrementally by
 // later work (narrative projection, transcript reader). Allow dead_code so each
 // stacked change builds clean before its consumer lands.
@@ -28,4 +28,5 @@ pub use ledger::*;
 #[allow(unused_imports)]
 pub use parser::*;
 pub use prompt::{unwrapped, Prompt, Sender};
+pub(crate) use prompt::{CARRY_ON, DISPATCH_LINE, NO_REPLY_LINE};
 pub use tool_output::{Picture, ToolOutput, ToolPicture};

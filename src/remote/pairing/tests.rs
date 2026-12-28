@@ -179,6 +179,7 @@ async fn a_valid_code_plus_approval_pairs_both_machines() {
     assert_eq!(
         host.outcome(),
         Some(Outcome::Paired {
+            peer: client.t.local_id(),
             machine_name: "Laptop".into()
         })
     );

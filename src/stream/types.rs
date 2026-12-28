@@ -389,6 +389,7 @@ pub enum RichEvent {
     /// Complete text block (from non-streaming mode).
     TextBlock {
         text: String,
+        said: Said,
         parent_agent_id: Option<String>,
     },
 
@@ -470,6 +471,28 @@ pub enum RichEvent {
         reason: String,
         parent_agent_id: Option<String>,
     },
+}
+
+/// What a text is, by the reason its message ended (DEV-2045).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Said {
+    /// Nothing says: it is being written, or another agent wrote it.
+    #[default]
+    Unknown,
+    /// Said on the way to a tool call.
+    Note,
+    /// Claude stopped after it, so it is for whoever asked.
+    Reply,
+}
+
+impl Said {
+    pub fn of(stop_reason: Option<&str>) -> Self {
+        match stop_reason {
+            Some("tool_use") => Self::Note,
+            Some("end_turn" | "stop_sequence" | "max_tokens" | "refusal") => Self::Reply,
+            _ => Self::Unknown,
+        }
+    }
 }
 
 /// What a [`RichEvent::Notice`] is about. Drives the glyph and colour the

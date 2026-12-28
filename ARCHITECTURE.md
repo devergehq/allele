@@ -100,7 +100,10 @@ src/
 │   ├── link.rs             # PeerLink: heartbeat-driven close-stale-then-redial
 │   └── iroh_transport.rs   # the iroh adapter — the only file naming `iroh`
 ├── reader.rs               # Reader tab (read-only file tree, preview, context menu)
-├── sidebar/render.rs       # build_sidebar_items (project tree + archives)
+├── sidebar/                # render.rs builds the list; sessions on paired Macs (DEV-2029):
+│   ├── placement.rs        #   which project here each one belongs to
+│   ├── row_order.rs        #   the saved order of a project's mixed rows
+│   └── remote_rows.rs      #   their rows and tags, and the MACHINES section
 ├── drawer/mod.rs           # render_drawer + drawer tab helpers
 │
 ├── agents/                 # AgentAdapter trait + Claude/Opencode/Generic impls
@@ -190,7 +193,7 @@ infeasible.
   everywhere — callers fall back to `SystemShell::open_url`.
 - **`SystemShell`** — miscellaneous OS primitives: `open_url`,
   `reveal_in_files`, `play_sound`, `show_fatal_dialog`, `computer_name`.
-  macOS wraps `open`, `afplay`, `NSAlert`, `scutil`. Non-macOS uses
+  macOS wraps `open`, `afplay` (one at a time), `NSAlert`, `scutil`. Non-macOS uses
   `xdg-open`/`explorer` with logged stubs for sound/dialog.
 - **`SecretStore`** — small secrets by `(service, account)`: `load`,
   `store`. macOS is the login Keychain. Non-macOS **refuses** with
@@ -586,6 +589,12 @@ remote alerts, keep-awake, and the app-scope action handlers.
   `open_windows::others(cx)`, which leaves the caller out.
 - **Each window publishes its own part of the status feed** (`feed_part`), and
   its part is removed when the window is released.
+- **A project's Git remote is read in the background and kept on `Project`**
+  (`startup::project_remotes`, DEV-2028), because the feed and the project list
+  are built on the foreground thread. Only `sync::identity::shareable_remote`'s
+  form is kept, so nothing sent to a paired Mac holds credentials or a local
+  path, and `sync::identity::resolve` is the one place that matches two Macs'
+  projects.
 - **Quit is for every window.** Each records an orderly quit and writes what
   it has before `startup::actions::exit` ends the process. One dialog totals
   every window's sessions, its answers apply to them all, and the workspaces
@@ -1023,6 +1032,17 @@ not a false positive.
 Related: the machine's secret key goes through `platform::SecretStore` (the
 Keychain), never a file. A platform without a secure store refuses rather than
 falling back to disk.
+
+### 7.14 Don't run an endless animation at the display rate
+
+GPUI's `Animation::repeat` and `Window::request_animation_frame` ask for a new
+frame on every display frame, and one new frame lays out and paints the whole
+window. One pulsing dot used most of a core that way (DEV-2081). For an
+animation that never ends, use `crate::motion`: all of them share one timer and
+move a few times a second. Animations that end (`with_animation` without
+`.repeat()`) are fine.
+
+Enforced by `no_animation_runs_at_the_display_rate` in `tests/architecture.rs`.
 
 ## 8. Open follow-ups
 

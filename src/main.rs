@@ -38,6 +38,7 @@ mod live_text;
 mod log_file;
 mod mac_menu;
 mod memory_watchdog;
+mod motion;
 mod naming;
 mod new_session_modal;
 mod notifications;
@@ -326,14 +327,7 @@ impl AppState {
             }
         }
 
-        // A line for each attachment. The `@` before its path is what makes
-        // Claude Code read the file rather than take it as text.
-        let mut payload = String::new();
-        for mention in &mentions {
-            payload.push_str(mention);
-            payload.push('\n');
-        }
-        payload.push_str(&text);
+        let payload = rich::attachments::with_mentions(&mentions, &text);
 
         // Delivered through the shared primitive so this path gets the same
         // readiness gate as session creation: the bracketed-paste markers are
@@ -984,6 +978,14 @@ impl AppState {
                         groups: project.group_order.names().to_vec(),
                         ungrouped_at: project.group_order.ungrouped_at(),
                         collapsed: project.group_order.collapsed_names().to_vec(),
+                    });
+            }
+            if !project.row_order.is_empty() {
+                persisted
+                    .project_row_order
+                    .push(crate::state::ProjectRowOrder {
+                        project_id: project.id.clone(),
+                        rows: project.row_order.to_saved(),
                     });
             }
         }

@@ -22,7 +22,6 @@ use tokio::sync::broadcast::error::RecvError;
 
 use crate::alerts::{self, Event};
 use crate::app_state::AppState;
-use crate::hooks;
 use crate::notifications::{waiting_body_for, Notice, Target};
 use crate::remote::follow::HostTransition;
 use crate::remote::peers::is_format_char;
@@ -234,7 +233,7 @@ impl AppState {
         let settings = AlertSettings::from_settings(&self.user_settings);
         let effects = decide(t, &host, entry, &settings, looking);
         if let Some(sound) = &effects.sound {
-            hooks::play_sound(sound);
+            self.platform.shell.play_sound(sound);
         }
         if let Some(notice) = effects.notice {
             notice.post(&*self.platform.notifier);
@@ -302,6 +301,7 @@ mod tests {
             label: label.into(),
             project_id: "p1".into(),
             project_name: "allele".into(),
+            git_remote: None,
             group: None,
             status,
             attention: (status == FeedStatus::AwaitingInput).then_some(FeedAttention::Permission),

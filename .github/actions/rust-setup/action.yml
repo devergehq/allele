@@ -1,0 +1,45 @@
+name: Rust setup for the Mac jobs
+description: >-
+  Pinned toolchain, CI build settings and the dependency cache. Used by ci.yml
+  (reads the cache) and cache.yml (saves it), so both always agree on the key.
+
+inputs:
+  cache:
+    description: Which cache to use, `test` or `clippy`. Their build output differs.
+    required: true
+  save:
+    description: Save the cache. Only cache.yml, on `master`, sets this.
+    default: 'false'
+  lookup-only:
+    description: Look whether the cache exists, without downloading it.
+    default: 'false'
+
+outputs:
+  cache-hit:
+    description: '`true` if a cache with exactly this key exists.'
+    value: ${{ steps.cache.outputs.cache-hit }}
+
+runs:
+  using: composite
+  steps:
+    - name: Install pinned Rust toolchain
+      shell: bash
+      run: |
+        rustup show
+        # rust-cache puts every installed toolchain in its key. GitHub's image
+        # brings its own `stable`, so each image update would change the key and
+        # the cache saved on master would stop matching.
+        rustup toolchain uninstall stable
+        # No debug info: smaller cache, faster linking. Panics still name their
+        # file and line. In the environment, so it is part of the cache key.
+        echo "CARGO_PROFILE_DEV_DEBUG=0" >> "$GITHUB_ENV"
+
+    - name: Cache cargo registry and dependencies
+      id: cache
+      # Holds dependencies only, never Allele's own crates. The key covers the
+      # toolchain, Cargo.lock and the manifests, but not Allele's own version.
+      uses: Swatinem/rust-cache@v2
+      with:
+        shared-key: ${{ inputs.cache }}
+        save-if: ${{ inputs.save }}
+        lookup-only: ${{ inputs.lookup-only }}

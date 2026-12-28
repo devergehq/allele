@@ -11,15 +11,18 @@ use gpui::*;
 
 use crate::accessibility::DENSE_CONTROL_MIN_HEIGHT;
 use crate::actions::{
-    ArchiveAction, DraggedGroup, DraggedProject, DraggedSession, ProjectAction, SessionAction,
+    ArchiveAction, DraggedGroup, DraggedProject, DraggedRow, ProjectAction, SessionAction,
     SessionCursor, SidebarAction,
 };
 use crate::app_state::{AppState, GroupRename};
 use crate::project::Project;
+use crate::remote_sessions::RemoteSessionKey;
 use crate::session::rest::{self, LossVerdict};
 use crate::session::{AttentionKind, SessionStatus};
 use crate::sidebar::groups::{self, GroupCounts, GroupHeader};
-use crate::sidebar::machines;
+use crate::sidebar::placement::{Placement, Row};
+use crate::sidebar::remote_rows::{self, build_machines_section};
+use crate::sidebar::row_order::RowKey;
 use crate::SimpleTooltip;
 
 /// Left indents matching the rows each confirmation strip sits beneath, so the
@@ -155,15 +158,22 @@ pub(crate) fn session_survives_active_only(status: SessionStatus, is_active_curs
 
 /// Does this project survive the active-only filter?
 ///
-/// Kept when any of its sessions survives, or when a clone is still in
-/// flight — a brand-new session's project must not vanish mid-clone, which
-/// would strand the session being created.
+/// Kept when any of its sessions survives, wherever it runs, or when one is
+/// still being created — a brand-new session's project must not vanish
+/// mid-clone, which would strand the session being created.
 pub(crate) fn project_survives_active_only(
     project: &Project,
     project_idx: usize,
     active: Option<SessionCursor>,
+    placement: &Placement,
+    shown: Option<&RemoteSessionKey>,
 ) -> bool {
     !project.loading_sessions.is_empty()
+        || !placement.starting(project_idx).is_empty()
+        || placement.sessions(project_idx).iter().any(|p| {
+            let on_screen = shown == Some(&placement.key_of(p));
+            session_survives_active_only(p.session.status, on_screen)
+        })
         || project.sessions.iter().enumerate().any(|(session_idx, s)| {
             let is_active_cursor = active
                 == Some(SessionCursor {
@@ -207,8 +217,13 @@ pub(crate) fn session_matches_filter(
 pub(crate) fn active_only_hidden_counts(
     projects: &[Project],
     active: Option<SessionCursor>,
+    placement: &Placement,
+    shown: Option<&RemoteSessionKey>,
 ) -> (usize, usize) {
-    let mut sessions = 0;
+    let mut sessions = placement
+        .statuses()
+        .filter(|(key, status)| !session_survives_active_only(*status, shown == Some(key)))
+        .count();
     let mut hidden_projects = 0;
     for (project_idx, project) in projects.iter().enumerate() {
         for (session_idx, s) in project.sessions.iter().enumerate() {
@@ -221,7 +236,7 @@ pub(crate) fn active_only_hidden_counts(
                 sessions += 1;
             }
         }
-        if !project_survives_active_only(project, project_idx, active) {
+        if !project_survives_active_only(project, project_idx, active, placement, shown) {
             hidden_projects += 1;
         }
     }
@@ -252,6 +267,26 @@ pub(crate) fn active_session_count(projects: &[Project]) -> usize {
         .flat_map(|p| p.sessions.iter())
         .filter(|s| session_survives_active_only(s.status, false))
         .count()
+}
+
+/// Where a session sorts when sessions that need the user come first: the
+/// lower, the higher up.
+fn attention_rank(status: SessionStatus, kind: Option<AttentionKind>) -> u8 {
+    match status {
+        // Not every AwaitingInput is a blocker (DEV-788). A session waiting on
+        // a permission or a question is promoted above a finished one; a
+        // session with nothing to do sorts *below* it, because "ready to
+        // review" is the more useful signal.
+        SessionStatus::AwaitingInput => match kind {
+            Some(AttentionKind::Permission) => 0,
+            Some(AttentionKind::Question) => 1,
+            Some(AttentionKind::Idle) => 3,
+            // No context: treat as blocking, the safer default.
+            None => 0,
+        },
+        SessionStatus::ResponseReady => 2,
+        _ => 4,
+    }
 }
 
 /// A group header row: the group's name, and how many of its sessions are
@@ -294,6 +329,10 @@ fn render_group_header(
 
     let mut row = div()
         .id(SharedString::from(format!("group-{p_idx}-{name}")))
+        .debug_selector({
+            let name = name.clone();
+            move || remote_rows::drawn_as(format!("group-{name}"))
+        })
         .w_full()
         .pl(px(16.0))
         .pr(px(12.0))
@@ -308,8 +347,8 @@ fn render_group_header(
         // A session dropped here joins this group. No position is implied — a
         // header sits between rows rather than among them — so this is a
         // regroup and nothing else, unlike a drop on a row.
-        .drag_over::<DraggedSession>(move |style, dragged: &DraggedSession, _, _| {
-            if dragged.project_idx == p_idx {
+        .drag_over::<DraggedRow>(move |style, dragged: &DraggedRow, _, _| {
+            if dragged.project_idx == p_idx && matches!(dragged.key, RowKey::Local(_)) {
                 style.bg(theme().bg_hover_soft)
             } else {
                 style
@@ -317,14 +356,22 @@ fn render_group_header(
         })
         .on_drop(cx.listener({
             let name = name.clone();
-            move |this: &mut AppState, dragged: &DraggedSession, _window, cx| {
+            move |this: &mut AppState, dragged: &DraggedRow, _window, cx| {
                 // Same project only: a session is a clone of its project's repo
-                // and cannot change parents, so neither can its group.
-                if dragged.project_idx == p_idx {
+                // and cannot change parents, so neither can its group. Nor can
+                // a paired Mac's session: its group is that Mac's.
+                let RowKey::Local(id) = &dragged.key else {
+                    return;
+                };
+                let session_idx = this
+                    .projects
+                    .get(p_idx)
+                    .and_then(|p| p.sessions.iter().position(|s| s.id == *id));
+                if let Some(session_idx) = session_idx.filter(|_| dragged.project_idx == p_idx) {
                     this.pending_action = Some(
                         SessionAction::RegroupSession {
                             project_idx: p_idx,
-                            session_idx: dragged.session_idx,
+                            session_idx,
                             group: Some(name.clone()),
                         }
                         .into(),
@@ -635,6 +682,7 @@ fn discard_prompt(verdict: Option<&LossVerdict>) -> String {
 
 pub(crate) fn build_sidebar_items(
     state: &mut AppState,
+    placement: &Placement,
     _window: &mut Window,
     cx: &mut Context<AppState>,
 ) -> Vec<AnyElement> {
@@ -652,6 +700,7 @@ pub(crate) fn build_sidebar_items(
     // While a remote tab is on screen the local session under it is not what
     // the user is looking at, so its row is not highlighted (DEV-1167).
     let remote_shown = state.remote_tabs.shown().is_some();
+    let shown_key = state.shown_remote_session();
     let filter = &state.sidebar_filter;
     let filtering = !filter.is_empty();
     let active_only = state.user_settings.sidebar_active_only;
@@ -682,7 +731,15 @@ pub(crate) fn build_sidebar_items(
         // Active-only: drop projects with nothing live in them. Projects the
         // user is mid-interaction with are pinned visible — otherwise an open
         // settings panel or a confirmation prompt would disappear under them.
-        if active_only && !project_survives_active_only(project, p_idx, active_cursor) {
+        if active_only
+            && !project_survives_active_only(
+                project,
+                p_idx,
+                active_cursor,
+                placement,
+                shown_key.as_ref(),
+            )
+        {
             let has_open_ui = state.editing_project_settings == Some(p_idx)
                 || state.confirming.remove_project == Some(p_idx)
                 || state.confirming.dirty_session == Some(p_idx);
@@ -707,7 +764,12 @@ pub(crate) fn build_sidebar_items(
                     filter,
                 )
             });
-            if !project_matches && !any_session_matches {
+            let any_remote_matches = placement.sessions(p_idx).iter().any(|p| {
+                let group = p.session.group.as_deref();
+                placement.machine_of(p).matches(filter)
+                    || session_matches_filter(&p.session.label, None, group, "", filter)
+            });
+            if !project_matches && !any_session_matches && !any_remote_matches {
                 continue;
             }
         }
@@ -721,7 +783,7 @@ pub(crate) fn build_sidebar_items(
                 .user_settings
                 .sidebar_collapsed_projects
                 .contains(&project.id);
-        let session_count = project.sessions.len();
+        let session_count = project.sessions.len() + placement.sessions(p_idx).len();
 
         // Project header
         let header_drag_label = project_name.clone();
@@ -810,6 +872,9 @@ pub(crate) fn build_sidebar_items(
                     .when(collapsed && session_count > 0, |el| {
                         el.child(
                             div()
+                                .debug_selector(|| {
+                                    remote_rows::drawn_as(format!("folded-{session_count}"))
+                                })
                                 .text_size(px(11.0))
                                 .text_color(theme().text_dim)
                                 .child(session_count.to_string()),
@@ -1182,14 +1247,9 @@ pub(crate) fn build_sidebar_items(
                             .flex_row()
                             .gap(px(6.0))
                             .items_center()
-                            .child(icon(icons::LOADER, 12.0, theme().warning).with_animation(
-                                SharedString::from(format!("cloning-spin-{p_idx}")),
-                                Animation::new(std::time::Duration::from_millis(900)).repeat(),
-                                |ic, delta| {
-                                    ic.with_transformation(Transformation::rotate(percentage(
-                                        delta,
-                                    )))
-                                },
+                            .child(crate::motion::turning(
+                                icon(icons::LOADER, 12.0, theme().warning),
+                                std::time::Duration::from_millis(900),
                             ))
                             .child(
                                 div()
@@ -1208,34 +1268,31 @@ pub(crate) fn build_sidebar_items(
             );
         }
 
-        // Sessions under this project — attention-needed first (if
-        // enabled), then pinned, then the rest by original index.
-        let mut session_order: Vec<usize> = (0..project.sessions.len()).collect();
+        // Sessions under this project, on this Mac and paired ones alike
+        // (DEV-2029): attention-needed first (if enabled), then pinned, then
+        // the rest in the order they are kept in.
+        let remote = placement.sessions(p_idx);
+        let rows = placement.rows(p_idx, project);
+        let mut row_order: Vec<usize> = (0..rows.len()).collect();
         let promote = state.user_settings.promote_attention_sessions;
-        session_order.sort_by_key(|&idx| {
-            let s = &project.sessions[idx];
-            let attention: u8 = if promote {
-                match s.status {
-                    // Not every AwaitingInput is a blocker (DEV-788). A session
-                    // waiting on a permission or a question is promoted above a
-                    // finished one; a session with nothing to do sorts *below*
-                    // it, because "ready to review" is the more useful signal.
-                    SessionStatus::AwaitingInput => {
-                        match s.attention_context.as_ref().map(|c| c.kind) {
-                            Some(AttentionKind::Permission) => 0,
-                            Some(AttentionKind::Question) => 1,
-                            Some(AttentionKind::Idle) => 3,
-                            // No context: treat as blocking, the safer default.
-                            None => 0,
-                        }
-                    }
-                    SessionStatus::ResponseReady => 2,
-                    _ => 4,
+        row_order.sort_by_key(|&at| {
+            let (status, kind, pinned) = match rows[at] {
+                Row::Local(s_idx) => {
+                    let s = &project.sessions[s_idx];
+                    let kind = s.attention_context.as_ref().map(|c| c.kind);
+                    (s.status, kind, s.pinned)
                 }
+                Row::Remote(r_idx) => {
+                    let s = &remote[r_idx].session;
+                    (s.status, s.attention, false)
+                }
+            };
+            let attention = if promote {
+                attention_rank(status, kind)
             } else {
                 4
             };
-            (attention, !s.pinned, idx)
+            (attention, !pinned, at)
         });
 
         // Which rows will actually be drawn. Decided before grouping, so a
@@ -1244,16 +1301,33 @@ pub(crate) fn build_sidebar_items(
         // on the headers that remain describe the rows beside them rather than a
         // membership the user cannot see (the DEV-789 lesson, see
         // `active_session_count`).
-        let visible: Vec<usize> = session_order
-            .into_iter()
-            .filter(|&s_idx| {
-                let session = &project.sessions[s_idx];
-                let is_active = active_cursor
+        let on_screen = |row: Row| match row {
+            Row::Local(session_idx) => {
+                active_cursor
                     == Some(SessionCursor {
                         project_idx: p_idx,
-                        session_idx: s_idx,
-                    });
-                if active_only && !session_survives_active_only(session.status, is_active) {
+                        session_idx,
+                    })
+            }
+            Row::Remote(r_idx) => shown_key == Some(placement.key_of(&remote[r_idx])),
+        };
+        let visible: Vec<usize> = row_order
+            .into_iter()
+            .filter(|&at| {
+                let is_active = on_screen(rows[at]);
+                let (status, label, comment, group, machine) = match rows[at] {
+                    Row::Local(s_idx) => {
+                        let s = &project.sessions[s_idx];
+                        (s.status, &s.label, s.comment.as_deref(), &s.group, None)
+                    }
+                    Row::Remote(r_idx) => {
+                        let p = &remote[r_idx];
+                        let s = &p.session;
+                        let machine = Some(placement.machine_of(p));
+                        (s.status, &s.label, None, &s.group, machine)
+                    }
+                };
+                if active_only && !session_survives_active_only(status, is_active) {
                     return false;
                 }
                 // A folded project keeps only the session on screen, as a
@@ -1262,10 +1336,11 @@ pub(crate) fn build_sidebar_items(
                     return false;
                 }
                 !filtering
+                    || machine.is_some_and(|m| m.matches(filter))
                     || session_matches_filter(
-                        &session.label,
-                        session.comment.as_deref(),
-                        session.group.as_deref(),
+                        label,
+                        comment,
+                        group.as_deref(),
                         &project.name,
                         filter,
                     )
@@ -1275,7 +1350,8 @@ pub(crate) fn build_sidebar_items(
         // Blocks in the project's recorded slot order, the ungrouped block among
         // them (DEV-853, slots in DEV-937). The sort above is left untouched and
         // simply partitioned, which is what keeps attention and pinning ordering
-        // sessions *inside* their group rather than across the project.
+        // sessions *inside* their group rather than across the project. A
+        // paired Mac's session joins the group of the same name.
         //
         // Three passes, and the order of the last two matters: counts are taken
         // over the whole visible group, *then* a collapsed group's rows are
@@ -1283,26 +1359,38 @@ pub(crate) fn build_sidebar_items(
         // header whose group is busy.
         let blocks = groups::group_blocks(
             &visible,
-            |s_idx| project.sessions[s_idx].group.clone(),
-            |s_idx| {
-                let session = &project.sessions[s_idx];
-                groups::attention_of(
-                    session.status,
-                    session.attention_context.as_ref().map(|c| c.kind),
-                )
+            |at| match rows[at] {
+                Row::Local(s_idx) => project.sessions[s_idx].group.clone(),
+                Row::Remote(r_idx) => remote[r_idx].session.group.clone(),
+            },
+            |at| match rows[at] {
+                Row::Local(s_idx) => {
+                    let session = &project.sessions[s_idx];
+                    groups::attention_of(
+                        session.status,
+                        session.attention_context.as_ref().map(|c| c.kind),
+                    )
+                }
+                Row::Remote(r_idx) => {
+                    let session = &remote[r_idx].session;
+                    groups::attention_of(session.status, session.attention)
+                }
             },
             &project.group_order,
         );
-        let active_in_project = active_cursor
-            .filter(|c| c.project_idx == p_idx)
-            .map(|c| c.session_idx);
+        // The remote session on screen, if it is here, else the local one.
+        let active_in_project = visible
+            .iter()
+            .copied()
+            .filter(|&at| on_screen(rows[at]))
+            .max_by_key(|&at| matches!(rows[at], Row::Remote(_)));
         let ordered_rows = groups::draw_order(groups::collapse_blocks(
             blocks,
             &project.group_order,
             active_in_project,
         ));
 
-        for (group_header, s_idx) in ordered_rows {
+        for (group_header, at) in ordered_rows {
             if let Some(header) = group_header {
                 // `Some` only while this very header is the one being renamed.
                 let renaming = state
@@ -1319,8 +1407,21 @@ pub(crate) fn build_sidebar_items(
 
             // `None` is a collapsed group's header-only row: the group folded
             // every row away, and the header above is the whole of it.
-            let Some(s_idx) = s_idx else {
-                continue;
+            let s_idx = match at.map(|at| rows[at]) {
+                Some(Row::Local(s_idx)) => s_idx,
+                Some(Row::Remote(r_idx)) => {
+                    let placed = &remote[r_idx];
+                    sidebar_items.push(remote_rows::render_remote_session_row(
+                        state,
+                        placement.machine_of(placed),
+                        &placed.session,
+                        Some(p_idx),
+                        rest_now,
+                        cx,
+                    ));
+                    continue;
+                }
+                None => continue,
             };
 
             let session = &project.sessions[s_idx];
@@ -1420,48 +1521,25 @@ pub(crate) fn build_sidebar_items(
             };
 
             let row_drag_label = label.clone();
-            let mut row = div()
+            let dragged = DraggedRow {
+                project_idx: p_idx,
+                key: RowKey::Local(session.id.clone()),
+                group: session.group.clone(),
+            };
+            let row = div()
                 .id(SharedString::from(format!("session-{p_idx}-{s_idx}")))
                 .group(format!("sess-{p_idx}-{s_idx}"))
-                .on_drag(
-                    DraggedSession {
-                        project_idx: p_idx,
-                        session_idx: s_idx,
-                    },
-                    move |_drag, _offset, _window, cx| {
-                        cx.new(|_| crate::DragPreview(row_drag_label.clone()))
-                    },
-                )
-                // Every row in the same project is a landing target now
-                // (DEV-937): a drop on a row in another group reorders *and*
-                // retags, so there is no drop here that is quietly discarded.
-                // DEV-853 had to check the dragged session's group, because a
-                // cross-group drop did nothing and an affordance for it read as
-                // a lost event rather than a refusal.
-                .drag_over::<DraggedSession>(move |style, dragged: &DraggedSession, _, _| {
-                    if dragged.project_idx == p_idx {
-                        style.bg(theme().bg_hover_soft)
-                    } else {
-                        style
-                    }
+                .debug_selector({
+                    let id = session.id.clone();
+                    move || remote_rows::drawn_as(format!("row-{id}"))
+                });
+            // Every row in the same project is a landing target (DEV-937): a
+            // drop on a row in another group reorders *and* retags. The one
+            // exception is a remote session, which stays in its group.
+            let mut row = remote_rows::accept_row_drops(row, &dragged, cx)
+                .on_drag(dragged, move |_drag, _offset, _window, cx| {
+                    cx.new(|_| crate::DragPreview(row_drag_label.clone()))
                 })
-                .on_drop(cx.listener(
-                    move |this: &mut AppState, dragged: &DraggedSession, _window, cx| {
-                        // Same-project reorder only — sessions are clones of
-                        // their project's repo and can't change parents.
-                        if dragged.project_idx == p_idx {
-                            this.pending_action = Some(
-                                SessionAction::ReorderSession {
-                                    project_idx: p_idx,
-                                    from: dragged.session_idx,
-                                    to: s_idx,
-                                }
-                                .into(),
-                            );
-                            cx.notify();
-                        }
-                    },
-                ))
                 .pl(px(24.0))
                 .pr(px(12.0))
                 .py(px(5.0))
@@ -1567,15 +1645,7 @@ pub(crate) fn build_sidebar_items(
                                     )
                                     .into_any_element()
                             } else if session.status == SessionStatus::Running {
-                                status_dot
-                                    .with_animation(
-                                        SharedString::from(format!("status-pulse-{p_idx}-{s_idx}")),
-                                        Animation::new(std::time::Duration::from_millis(2200))
-                                            .repeat()
-                                            .with_easing(pulsating_between(0.35, 1.0)),
-                                        |dot, delta| dot.opacity(delta),
-                                    )
-                                    .into_any_element()
+                                crate::motion::breathing(status_dot).into_any_element()
                             } else {
                                 status_dot.into_any_element()
                             }
@@ -1839,6 +1909,15 @@ pub(crate) fn build_sidebar_items(
             }
         }
 
+        // Creates sent to another Mac and not yet answered (DEV-1168), last as
+        // the session will be once it is there.
+        if !filtering && !collapsed {
+            for starting in placement.starting(p_idx) {
+                let machine = &placement.machines[starting.machine];
+                sidebar_items.push(remote_rows::render_starting_row(starting, machine));
+            }
+        }
+
         // Archived sessions for this project. Hidden while text-filtering, and
         // hidden under active-only — an archive is inactive by definition.
         if !project.archives.is_empty() && !filtering && !active_only && !collapsed {
@@ -2090,7 +2169,7 @@ pub(crate) fn build_sidebar_items(
         }
     }
 
-    let machines = build_machines_section(state, cx);
+    let machines = build_machines_section(state, placement, cx);
     if state.user_settings.sidebar_machines_on_top {
         sidebar_items.splice(0..0, machines);
     } else {
@@ -2099,503 +2178,34 @@ pub(crate) fn build_sidebar_items(
     sidebar_items
 }
 
-/// The MACHINES section (DEV-1163): every paired host, and under it that
-/// host's sessions grouped by project. Empty — so the section is absent — when
-/// nothing is paired.
-///
-/// Remote rows are read-only for now. Clicking one does nothing until attach
-/// lands (DEV-1167); the tooltip says so, and the row keeps the default cursor
-/// so it never promises more than it does.
-fn build_machines_section(state: &AppState, cx: &mut Context<AppState>) -> Vec<AnyElement> {
-    let remote = &state.remote;
-    let machines = machines::machine_views(&remote.paired(), |id| remote.hosts().get(id));
-    if machines.is_empty() {
-        return Vec::new();
-    }
-
-    let filter = state.sidebar_filter.as_str();
-    let active_only = state.user_settings.sidebar_active_only;
-    let settings = &state.user_settings;
-    // As for local projects, a text filter unfolds everything it searches.
-    let folds_apply = filter.is_empty();
-    let now = std::time::SystemTime::now();
-    let mut items: Vec<AnyElement> = Vec::new();
-
-    for machine in &machines {
-        let host_matches = filter.is_empty() || machine.name.to_lowercase().contains(filter);
-        let keep = |s: &machines::RemoteSessionView, project: &str| {
-            (!active_only || session_survives_active_only(s.status, false))
-                && (host_matches
-                    || session_matches_filter(&s.label, None, s.group.as_deref(), project, filter))
-        };
-        let projects: Vec<(&str, Vec<&machines::RemoteSessionView>)> = machine
-            .projects
-            .iter()
-            .map(|p| {
-                let rows = p.sessions.iter().filter(|s| keep(s, &p.name)).collect();
-                (p.name.as_str(), rows)
-            })
-            .filter(|(_, rows): &(&str, Vec<_>)| !rows.is_empty())
-            .collect();
-        // A text filter that matches neither the host nor any of its sessions
-        // hides the host, as it hides a local project. Active-only does not:
-        // the host row carries reachability, which is news in itself.
-        if !host_matches && projects.is_empty() {
-            continue;
-        }
-        let peer_key = machine.id.to_string();
-        let machine_collapsed =
-            folds_apply && settings.sidebar_collapsed_machines.contains(&peer_key);
-        items.push(render_machine_row(
-            machine,
-            now,
-            machine_collapsed,
-            peer_key,
-            cx,
-        ));
-        if machine_collapsed {
-            continue;
-        }
-        // Creates sent from the picker and not yet answered (DEV-1168).
-        for starting in state.remote_ui.starting_on(machine.id) {
-            items.push(render_starting_remote_row(&starting.label));
-        }
-        let manageable = crate::remote_sessions::can_manage(
-            machine.link == machines::MachineLink::Connected,
-            remote.hosts().grant(machine.id),
-        );
-        for (project_name, rows) in projects {
-            let fold_key = machines::remote_project_key(machine.id, project_name);
-            let project_collapsed = folds_apply
-                && settings
-                    .sidebar_collapsed_remote_projects
-                    .contains(&fold_key);
-            items.push(render_remote_project_heading(
-                project_name,
-                rows.len(),
-                project_collapsed,
-                fold_key,
-                cx,
-            ));
-            if project_collapsed {
-                continue;
-            }
-            for session in rows {
-                let key = crate::remote_sessions::RemoteSessionKey {
-                    peer: machine.id,
-                    session_id: session.id.clone(),
-                };
-                // Highlighted while its tab is the one on screen (DEV-1167).
-                let selected = state
-                    .remote_tabs
-                    .shown_key()
-                    .is_some_and(|k| k.peer == key.peer && k.session_id == key.session_id);
-                items.push(render_remote_session_row(
-                    machine, session, key, selected, manageable, cx,
-                ));
-            }
-        }
-    }
-
-    if items.is_empty() {
-        return items;
-    }
-    items.insert(
-        0,
-        render_machines_header(settings.sidebar_machines_on_top, cx),
-    );
-    items
-}
-
-/// The MACHINES section header, with a hover-revealed control that moves the
-/// whole section above or below the local projects (DEV-1235).
-fn render_machines_header(on_top: bool, cx: &mut Context<AppState>) -> AnyElement {
-    let move_label = if on_top {
-        "Move to bottom"
-    } else {
-        "Move to top"
-    };
-    div()
-        .id("machines-header")
-        .group("machines-hdr")
-        .px(px(12.0))
-        .py(px(6.0))
-        .bg(theme().bg_sunken)
-        .border_t_1()
-        .border_b_1()
-        .border_color(theme().border_subtle)
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .child(
-            div()
-                .text_size(px(10.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme().text_faint)
-                .child("MACHINES"),
-        )
-        .child(
-            div()
-                .id("machines-move")
-                .invisible()
-                .group_hover("machines-hdr", |s| s.visible())
-                .cursor_pointer()
-                .px(px(6.0))
-                .rounded(px(6.0))
-                .text_size(px(10.0))
-                .text_color(theme().text_muted)
-                .hover(|s| s.bg(theme().bg_raised).text_color(theme().text_primary))
-                .child(move_label)
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this: &mut AppState, _event, _window, cx| {
-                        cx.stop_propagation();
-                        this.pending_action = Some(SidebarAction::ToggleMachinesPosition.into());
-                        cx.notify();
-                    }),
-                ),
-        )
-        .into_any_element()
-}
-
-/// A project heading under a host, clickable to fold its sessions away
-/// (DEV-1235). Folded, it shows how many rows it is hiding.
-fn render_remote_project_heading(
-    name: &str,
-    rows: usize,
-    collapsed: bool,
-    fold_key: String,
-    cx: &mut Context<AppState>,
-) -> AnyElement {
-    div()
-        .id(SharedString::from(format!("remote-project-{fold_key}")))
-        .pl(px(24.0))
-        .pr(px(12.0))
-        .pt(px(4.0))
-        .pb(px(2.0))
-        .bg(theme().bg_surface)
-        .cursor_pointer()
-        .hover(|s| s.bg(theme().bg_raised))
-        .flex()
-        .flex_row()
-        .gap(px(4.0))
-        .items_center()
-        .min_w(px(0.0))
-        .child(icon(
-            if collapsed {
-                icons::CHEVRON_RIGHT
-            } else {
-                icons::CHEVRON_DOWN
-            },
-            10.0,
-            theme().text_faint,
-        ))
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.0))
-                .overflow_hidden()
-                .text_ellipsis()
-                .whitespace_nowrap()
-                .text_size(px(11.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme().text_dim)
-                .child(name.to_string()),
-        )
-        .when(collapsed, |el| {
-            el.child(
-                div()
-                    .flex_shrink_0()
-                    .text_size(px(10.0))
-                    .text_color(theme().text_dim)
-                    .child(rows.to_string()),
-            )
-        })
-        .on_click(
-            cx.listener(move |this: &mut AppState, _event, _window, cx| {
-                this.pending_action =
-                    Some(SidebarAction::ToggleRemoteProjectCollapsed(fold_key.clone()).into());
-                cx.notify();
-            }),
-        )
-        .into_any_element()
-}
-
-/// A host row: name and how many of its sessions need the user, then a dot
-/// and the link state ("connected", "unreachable · last seen 4m ago") on a
-/// second line so a narrow sidebar never truncates the part that matters.
-fn render_machine_row(
-    machine: &machines::MachineView,
-    now: std::time::SystemTime,
-    collapsed: bool,
-    peer_key: String,
-    cx: &mut Context<AppState>,
-) -> AnyElement {
-    let (dot_color, text_color) = match machine.link {
-        machines::MachineLink::Connected => (theme().success, theme().text_dim),
-        machines::MachineLink::Connecting => (theme().warning, theme().text_dim),
-        machines::MachineLink::Unreachable { .. } => (theme().text_faint, theme().text_faint),
-    };
-    let mut name_row = div()
-        .flex()
-        .flex_row()
-        .gap(px(6.0))
-        .items_center()
-        .child(icon(
-            if collapsed {
-                icons::CHEVRON_RIGHT
-            } else {
-                icons::CHEVRON_DOWN
-            },
-            10.0,
-            theme().text_faint,
-        ))
-        .child(icon(icons::MONITOR, 12.0, theme().text_muted))
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.0))
-                .overflow_hidden()
-                .text_ellipsis()
-                .whitespace_nowrap()
-                .text_size(px(12.0))
-                .font_weight(FontWeight::BOLD)
-                .text_color(if machine.is_stale() {
-                    theme().text_muted
-                } else {
-                    theme().text_primary
-                })
-                .child(machine.name.clone()),
-        );
-    if machine.awaiting_input > 0 {
-        name_row = name_row.child(
-            div()
-                .flex_shrink_0()
-                .px(px(6.0))
-                .rounded(px(6.0))
-                .bg(with_alpha(theme().attention, 0.18))
-                .text_size(px(11.0))
-                .text_color(theme().attention)
-                .child(format!("{} waiting", machine.awaiting_input)),
-        );
-    }
-    div()
-        .id(SharedString::from(format!("machine-{peer_key}")))
-        .px(px(12.0))
-        .py(px(5.0))
-        .bg(theme().bg_surface)
-        .cursor_pointer()
-        .hover(|s| s.bg(theme().bg_raised))
-        .on_click(
-            cx.listener(move |this: &mut AppState, _event, _window, cx| {
-                this.pending_action =
-                    Some(SidebarAction::ToggleMachineCollapsed(peer_key.clone()).into());
-                cx.notify();
-            }),
-        )
-        .flex()
-        .flex_col()
-        .gap(px(1.0))
-        .child(name_row)
-        .child(
-            div()
-                .pl(px(34.0))
-                .flex()
-                .flex_row()
-                .gap(px(5.0))
-                .items_center()
-                .child(icon(icons::CIRCLE_FILL, 7.0, dot_color))
-                .child(
-                    div()
-                        .min_w(px(0.0))
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .whitespace_nowrap()
-                        .text_size(px(11.0))
-                        .text_color(text_color)
-                        .child(machine.link.describe(now)),
-                ),
-        )
-        .into_any_element()
-}
-
-/// One remote session: the same status icon and colour as a local row, a
-/// monitor marker on the right so it never reads as a session on this Mac,
-/// and everything greyed while its host is unreachable.
-/// A create in flight on a host: shown at once under the host, so the click
-/// visibly did something while the host clones a workspace.
-fn render_starting_remote_row(label: &str) -> AnyElement {
-    div()
-        .pl(px(32.0))
-        .pr(px(12.0))
-        .py(px(5.0))
-        .bg(theme().bg_surface)
-        .flex()
-        .flex_row()
-        .gap(px(6.0))
-        .items_center()
-        .child(icon(icons::CIRCLE_FILL, 7.0, theme().text_faint))
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.0))
-                .overflow_hidden()
-                .text_ellipsis()
-                .whitespace_nowrap()
-                .text_size(px(12.0))
-                .text_color(theme().text_faint)
-                .child(format!("Starting \u{201c}{label}\u{201d}…")),
-        )
-        .into_any_element()
-}
-
-/// `manageable`: this Mac holds `control` on a live host, so a right-click
-/// offers Interrupt and Discard (DEV-1168). Otherwise there is no menu.
-fn render_remote_session_row(
-    machine: &machines::MachineView,
-    session: &machines::RemoteSessionView,
-    key: crate::remote_sessions::RemoteSessionKey,
-    selected: bool,
-    manageable: bool,
-    cx: &mut Context<AppState>,
-) -> AnyElement {
-    let stale = machine.is_stale();
-    let attention = (session.status == SessionStatus::AwaitingInput)
-        .then_some(session.attention)
-        .flatten();
-    let status_icon = attention
-        .map(|k| k.icon_name())
-        .unwrap_or_else(|| session.status.icon_name());
-    let status_color = if stale {
-        theme().text_faint
-    } else {
-        attention
-            .map(|k| k.color())
-            .unwrap_or_else(|| session.status.color())
-    };
-    let label_color = if stale || session.status == SessionStatus::Suspended {
-        theme().text_faint
-    } else {
-        theme().text_muted
-    };
-    let row_key = key;
-    let key = format!("{}-{}", machine.id.short(), session.id);
-    let status_dot = icon(status_icon, 11.0, status_color);
-    let status_dot = if session.status == SessionStatus::Running && !stale {
-        status_dot
-            .with_animation(
-                SharedString::from(format!("remote-pulse-{key}")),
-                Animation::new(std::time::Duration::from_millis(2200))
-                    .repeat()
-                    .with_easing(pulsating_between(0.35, 1.0)),
-                |dot, delta| dot.opacity(delta),
-            )
-            .into_any_element()
-    } else {
-        status_dot.into_any_element()
-    };
-    let tooltip = SharedString::from(format!("On {} — click to open it here", machine.name));
-    let menu_key = row_key.clone();
-    let menu_label = session.label.clone();
-    let menu_host = machine.name.clone();
-    let row = div()
-        .id(SharedString::from(format!("remote-session-{key}")))
-        .pl(px(32.0))
-        .pr(px(12.0))
-        .py(px(5.0))
-        .bg(if selected {
-            theme().bg_active
-        } else {
-            theme().bg_surface
-        })
-        .hover(|s| s.bg(theme().bg_hover_soft))
-        .flex()
-        .flex_row()
-        .gap(px(6.0))
-        .items_center()
-        .child(status_dot)
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.0))
-                .overflow_hidden()
-                .text_ellipsis()
-                .whitespace_nowrap()
-                .text_size(px(12.0))
-                .text_color(label_color)
-                .child(session.label.clone()),
-        )
-        .child(icon(icons::MONITOR, 10.0, theme().text_faint))
-        .tooltip(move |_window, cx| {
-            cx.new(|_| SimpleTooltip {
-                text: tooltip.clone(),
-            })
-            .into()
-        })
-        // Opens the session in a tab, attached (DEV-1167). Stopped here so
-        // it never reaches whatever the sidebar does with a click on empty
-        // space.
-        .cursor_pointer()
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |this: &mut AppState, _event, _window, cx| {
-                cx.stop_propagation();
-                let action = crate::remote_tab::RemoteTabAction::Open {
-                    peer: row_key.peer,
-                    session_id: row_key.session_id.clone(),
-                };
-                this.pending_action = Some(action.into());
-                cx.notify();
-            }),
-        );
-    if !manageable {
-        // No menu, and nothing else either: a right-click on a remote row
-        // must not fall through to the sidebar's own menus.
-        return row
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(|_this: &mut AppState, _event, _window, cx| {
-                    cx.stop_propagation();
-                }),
-            )
-            .into_any_element();
-    }
-    row.on_mouse_down(
-        MouseButton::Right,
-        cx.listener(
-            move |this: &mut AppState, event: &MouseDownEvent, _window, cx| {
-                cx.stop_propagation();
-                this.session_context_menu = None;
-                this.project_context_menu = None;
-                this.remote_ui.menu = Some(crate::remote_sessions::RemoteMenu {
-                    key: menu_key.clone(),
-                    label: menu_label.clone(),
-                    host_name: menu_host.clone(),
-                    position: event.position,
-                    confirming_discard: false,
-                });
-                cx.notify();
-            },
-        ),
-    )
-    .into_any_element()
-}
-
 #[cfg(test)]
 mod tests {
     // Import explicitly rather than `use super::*` — this module's parent does
     // `use gpui::*`, whose glob shadows the standard `#[test]` attribute with
     // gpui's own `test` macro. See src/session/mod.rs for the same note.
-    use super::{
-        active_only_hidden_counts, active_session_count, project_survives_active_only,
-        session_matches_filter, session_survives_active_only,
-    };
+    use super::{active_session_count, session_matches_filter, session_survives_active_only};
     use crate::actions::SessionCursor;
     use crate::project::Project;
     use crate::session::{Session, SessionStatus};
     use std::path::PathBuf;
     use std::time::{Duration, SystemTime};
+
+    /// With no paired Mac, as these tests are about this Mac's sessions. Remote
+    /// ones are covered in `remote_tests.rs`.
+    fn project_survives_active_only(
+        project: &Project,
+        project_idx: usize,
+        active: Option<SessionCursor>,
+    ) -> bool {
+        super::project_survives_active_only(project, project_idx, active, &Default::default(), None)
+    }
+
+    fn active_only_hidden_counts(
+        projects: &[Project],
+        active: Option<SessionCursor>,
+    ) -> (usize, usize) {
+        super::active_only_hidden_counts(projects, active, &Default::default(), None)
+    }
 
     const LIVE: [SessionStatus; 4] = [
         SessionStatus::Running,

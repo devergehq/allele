@@ -24,14 +24,17 @@ use std::time::{Duration, Instant, SystemTime};
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 
+use super::loading::{self, Loading};
 use crate::catch_up::facts::WantsNow;
 use crate::catch_up::{gather, parts};
 use crate::dispatch::protocol::{ErrorCode, Response};
 use crate::remote::conversation::Feed;
 use crate::remote::conversation_client::{ConversationPhase, RemoteConversation};
+use crate::remote::files::Outgoing;
+use crate::rich::attachments::Attachment;
 use crate::rich::column::framed;
 use crate::rich::compose_bar::{ComposeBar, ComposeBarEvent};
-use crate::rich::{RichView, RichViewEvent};
+use crate::rich::{Conversation, RichView, RichViewEvent};
 use crate::settings::AgentKind;
 use crate::theme::{theme, with_alpha};
 use crate::transcript::{LineFeeds, TranscriptEvent};
@@ -51,9 +54,6 @@ pub enum Lock {
     /// Waiting on a permission or something only its terminal can answer:
     /// a prompt typed now would land on that.
     Blocked,
-    /// Its turn is still running (maintainer, 3 Dec 2026: refuse rather than
-    /// queue).
-    Working,
 }
 
 impl Lock {
@@ -65,7 +65,6 @@ impl Lock {
             Lock::NotConnected => format!("Not connected to {host}. You can send once it's back."),
             Lock::Sending => "Sending…".into(),
             Lock::Blocked => "It's waiting on you. Answer that before sending a prompt.".into(),
-            Lock::Working => "It's working. You can send when it finishes.".into(),
         }
     }
 }
@@ -89,9 +88,19 @@ pub fn compose_lock(
     }
     match wants? {
         WantsNow::Permission { .. } | WantsNow::TerminalOnly { .. } => Some(Lock::Blocked),
-        WantsNow::Working { .. } => Some(Lock::Working),
-        WantsNow::Nothing { .. } | WantsNow::Interrupted { .. } => None,
+        // Claude Code queues what it gets while it works (DEV-2016).
+        WantsNow::Working { .. } | WantsNow::Nothing { .. } | WantsNow::Interrupted { .. } => None,
     }
+}
+
+/// What the empty message box says.
+fn placeholder(host: &str, works: bool) -> String {
+    let what = if works {
+        "Queue a message for"
+    } else {
+        "Message"
+    };
+    format!("{what} the session on {host}…   (⏎ to send, ⇧⏎ for a new line)")
 }
 
 /// What a prompt's answer from the host means for this Mac: `None` when it
@@ -138,6 +147,13 @@ pub enum ConversationEvent {
     ShowScreen,
 }
 
+struct Sending {
+    text: String,
+    attachments: Vec<Attachment>,
+    /// The stream it went on, which is the one that answers.
+    stream: u64,
+}
+
 pub struct ConversationPane {
     pub(super) conversation: RemoteConversation,
     pub(super) host_name: SharedString,
@@ -145,18 +161,31 @@ pub struct ConversationPane {
     tool_visibility: std::collections::HashMap<String, bool>,
     pub(super) rich: Entity<RichView>,
     feeds: Option<LineFeeds>,
-    compose: Entity<ComposeBar>,
+    /// Lines go here, out of sight, until all there was has arrived.
+    loading: Option<Loading>,
+    /// What arrived while the last of those were being read.
+    after: Option<Vec<Feed>>,
+    _shown: Task<()>,
+    pub(super) compose: Entity<ComposeBar>,
     /// The host said, in its hello, that this Mac holds `control`.
     pub(super) can_control: bool,
     /// Whether the side panel belongs on screen: this tab is, the user wants
     /// the panel and there is room.
     pub(super) panel_shown: bool,
     pub(super) panel_ui: crate::session_panel::draw::Ui,
-    /// The text of a prompt on its way, put back if it does not go.
-    sending: Option<String>,
+    /// A prompt on its way, put back if it does not go.
+    sending: Option<Sending>,
     notice: Option<(SharedString, Instant)>,
     _redraw: Task<()>,
     _clock: Task<()>,
+}
+
+impl Sending {
+    /// The other Mac has its files now.
+    fn forget(self) {
+        let paths: Vec<_> = self.attachments.into_iter().map(|a| a.path).collect();
+        crate::remote::files::remove(&paths);
+    }
 }
 
 impl EventEmitter<ConversationEvent> for ConversationPane {}
@@ -169,19 +198,25 @@ impl ConversationPane {
         tool_visibility: std::collections::HashMap<String, bool>,
         cx: &mut Context<Self>,
     ) -> Self {
+        // Files wait in a folder of their own until they are sent. The
+        // session's id comes from the other Mac, so it names no folder.
+        let waiting = uuid::Uuid::new_v4().to_string();
+        let folder = waiting.clone();
+        cx.on_release(move |_, _| crate::rich::attachments::cleanup_session(&folder))
+            .detach();
         let compose = cx.new(|cx| {
-            // Attachment storage is keyed by session; nothing is ever stored
-            // under this one, attachments being off.
-            let mut bar = ComposeBar::new(cx, font_size, String::new()).without_attachments();
-            bar.set_placeholder(format!(
-                "Message the session on {host_name}…   (⏎ to send, ⇧⏎ for a new line)"
-            ));
+            let mut bar = ComposeBar::new(cx, font_size, waiting)
+                .with_largest_file(crate::remote::files::MAX_FILE_BYTES);
+            bar.allow_attachments(false, cx);
+            bar.set_placeholder(placeholder(&host_name, false));
             bar
         });
         cx.subscribe(
             &compose,
             |this: &mut Self, _bar, event: &ComposeBarEvent, cx| match event {
-                ComposeBarEvent::Submit { text, .. } => this.send_prompt(text.clone(), cx),
+                ComposeBarEvent::Submit { text, attachments } => {
+                    this.send_prompt(text.clone(), attachments.clone(), cx)
+                }
             },
         )
         .detach();
@@ -210,6 +245,7 @@ impl ConversationPane {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 let working = this.update(cx, |v, cx| {
                     v.watch_panel(cx);
+                    v.show_if_loaded(cx);
                     // How old it is, too, once it is.
                     let working = v.conversation.live_until().is_some()
                         || v.conversation
@@ -238,6 +274,9 @@ impl ConversationPane {
             tool_visibility,
             rich,
             feeds: None,
+            loading: None,
+            after: None,
+            _shown: Task::ready(()),
             compose,
             can_control: false,
             panel_shown: false,
@@ -256,8 +295,7 @@ impl ConversationPane {
         agent: AgentKind,
         cx: &mut Context<Self>,
     ) -> Entity<RichView> {
-        let empty =
-            format!("Nothing in this conversation yet. It shows here as {host_name} writes it.");
+        let empty = loading::message(host_name, &Default::default());
         let visibility = tool_visibility.clone();
         let rich = cx.new(|cx| {
             // The id scopes attachment storage, unused without a compose bar.
@@ -292,6 +330,9 @@ impl ConversationPane {
     }
 
     pub fn show_panel(&mut self, shown: bool, cx: &App) {
+        if shown && !self.panel_shown {
+            self.panel_ui.opened();
+        }
         self.panel_shown = shown;
         self.watch_panel(cx);
     }
@@ -331,6 +372,7 @@ impl ConversationPane {
         if !feed.is_empty() {
             self.apply(feed, cx);
         }
+        self.show_if_loaded(cx);
         for (_, outcome) in self.conversation.take_answers() {
             if let Some(complaint) = outcome.complaint() {
                 self.show_notice(format!("{} {complaint}.", self.host_name), cx);
@@ -342,7 +384,7 @@ impl ConversationPane {
             }
         }
         for result in self.conversation.take_prompt_results() {
-            let text = self.sending.take();
+            let sent = self.sending.take();
             if let Some(complaint) = prompt_complaint(&self.host_name, &result) {
                 // Not typed there (or not seen to start): give the words back.
                 let unconfirmed = matches!(
@@ -352,25 +394,48 @@ impl ConversationPane {
                         ..
                     }
                 );
-                if let (Some(text), false) = (text, unconfirmed) {
-                    self.compose.update(cx, |bar, cx| bar.restore(&text, cx));
+                match sent {
+                    Some(sent) if !unconfirmed => self.give_back(sent, cx),
+                    Some(sent) => sent.forget(),
+                    None => {}
                 }
                 self.show_notice(complaint, cx);
+            } else if let Some(sent) = sent {
+                sent.forget();
             }
         }
+        let live = self.conversation.phase() == ConversationPhase::Live;
+        let stream = self.conversation.stream();
+        let lost = |s: &mut Sending| !live || s.stream != stream;
+        if let Some(sent) = self.sending.take_if(lost) {
+            self.give_back(sent, cx);
+            let host = &self.host_name;
+            let text = format!(
+                "The link to {host} was lost before it said your message arrived. \
+                 See if it is in the conversation before you send it again."
+            );
+            self.show_notice(text, cx);
+        }
+        let takes_files = self.conversation.offers_files();
+        self.compose
+            .update(cx, |bar, cx| bar.allow_attachments(takes_files, cx));
         cx.notify();
     }
 
     fn apply(&mut self, feed: Vec<Feed>, cx: &mut Context<Self>) {
         let agent = self.conversation.agent().unwrap_or(AgentKind::Claude);
         let mut events: Vec<TranscriptEvent> = Vec::new();
+        let mut lines = Vec::new();
         for item in feed {
             match item {
                 Feed::Clear => {
                     // Flush what came before the clear into the old view; it
                     // is about to be replaced anyway.
                     events.clear();
-                    self.feeds = Some(LineFeeds::new(agent));
+                    lines.clear();
+                    self.after = None;
+                    self._shown = Task::ready(());
+                    self.loading = Some(Loading::start(agent, self.tool_visibility.clone(), cx));
                     self.rich = Self::new_rich(
                         &self.host_name,
                         self.font_size,
@@ -379,30 +444,102 @@ impl ConversationPane {
                         cx,
                     );
                 }
-                Feed::Line { file, text, sender } => {
+                Feed::Line {
+                    file,
+                    end,
+                    text,
+                    sender,
+                } if self.loading.is_some() => {
+                    lines.push(loading::Line {
+                        file,
+                        end,
+                        text,
+                        sender,
+                    });
+                }
+                Feed::End {
+                    lines: end,
+                    read_to,
+                } => self.show_end(end, read_to, agent, cx),
+                line if self.after.is_some() => self.after.get_or_insert_default().push(line),
+                Feed::Line {
+                    file, text, sender, ..
+                } => {
                     let feeds = self.feeds.get_or_insert_with(|| LineFeeds::new(agent));
                     events.extend(feeds.apply(&file, &text, sender));
                 }
             }
+        }
+        if let Some(loading) = self.loading.as_ref().filter(|_| !lines.is_empty()) {
+            loading.add(lines);
         }
         if events.is_empty() {
             return;
         }
         self.rich.update(cx, |rv, cx| {
             for event in events {
-                match event {
-                    TranscriptEvent::Rich(event) => rv.apply_event(event, cx),
-                    TranscriptEvent::Vitals(now) => rv.set_vitals(now, cx),
-                    TranscriptEvent::UserPrompt(prompt) => {
-                        // Nothing answers this one.
-                        let interrupted = prompt.text.starts_with(crate::interrupted::MARKER);
-                        rv.push_user_prompt(prompt, cx);
-                        if !interrupted {
-                            rv.show_awaiting(cx);
-                        }
-                    }
+                // Nothing answers an interruption.
+                let gets_a_reply = matches!(&event, TranscriptEvent::UserPrompt(prompt)
+                    if !prompt.text.starts_with(crate::interrupted::MARKER));
+                rv.add(event, cx);
+                if gets_a_reply {
+                    rv.show_awaiting(cx);
                 }
             }
+        });
+    }
+
+    /// Show the end of a long conversation while the whole of it arrives.
+    fn show_end(&mut self, end: Vec<Feed>, read_to: u64, agent: AgentKind, cx: &mut Context<Self>) {
+        let Some(loading) = &mut self.loading else {
+            return;
+        };
+        let mut feeds = LineFeeds::new(agent);
+        let mut conversation = Conversation::new(self.tool_visibility.clone());
+        for line in end {
+            if let Feed::Line {
+                file, text, sender, ..
+            } = line
+            {
+                conversation.add(feeds.apply(&file, &text, sender));
+            }
+        }
+        let next_id = conversation.next_id();
+        loading.shows_end(loading::End { read_to, next_id });
+        self.rich
+            .update(cx, |rv, cx| rv.replace(conversation, None, cx));
+    }
+
+    /// Show the conversation, at its end, once what there was has arrived.
+    /// Until then, how much has.
+    fn show_if_loaded(&mut self, cx: &mut Context<Self>) {
+        let received = self.conversation.received();
+        let Some(loading) = self.loading.take_if(|l| l.is_over(&received)) else {
+            if self.loading.is_some() {
+                let text = loading::message(&self.host_name, &received);
+                self.rich
+                    .update(cx, |rv, cx| rv.set_empty_message(text, cx));
+            }
+            return;
+        };
+        self.after = Some(Vec::new());
+        let built = loading.finish();
+        // Replaced, and so stopped, if the conversation starts again.
+        self._shown = cx.spawn(async move |this, cx| {
+            let built = built.await;
+            let _ = this.update(cx, |this, cx| {
+                let host = &this.host_name;
+                let empty =
+                    format!("Nothing in this conversation yet. It shows here as {host} writes it.");
+                this.rich.update(cx, |rv, cx| {
+                    rv.set_empty_message(empty, cx);
+                    rv.replace(built.conversation, built.moved, cx);
+                });
+                this.feeds = Some(built.feeds);
+                let after = this.after.take().unwrap_or_default();
+                this.apply(after, cx);
+                cx.notify();
+            });
         });
     }
 
@@ -416,16 +553,39 @@ impl ConversationPane {
         )
     }
 
-    fn send_prompt(&mut self, text: String, cx: &mut Context<Self>) {
+    fn give_back(&mut self, sent: Sending, cx: &mut Context<Self>) {
+        self.compose.update(cx, |bar, cx| {
+            bar.restore(&sent.text, cx);
+            bar.restore_attachments(sent.attachments, cx);
+        });
+    }
+
+    fn send_prompt(&mut self, text: String, attachments: Vec<Attachment>, cx: &mut Context<Self>) {
+        let sending = Sending {
+            text,
+            attachments,
+            stream: self.conversation.stream(),
+        };
         // The box refuses to submit while locked; this is the last word.
         if self.lock().is_some() {
-            self.compose.update(cx, |bar, cx| bar.restore(&text, cx));
+            self.give_back(sending, cx);
             return;
         }
-        match self.conversation.send_prompt(&text) {
-            Ok(()) => self.sending = Some(text),
+        let files = sending.attachments.iter().map(|a| Outgoing {
+            path: a.path.clone(),
+            number: a.number,
+        });
+        let files: Vec<_> = files.collect();
+        let went = if files.is_empty() {
+            self.conversation.send_prompt(&sending.text)
+        } else {
+            let text = sending.text.clone();
+            self.conversation.send_with_files(text, files)
+        };
+        match went {
+            Ok(()) => self.sending = Some(sending),
             Err(e) => {
-                self.compose.update(cx, |bar, cx| bar.restore(&text, cx));
+                self.give_back(sending, cx);
                 self.show_notice(format!("Not sent: {e}."), cx);
             }
         }
@@ -530,8 +690,13 @@ impl Render for ConversationPane {
         let status = self.conversation.status();
         let lock = self.lock();
         let lock_text = lock.map(|l| SharedString::from(l.text(&self.host_name)));
-        self.compose
-            .update(cx, |bar, cx| bar.set_lock(lock_text, cx));
+        let works = status.as_ref().map(|s| &s.facts.wants);
+        let works = matches!(works, Some(WantsNow::Working { .. }));
+        let hint = placeholder(&self.host_name, works);
+        self.compose.update(cx, |bar, cx| {
+            bar.set_placeholder(hint);
+            bar.set_lock(lock_text, cx)
+        });
         let font_size = self.font_size;
         // The panel says what the rows around the conversation would.
         let panel = self.render_side_panel(cx);
@@ -627,6 +792,16 @@ impl Render for ConversationPane {
                     .child(text.clone())
             });
 
+        let rest = self.loading.as_ref().filter(|l| l.has_end()).map(|_| {
+            div()
+                .flex_shrink_0()
+                .px(px(12.0))
+                .py(px(4.0))
+                .text_size(px(12.0))
+                .text_color(theme().text_dim)
+                .child(loading::rest_message(&self.conversation.received()))
+        });
+
         let conversation = div()
             .flex_1()
             .min_w_0()
@@ -671,9 +846,13 @@ impl Render for ConversationPane {
             .flex_col()
             .bg(theme().bg_base)
             .children(self.render_banner(cx))
+            .children(rest)
             .children(notice)
             .child(
                 div()
+                    // Or text as wide as the panel is laid out as no width at
+                    // all: one letter to a line (DEV-2013).
+                    .w_full()
                     .flex_1()
                     .min_h(px(0.0))
                     .flex()
@@ -729,19 +908,19 @@ mod tests {
     }
 
     #[test]
-    fn compose_is_refused_while_it_works_with_the_agreed_wording() {
+    fn a_message_can_be_sent_while_it_works() {
         let working = WantsNow::Working {
             activity: None,
             since: 0,
         };
-        assert_eq!(
-            compose_lock(true, true, false, Some(&working)),
-            Some(Lock::Working)
-        );
-        assert_eq!(
-            Lock::Working.text("Studio"),
-            "It's working. You can send when it finishes."
-        );
+        assert_eq!(compose_lock(true, true, false, Some(&working)), None);
+        // One at a time, and never without control.
+        let sending = compose_lock(true, true, true, Some(&working));
+        assert_eq!(sending, Some(Lock::Sending));
+        let watching = compose_lock(false, true, false, Some(&working));
+        assert_eq!(watching, Some(Lock::ViewOnly));
+        assert!(super::placeholder("Studio", true).starts_with("Queue"));
+        assert!(super::placeholder("Studio", false).starts_with("Message"));
     }
 
     #[test]

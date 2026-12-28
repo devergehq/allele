@@ -124,8 +124,13 @@ const MAX_PANIC_SITES: usize = 13;
 // ---------------------------------------------------------------------------
 
 fn repo_root() -> PathBuf {
-    // CARGO_MANIFEST_DIR is the crate root regardless of where cargo is invoked.
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    // The crate root, or `ci/architecture` when CI runs this file on its own.
+    // Either way the root is the first folder up that holds ARCHITECTURE.md.
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .find(|dir| dir.join("ARCHITECTURE.md").is_file())
+        .expect("ARCHITECTURE.md is in the repository root")
+        .to_path_buf()
 }
 
 /// Every `.rs` file under `src/`, as repo-relative paths with `/` separators.
@@ -252,6 +257,52 @@ fn cfg_target_os_stays_in_platform_module() {
         CFG_TARGET_OS_ALLOWLIST,
         "ARCHITECTURE.md §7.4 — don't sprinkle #[cfg(target_os)] in business logic; \
          put platform variance behind the CloneBackend / BrowserIntegration / SystemShell traits.",
+    );
+}
+
+/// Every sound goes through `SystemShell::play_sound`: there it is limited to
+/// one at a time (DEV-2065), and a test can replace it (DEV-2064).
+#[test]
+fn only_the_platform_module_starts_a_sound_player() {
+    let observed: Vec<String> = source_files()
+        .into_iter()
+        .filter(|(rel, _)| !rel.starts_with("src/platform/"))
+        .filter(|(_, path)| read(path).contains("\"afplay\""))
+        .map(|(rel, _)| rel)
+        .collect();
+    assert!(
+        observed.is_empty(),
+        "play sounds with `platform.shell.play_sound`, not with `afplay`: {observed:?}"
+    );
+}
+
+/// §7.14. GPUI draws the whole window again on every display frame while an endless
+/// animation is on screen, which used most of a core (DEV-2081).
+/// `crate::motion` moves all of them a few times a second instead.
+#[test]
+fn no_animation_runs_at_the_display_rate() {
+    #[derive(Default)]
+    struct Finder(bool);
+    impl<'ast> Visit<'ast> for Finder {
+        fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
+            // `str::repeat` takes a count; `Animation::repeat` takes nothing.
+            self.0 |= (call.method == "repeat" && call.args.is_empty())
+                || call.method == "request_animation_frame";
+            syn::visit::visit_expr_method_call(self, call);
+        }
+    }
+    let observed: Vec<String> = source_files()
+        .into_iter()
+        .filter(|(_, path)| {
+            let mut finder = Finder::default();
+            finder.visit_file(&parse(path, &read(path)));
+            finder.0
+        })
+        .map(|(rel, _)| rel)
+        .collect();
+    assert!(
+        observed.is_empty(),
+        "use `crate::motion` for an animation that never ends: {observed:?}"
     );
 }
 
@@ -955,6 +1006,7 @@ fn architecture_doc_still_documents_the_enforced_rules() {
         "### 7.9 Don't let the control socket raise UI",
         "### 7.11 Don't make two feature modules depend on each other",
         "### 7.13 Don't name `iroh` outside its adapter",
+        "### 7.14 Don't run an endless animation at the display rate",
     ] {
         assert!(
             doc.contains(anchor),

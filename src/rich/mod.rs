@@ -18,12 +18,15 @@
 //! `RichViewEvent::Submit` for the caller to route into the PTY using
 //! the same bracketed-paste path the Scratch Pad uses.
 
+pub mod agents;
 pub mod attachments;
 // Content column measures (DEV-571): the shared block frame and the narrower
 // running-text measure inside it.
+pub mod asks;
 pub(crate) mod column;
 pub mod completion;
 pub mod compose_bar;
+mod compose_rows;
 mod conversation;
 mod pictures;
 pub use conversation::Conversation;
@@ -33,8 +36,13 @@ pub mod working;
 pub use document::truncate_to_char_boundary;
 mod links;
 pub(crate) mod markdown;
+pub mod milestones;
+mod scrollbar;
 pub mod selection;
 mod sent_files;
+mod shell_writes;
+mod worked;
+mod your_messages;
 // The agent status contract (DEV-514): the versioned, credential-free channel
 // that replaced parsing Locus phase names out of assistant prose. Spec lives in
 // docs/locus-status-contract.md and is owned by Locus.
@@ -44,7 +52,6 @@ pub mod locus_status;
 // The transcript reader (DEV-31) is its consumer; allow dead_code until then.
 #[allow(dead_code)]
 mod narrative;
-mod open_question;
 // Tool-activity classification (DEV-35). classify_tool/default_collapsed drive
 // the document's collapse behaviour today; the rail summary lands with the
 // reader UI (DEV-31).

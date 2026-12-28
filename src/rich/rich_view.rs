@@ -15,6 +15,7 @@
 //!   - Render walks the document blocks and produces styled GPUI elements
 
 use crate::theme::{theme, with_alpha};
+use crate::transcript::TranscriptEvent;
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use similar::{ChangeTag, TextDiff};
@@ -28,7 +29,8 @@ use super::locus_status::Stage;
 use super::markdown::{half_line, TypeStyle};
 use super::narrative::{Annotation, NarrativeRole, StageSource};
 use super::permissions::{PermissionAction, PermissionRequest, RiskLevel};
-use super::reader::{JumpKind, NavCounts, UnreadTracker};
+use super::reader::{JumpKind, UnreadTracker};
+use super::scrollbar;
 use super::selection::{self, Selection};
 use super::sent_files;
 use super::tool_output::{render_pictures, render_text, Opened, Part, THUMBNAIL};
@@ -86,6 +88,8 @@ pub struct RichView {
     /// a different question from whether a given call's input JSON is
     /// expanded, and sharing one flag would answer both at once.
     expanded_rails: std::collections::HashSet<super::document::BlockId>,
+    /// Finished work the reader opened, by its first block (DEV-2048).
+    open_work: std::collections::HashSet<super::document::BlockId>,
     /// What to call the agent when a turn's prose is attributed (DEV-574).
     /// Derived from the session's configured agent, so an OpenCode session
     /// does not get labelled "Claude".
@@ -108,6 +112,7 @@ pub struct RichView {
     /// afterwards are unread until acknowledged.
     unread: UnreadTracker,
     unread_baselined: bool,
+    scrollbar: scrollbar::ScrollBar,
     /// Transcript search (DEV-75): embedded query input, whether the search
     /// bar is open, matching block seqs, and the current match position.
     search_input: Entity<TextInput>,
@@ -130,16 +135,6 @@ pub struct RichView {
     empty_message: SharedString,
     /// Where the session works, if that is on this Mac.
     folder: Option<std::path::PathBuf>,
-}
-
-/// A navigable category selected from the navigation strip (DEV-75).
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum JumpCategory {
-    Phase,
-    Decision,
-    Outcome,
-    Error,
-    Artifact,
 }
 
 impl EventEmitter<RichViewEvent> for RichView {}
@@ -223,6 +218,7 @@ impl RichView {
             opened: Opened::default(),
             selection: Selection::default(),
             expanded_rails: std::collections::HashSet::new(),
+            open_work: std::collections::HashSet::new(),
             agent_label: agent_display_name(agent_kind).into(),
             is_claude: agent_kind == crate::settings::AgentKind::Claude,
             busy: false,
@@ -235,6 +231,7 @@ impl RichView {
             last_jump_seq: None,
             unread: UnreadTracker::new(),
             unread_baselined: false,
+            scrollbar: Default::default(),
             search_input,
             search_open: false,
             search_matches: Vec::new(),
@@ -269,15 +266,64 @@ impl RichView {
     }
 
     /// What an empty conversation says instead of "Send a message to start."
+    #[cfg(test)]
+    pub fn empty_message(&self) -> &str {
+        &self.empty_message
+    }
+
+    /// The block at the top, unless the view is at its end.
+    #[cfg(test)]
+    pub fn top_block(&self) -> Option<BlockId> {
+        let top = self.list_state.logical_scroll_top().item_ix;
+        let blocks = self.conversation.document.blocks();
+        blocks.get(top).map(|b| b.id)
+    }
+
+    #[cfg(test)]
+    pub fn said(&self) -> Vec<(BlockId, String)> {
+        self.conversation.said()
+    }
+
+    pub fn set_empty_message(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.empty_message = message.into();
+        cx.notify();
+    }
+
+    pub(super) fn list_state(&self) -> &ListState {
+        &self.list_state
+    }
+
     pub fn with_empty_message(mut self, message: impl Into<SharedString>) -> Self {
         self.empty_message = message.into();
         self
     }
 
     /// Scroll the virtual list to the block with the given stable seq (BlockId).
-    fn scroll_to_seq(&self, seq: usize) {
-        if let Some(ix) = self.conversation.document.index_of(seq) {
-            self.list_state.scroll_to_reveal_item(ix);
+    /// Open what `id` is folded into.
+    fn unfold(&mut self, id: BlockId) {
+        let document = &self.conversation.document;
+        self.open_work
+            .extend(document.worked_at(id).map(|(start, _)| start));
+        let rail = document
+            .index_of(id)
+            .and_then(|ix| document.rail_run_at(ix));
+        let rail = rail.and_then(|(start, _)| document.blocks().get(start));
+        self.expanded_rails.extend(rail.map(|b| b.id));
+        self.conversation.document.open_message(id);
+    }
+
+    /// The finished work that `id` is in and that is closed, by its first
+    /// block.
+    pub(super) fn closed_work(&self, id: BlockId) -> Option<BlockId> {
+        let (start, _) = self.conversation.document.worked_at(id)?;
+        (!self.open_work.contains(&start)).then_some(start)
+    }
+
+    fn scroll_to_seq(&mut self, seq: usize) {
+        self.unfold(seq);
+        let document = &self.conversation.document;
+        if let Some(ix) = document.index_of(seq) {
+            self.list_state.scroll_to_reveal_item(document.drawn_at(ix));
         }
     }
 
@@ -369,22 +415,33 @@ impl RichView {
         cx.notify();
     }
 
-    /// Scroll to the next navigable point of `cat`, cycling on repeat (DEV-75).
-    fn jump_next_category(&mut self, cat: JumpCategory, cx: &mut Context<Self>) {
-        let pred = |k: &JumpKind| match cat {
-            JumpCategory::Phase => matches!(k, JumpKind::Phase(_)),
-            JumpCategory::Decision => matches!(k, JumpKind::Decision),
-            JumpCategory::Outcome => matches!(k, JumpKind::Outcome),
-            JumpCategory::Error => matches!(k, JumpKind::Error),
-            JumpCategory::Artifact => matches!(k, JumpKind::Artifact),
-        };
-        if let Some(target) = self.conversation.index.jump_after(self.last_jump_seq, pred) {
-            self.last_jump_seq = Some(target.seq);
-            // JumpTarget.seq is a stable BlockId; map it to the list index.
-            if let Some(ix) = self.conversation.document.index_of(target.seq) {
-                self.list_state.scroll_to_reveal_item(ix);
-            }
-            cx.notify();
+    /// The blocks of one kind to go to, in order.
+    pub(super) fn points(&self, kind: JumpKind) -> &[BlockId] {
+        self.conversation.index.points(kind)
+    }
+
+    pub(super) fn document(&self) -> &super::document::RichDocument {
+        &self.conversation.document
+    }
+
+    pub(super) fn selection(&self) -> &Selection {
+        &self.selection
+    }
+
+    pub(crate) fn last_jump(&self) -> Option<BlockId> {
+        self.last_jump_seq
+    }
+
+    /// Put a block at the top.
+    pub(super) fn go_to(&mut self, id: BlockId) {
+        self.unfold(id);
+        let document = &self.conversation.document;
+        if let Some(ix) = document.index_of(id) {
+            self.last_jump_seq = Some(id);
+            self.list_state.scroll_to(ListOffset {
+                item_ix: document.drawn_at(ix),
+                offset_in_item: px(0.0),
+            });
         }
     }
 
@@ -393,9 +450,21 @@ impl RichView {
         &self.conversation.pull_requests
     }
 
-    /// The question Claude ended a reply with and you have not answered.
-    pub fn open_question(&self) -> Option<String> {
-        super::open_question::open_question(self.conversation.document.blocks())
+    /// What Claude has asked and you have not answered.
+    pub fn asks(&self) -> super::asks::Asks {
+        self.conversation.asks()
+    }
+
+    /// Take away one that needs no answer.
+    pub fn dismiss_ask(&mut self, ask: &super::asks::Ask, cx: &mut Context<Self>) {
+        self.conversation.dismiss(ask);
+        cx.notify();
+    }
+
+    /// Put a block at the top, for the panel.
+    pub fn show_from_top(&mut self, id: BlockId, cx: &mut Context<Self>) {
+        self.go_to(id);
+        cx.notify();
     }
 
     /// The last status the session's agent sent about itself, if any.
@@ -425,7 +494,6 @@ impl RichView {
         cx.notify();
     }
 
-    #[cfg(test)]
     pub fn compose_bar(&self) -> &Entity<ComposeBar> {
         &self.compose_bar
     }
@@ -540,6 +608,11 @@ impl RichView {
     }
 
     /// What came of each notice from the Floor, oldest first.
+    /// What this session and others said to each other.
+    pub fn talks(&self) -> Vec<super::agents::Talk> {
+        super::agents::talks(&self.conversation.document)
+    }
+
     pub fn floor_came(&self) -> Vec<super::document::Came> {
         self.conversation.document.floor_came()
     }
@@ -549,16 +622,25 @@ impl RichView {
         self.conversation.document.floor_notices()
     }
 
+    /// What the next line of the transcript says.
+    pub fn add(&mut self, event: TranscriptEvent, cx: &mut Context<Self>) {
+        match event {
+            TranscriptEvent::Rich(event) => self.apply_event(event, cx),
+            TranscriptEvent::Vitals(now) => self.set_vitals(now, cx),
+            TranscriptEvent::At(at) => self.conversation.set_clock(at),
+            TranscriptEvent::UserPrompt(prompt) => self.push_user_prompt(prompt, cx),
+        }
+    }
+
+    /// The moments worth going back to, newest first.
+    pub fn milestones(&self) -> std::sync::Arc<[super::milestones::Milestone]> {
+        self.conversation.milestones()
+    }
+
     /// Bring a block of the conversation into view.
     pub fn show_block(&mut self, id: BlockId, cx: &mut Context<Self>) {
         self.scroll_to_seq(id);
         cx.notify();
-    }
-
-    /// Counts of navigable points, for the navigation strip.
-    #[allow(dead_code)]
-    pub fn nav_counts(&self) -> NavCounts {
-        self.conversation.index.counts()
     }
 
     /// Apply one event from the transcript tailer. The caller is
@@ -570,7 +652,22 @@ impl RichView {
         self.conversation.apply_event(event);
         let new_count = self.conversation.document.block_count();
         self.sync_list_state(old_count, new_count);
+        if new_count > old_count {
+            self.keep_place_in_work(old_count);
+        }
         cx.notify();
+    }
+
+    /// Work that just finished folds, unless the reader is in the middle of it.
+    fn keep_place_in_work(&mut self, reply_ix: usize) {
+        let document = &self.conversation.document;
+        let top = self.list_state.logical_scroll_top().item_ix;
+        let at_top = document.blocks().get(top).filter(|_| top < reply_ix);
+        let work = at_top.and_then(|b| document.worked_at(b.id));
+        let reply = document.blocks().get(reply_ix).map(|b| b.id);
+        if let Some((start, _)) = work.filter(|(_, w)| Some(w.end) == reply) {
+            self.open_work.insert(start);
+        }
     }
 
     /// Show what Claude is writing below everything else, until the
@@ -634,12 +731,14 @@ impl RichView {
             self.opened.shift(by);
             self.selection.shift(by);
             self.expanded_rails = self.expanded_rails.iter().map(|id| id + by).collect();
+            self.open_work = self.open_work.iter().map(|id| id + by).collect();
             self.last_jump_seq = self.last_jump_seq.map(|id| id + by);
             self.unread = UnreadTracker::restore(self.unread.last_viewed().map(|id| id + by));
         } else {
             self.opened = Opened::default();
             self.selection.clear();
             self.expanded_rails.clear();
+            self.open_work.clear();
             self.last_jump_seq = None;
             self.unread = UnreadTracker::new();
             self.unread_baselined = false;
@@ -733,7 +832,9 @@ impl RichView {
         let document = &self.conversation.document;
         let text = self.selection.copied(document.blocks(), |ix| {
             let block = document.blocks().get(ix)?;
-            let hidden = document.is_left_out(block.id) || document.rail_run_at(ix).is_some();
+            let hidden = document.is_left_out(block.id)
+                || self.closed_work(block.id).is_some()
+                || document.rail_run_at(ix).is_some();
             (!hidden).then(|| selection::plain(block))?
         });
         if let Some(text) = text {
@@ -767,6 +868,22 @@ impl RichView {
         {
             return div().into_any_element();
         }
+        let mut work_header = None;
+        let id = self.conversation.document.blocks().get(ix).map(|b| b.id);
+        let work = id.and_then(|id| self.conversation.document.worked_at(id));
+        if let Some((start, worked)) = work {
+            let open = self.open_work.contains(&start);
+            if !open && id != Some(start) {
+                return div().into_any_element();
+            }
+            if id == Some(start) {
+                let header = render_worked(start, worked, open, font_size, cx);
+                if !open {
+                    return framed(font_size, header).into_any_element();
+                }
+                work_header = Some(header);
+            }
+        }
         // DEV-574: a run of settled text blocks in one turn renders as a single
         // markdown document. `run_len_at` reports 0 for a block an earlier run
         // already absorbed — it still occupies its list slot, so every index
@@ -793,7 +910,8 @@ impl RichView {
                 let (summary, count) = self.conversation.document.rail_summary(start, len);
                 let header = render_rail(start_id, &summary, count, open, font_size, cx);
                 if !open {
-                    return framed(font_size, header).into_any_element();
+                    let headers = div().children(work_header).child(header);
+                    return framed(font_size, headers).into_any_element();
                 }
                 rail_header = Some(header);
             }
@@ -802,7 +920,7 @@ impl RichView {
         let speaker = self
             .conversation
             .document
-            .starts_turn_prose(ix)
+            .names_speaker(ix)
             .then(|| self.agent_label.clone());
         let Some(block) = self.conversation.document.blocks().get(ix) else {
             return div().into_any_element();
@@ -831,6 +949,8 @@ impl RichView {
             font_size,
             merged,
             speaker,
+            self.conversation.document.is_note(block_id),
+            self.conversation.document.is_folded_reply(block_id),
             &self.opened,
             cx,
         );
@@ -859,44 +979,45 @@ impl RichView {
         } else {
             block_el.into_any_element()
         };
+        let content = div()
+            .w_full()
+            .min_w_0()
+            .children(work_header)
+            .child(content);
         let content = framed(font_size, content).into_any_element();
         selection::in_block(&self.selection, block_id, content)
     }
 
-    fn render_scrollbar(&self) -> Div {
-        let max_offset = self.list_state.max_offset_for_scrollbar().height;
-        let current_offset = -self.list_state.scroll_px_offset_for_scrollbar().y;
-        let viewport = self.list_state.viewport_bounds();
-        let viewport_height = viewport.size.height;
-
-        let show = max_offset > px(0.0) && viewport_height > px(0.0);
-
-        if !show {
-            return div();
-        }
-
-        let total_height = max_offset + viewport_height;
-        let thumb_ratio = (viewport_height / total_height).min(1.0);
-        let thumb_height = (viewport_height * thumb_ratio).max(px(20.0));
-        let scroll_fraction = current_offset / max_offset;
-        let thumb_top = (viewport_height - thumb_height) * scroll_fraction;
-
-        div()
-            .absolute()
-            .right(px(1.0))
-            .top(px(0.0))
-            .bottom(px(0.0))
-            .w(px(8.0))
-            .child(
-                div()
-                    .absolute()
-                    .right(px(1.0))
-                    .w(px(6.0))
-                    .h(thumb_height)
-                    .top(thumb_top)
-                    .rounded(px(6.0))
-                    .bg(with_alpha(theme().text_primary, 0.25)),
-            )
+    /// Back to the end, for someone who has scrolled up (DEV-2017).
+    pub(super) fn render_latest(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        (!scrollbar::is_at_end(&self.list_state)).then(|| {
+            div()
+                .id("latest")
+                .debug_selector(|| "latest".to_string())
+                .absolute()
+                .bottom(px(12.0))
+                .right(px(24.0))
+                .occlude()
+                .px(px(10.0))
+                .py(px(4.0))
+                .rounded(px(12.0))
+                .border_1()
+                .border_color(theme().border_subtle)
+                .bg(theme().bg_raised)
+                .hover(|s| s.bg(theme().bg_hover))
+                .cursor_pointer()
+                .text_size(px(self.font_size - 1.0))
+                .text_color(theme().text_primary)
+                .child("Latest ↓")
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _event, _window, cx| {
+                        scrollbar::to_end(&this.list_state);
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
+                )
+        })
     }
 }
 
@@ -953,9 +1074,24 @@ impl Render for RichView {
             .p(px(12.0))
             .size_full();
 
-        let scrollbar = self.render_scrollbar();
-        let nav_counts = self.conversation.index.counts();
+        let document = &self.conversation.document;
+        let yours = self.points(JumpKind::Yours).iter();
+        let marks = yours.filter_map(|id| document.index_of(*id)).collect();
+        let scrollbar = scrollbar::is_needed(&self.list_state)
+            .then(|| scrollbar::render(&self.scrollbar, &self.list_state, marks, cx));
+        let latest = self.render_latest(cx);
         let unread = self.unread_block_count();
+
+        let feed = div()
+            .relative()
+            .flex_1()
+            .min_h(px(0.0))
+            .overflow_hidden()
+            .child(selection::surface(&self.selection, &self.list_state, cx))
+            .child(feed_list)
+            .children(self.render_picture_menu(cx))
+            .children(scrollbar)
+            .children(latest);
 
         // `size_full()` is critical — see comment in previous version.
         // The internal flex-col distributes height between the feed
@@ -964,6 +1100,8 @@ impl Render for RichView {
             .track_focus(&self.focus_handle)
             .key_context(selection::KEY_CONTEXT)
             .on_action(cx.listener(Self::copy_selected))
+            .on_action(cx.listener(Self::previous_message))
+            .on_action(cx.listener(Self::next_message))
             .size_full()
             .overflow_hidden()
             .flex()
@@ -972,22 +1110,10 @@ impl Render for RichView {
             // Navigation strip: search toggle (DEV-75) + "N new" jump chip
             // (DEV-76) + navigable-point chips (DEV-31/75). Always present in
             // the non-empty view so search is reachable.
-            .child(self.render_nav_strip(nav_counts, unread, cx))
+            .child(self.render_nav_strip(unread, cx))
             // DEV-75 search bar, shown when toggled open.
             .children(self.search_open.then(|| self.render_search_bar(cx)))
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h(px(0.0))
-                    .overflow_hidden()
-                    .font_family(crate::theme::FONT_MONO)
-                    .line_height(px(crate::terminal::line_height(font_size)))
-                    .child(selection::surface(&self.selection, &self.list_state, cx))
-                    .child(feed_list)
-                    .children(self.render_picture_menu(cx))
-                    .child(scrollbar),
-            )
+            .child(self.under_pin(feed, cx))
             .children(self.render_picture_problem(cx))
             .children(self.render_working(cx))
             .when(self.compose_visible, |d| {
@@ -1030,10 +1156,13 @@ fn render_block(
     font_size: f32,
     // `merged`: Some when this block starts a merged run (DEV-574) — the
     // joined markdown source for the whole run, replacing this block's own.
-    // `speaker`: Some when this block is the first prose of its turn, and so
-    // the one place that turn's speaker is named.
+    // `speaker`: Some when the speaker's name goes above this block.
     merged: Option<String>,
     speaker: Option<SharedString>,
+    // Said on the way to a tool call, so quieter than a reply (DEV-2045).
+    is_note: bool,
+    // A reply that is one line, because it tells you nothing new (DEV-2050).
+    is_folded: bool,
     // What the reader opened or closed inside tool calls.
     opened: &Opened,
     cx: &mut Context<RichView>,
@@ -1087,13 +1216,18 @@ fn render_block(
     }
 
     match &block.kind {
+        BlockKind::Text { content, .. } if is_folded => {
+            let content = merged.as_deref().unwrap_or(content);
+            let name = div().child(selection::text("Claude"));
+            wrapper = wrapper.child(one_line(block_id, name, content, font_size, cx));
+        }
         BlockKind::Text { content, streaming } => {
             let content = merged.as_deref().unwrap_or(content);
             // Links in agent prose are clickable but routed as agent-origin:
             // the parent confines file targets to this session's clone.
             let sink = links::sink(cx);
             wrapper = wrapper.child(render_text_block(
-                content, *streaming, font_size, block_id, speaker, sink,
+                content, *streaming, is_note, font_size, block_id, speaker, sink,
             ));
         }
         BlockKind::Thinking { content } => {
@@ -1159,7 +1293,14 @@ fn render_block(
             ));
         }
         BlockKind::UserPrompt { prompt } => {
-            wrapper = wrapper.child(render_prompt(block_id, prompt, opened, font_size, cx));
+            wrapper = wrapper.child(render_prompt(
+                block_id,
+                prompt,
+                block.collapsed,
+                opened,
+                font_size,
+                cx,
+            ));
         }
         BlockKind::Notice {
             kind,
@@ -1194,6 +1335,48 @@ fn render_block(
     }
 
     wrapper
+}
+
+/// The line that finished work folds into (DEV-2048).
+fn render_worked(
+    start: BlockId,
+    worked: &super::worked::Worked,
+    open: bool,
+    font_size: f32,
+    cx: &mut Context<RichView>,
+) -> Stateful<Div> {
+    div()
+        .id(("worked", start))
+        .debug_selector(move || format!("worked-{start}"))
+        .w_full()
+        .min_w_0()
+        .px(px(10.0))
+        .py(px(half_line(font_size)))
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .whitespace_nowrap()
+        .overflow_hidden()
+        .cursor_pointer()
+        .text_size(px(font_size - 1.0))
+        .text_color(theme().text_secondary)
+        .hover(|s| s.text_color(theme().text_primary))
+        .child(chevron(!open))
+        .child(worked.line())
+        .children((worked.failed > 0).then(|| {
+            div()
+                .text_color(theme().danger)
+                .child(format!("· {} failed", worked.failed))
+        }))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, _event, _window, cx| {
+                if !this.open_work.remove(&start) {
+                    this.open_work.insert(start);
+                }
+                cx.notify();
+            }),
+        )
 }
 
 /// The collapsed routine rail: one line standing in for a run of low-signal
@@ -1299,10 +1482,10 @@ fn is_content_block(kind: &BlockKind) -> bool {
 }
 
 /// Extract (searchable text, artifact path) for the nav index from a block.
-pub(super) fn block_index_fields(kind: &BlockKind) -> (String, Option<String>) {
+pub(super) fn block_index_text(kind: &BlockKind) -> String {
     match kind {
-        BlockKind::Text { content, .. } => (content.clone(), None),
-        BlockKind::Thinking { content } => (content.clone(), None),
+        BlockKind::Text { content, .. } => content.clone(),
+        BlockKind::Thinking { content } => content.clone(),
         BlockKind::ToolCall {
             tool_name,
             input_summary,
@@ -1315,13 +1498,13 @@ pub(super) fn block_index_fields(kind: &BlockKind) -> (String, Option<String>) {
                 .get("command")
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
-            (format!("{tool_name} {input_summary} {command}"), None)
+            format!("{tool_name} {input_summary} {command}")
         }
-        BlockKind::Diff { file_path, .. } => (file_path.clone(), Some(file_path.clone())),
-        BlockKind::UserPrompt { prompt } => (prompt.text.clone(), None),
-        BlockKind::Notice { content, link, .. } => (content.clone(), link.clone()),
-        BlockKind::SessionEnd { .. } => ("session complete".to_string(), None),
-        _ => (String::new(), None),
+        BlockKind::Diff { file_path, .. } => file_path.clone(),
+        BlockKind::UserPrompt { prompt } => prompt.text.clone(),
+        BlockKind::Notice { content, .. } => content.clone(),
+        BlockKind::SessionEnd { .. } => "session complete".to_string(),
+        _ => String::new(),
     }
 }
 
@@ -1329,7 +1512,7 @@ pub(super) fn block_index_fields(kind: &BlockKind) -> (String, Option<String>) {
 impl RichView {
     /// The navigation strip: a DEV-76 "N new" jump chip plus DEV-31/75
     /// clickable category chips (phase / decision / outcome / error / file).
-    fn render_nav_strip(&self, counts: NavCounts, unread: usize, cx: &mut Context<Self>) -> Div {
+    fn render_nav_strip(&self, unread: usize, cx: &mut Context<Self>) -> Div {
         let fs = self.font_size;
         let mut row = div()
             .w_full()
@@ -1362,6 +1545,23 @@ impl RichView {
                     cx.listener(|this, _event, window, cx| this.toggle_search(window, cx)),
                 ),
         );
+        // Your own messages first: they are what a reader looks for.
+        let kinds = [
+            (
+                "nav-yours",
+                JumpKind::Yours,
+                "Your messages",
+                theme().accent,
+            ),
+            ("nav-replies", JumpKind::Reply, "Replies", theme().ready),
+            ("nav-failed", JumpKind::Failed, "Failed", theme().danger),
+        ];
+        for (id, kind, label, colour) in kinds {
+            let n = self.points(kind).len();
+            if n > 0 {
+                row = row.child(nav_chip(id, n, label, colour, kind, fs, cx));
+            }
+        }
         let left_out = self.conversation.document.left_out_count();
         if left_out > 0 {
             row = row.child(
@@ -1395,104 +1595,11 @@ impl RichView {
                     ),
             );
         }
-        if counts.phases > 0 {
-            row = row.child(self.nav_chip(
-                "nav-phases",
-                counts.phases,
-                "phases",
-                theme().ready,
-                JumpCategory::Phase,
-                fs,
-                cx,
-            ));
-        }
-        if counts.decisions > 0 {
-            row = row.child(self.nav_chip(
-                "nav-decisions",
-                counts.decisions,
-                "decisions",
-                theme().attention,
-                JumpCategory::Decision,
-                fs,
-                cx,
-            ));
-        }
-        if counts.outcomes > 0 {
-            row = row.child(self.nav_chip(
-                "nav-outcomes",
-                counts.outcomes,
-                "outcomes",
-                theme().success,
-                JumpCategory::Outcome,
-                fs,
-                cx,
-            ));
-        }
-        if counts.errors > 0 {
-            row = row.child(self.nav_chip(
-                "nav-errors",
-                counts.errors,
-                "errors",
-                theme().danger,
-                JumpCategory::Error,
-                fs,
-                cx,
-            ));
-        }
-        if counts.artifacts > 0 {
-            row = row.child(self.nav_chip(
-                "nav-files",
-                counts.artifacts,
-                "files",
-                theme().text_secondary,
-                JumpCategory::Artifact,
-                fs,
-                cx,
-            ));
-        }
         row
     }
 
     /// A single clickable navigation chip (count + label) that jumps to the
     /// next target of its category on click.
-    #[allow(clippy::too_many_arguments)]
-    fn nav_chip(
-        &self,
-        id: &'static str,
-        n: usize,
-        label: &'static str,
-        color: Hsla,
-        cat: JumpCategory,
-        font_size: f32,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        div()
-            .id(id)
-            .flex()
-            .items_center()
-            .gap(px(4.0))
-            .cursor(gpui::CursorStyle::PointingHand)
-            .child(
-                div()
-                    .text_color(color)
-                    .text_size(px(font_size - 3.0))
-                    .font_weight(FontWeight::BOLD)
-                    .child(format!("{n}")),
-            )
-            .child(
-                div()
-                    .text_color(theme().text_faint)
-                    .text_size(px(font_size - 3.0))
-                    .child(label),
-            )
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _event, _window, cx| {
-                    this.jump_next_category(cat, cx);
-                }),
-            )
-    }
-
     /// The search bar (DEV-75): query input + match position + prev/next/close.
     fn render_search_bar(&self, cx: &mut Context<Self>) -> Div {
         let fs = self.font_size;
@@ -1563,6 +1670,43 @@ impl RichView {
 
 // ── Narrative emphasis (DEV-29) ───────────────────────────────────
 
+/// One count in the strip. A click goes back through what it counts.
+fn nav_chip(
+    id: &'static str,
+    n: usize,
+    label: &'static str,
+    color: Hsla,
+    kind: JumpKind,
+    font_size: f32,
+    cx: &mut Context<RichView>,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap(px(4.0))
+        .cursor(gpui::CursorStyle::PointingHand)
+        .child(
+            div()
+                .text_color(color)
+                .text_size(px(font_size - 3.0))
+                .font_weight(FontWeight::BOLD)
+                .child(format!("{n}")),
+        )
+        .child(
+            div()
+                .text_color(theme().text_faint)
+                .text_size(px(font_size - 3.0))
+                .child(label),
+        )
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, _event, _window, cx| {
+                this.jump_round(kind, cx);
+            }),
+        )
+}
+
 /// Accent colour for an emphasised narrative role, or `None` for roles that
 /// need no left bar (prose, activity, and phase headers — the latter get a
 /// pill instead).
@@ -1622,6 +1766,7 @@ fn phase_pill(stage: &Stage, source: StageSource, font_size: f32) -> Div {
 fn render_text_block(
     content: &str,
     streaming: bool,
+    is_note: bool,
     font_size: f32,
     block_id: super::document::BlockId,
     speaker: Option<SharedString>,
@@ -1632,8 +1777,7 @@ fn render_text_block(
     // own (DEV-572). A turn emits several text blocks, and a label on each one
     // stuttered down the left edge and stole width from the measure.
     //
-    // `speaker` is set on the first prose block of a turn and nowhere else
-    // (DEV-574). A label on EVERY block stuttered down the left edge and stole
+    // `speaker` is set on each reply, and never on a note (DEV-574, DEV-2045). A label on EVERY block stuttered down the left edge and stole
     // width from the measure, which is what DEV-572 removed — but removing it
     // outright left a block reached by search with no visible owner, so it
     // comes back once per turn. The name is the session's configured agent, not
@@ -1649,7 +1793,11 @@ fn render_text_block(
             let named = speaker.is_some();
             let prose = div().w_full().min_w_0().child(super::markdown::render(
                 content,
-                streaming,
+                match (is_note, streaming) {
+                    (true, _) => theme().text_secondary,
+                    (_, true) => theme().text_body,
+                    _ => theme().text_primary,
+                },
                 TypeStyle::Terminal { size: font_size },
                 block_id as u64,
                 Some(links),
@@ -1815,7 +1963,8 @@ fn render_tool_call(
             .child(
                 div()
                     .flex_shrink_0()
-                    .text_color(theme().accent)
+                    // Blue is for what you said, and nothing else (DEV-2044).
+                    .text_color(theme().text_body)
                     .text_size(px(font_size - 1.0))
                     .font_weight(FontWeight::BOLD)
                     .child(selection::text(tool_name.to_string())),
@@ -2584,16 +2733,71 @@ fn sender_name(sender: &Sender) -> String {
     }
 }
 
+/// A message as one line: who said it and how it begins. A click opens it.
+fn one_line(
+    block_id: BlockId,
+    name: impl Styled + IntoElement,
+    text: &str,
+    font_size: f32,
+    cx: &mut Context<RichView>,
+) -> AnyElement {
+    let begins = text.split_whitespace().take(40);
+    let begins = begins.collect::<Vec<_>>().join(" ").replace("**", "");
+    div()
+        .w_full()
+        .min_w_0()
+        .px(px(10.0))
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .text_size(px(font_size - 1.0))
+        .text_color(theme().text_secondary)
+        .child(chevron(true))
+        .child(name.flex_shrink_0().font_weight(FontWeight::BOLD))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .child(selection::text(begins)),
+        )
+        .id(("message-line", block_id))
+        .debug_selector(move || format!("line-{block_id}"))
+        .cursor_pointer()
+        .hover(|s| s.text_color(theme().text_primary))
+        .on_click(
+            cx.listener(move |this: &mut RichView, _: &ClickEvent, _, cx| {
+                this.toggle_block(block_id, cx);
+            }),
+        )
+        .into_any_element()
+}
+
 /// A prompt, headed by who sent it. Yours stands out and is shown whole; the
-/// others are quieter, and fold when they are long.
+/// others are one line until you open them.
 fn render_prompt(
     block_id: BlockId,
     prompt: &Prompt,
+    collapsed: bool,
     opened: &Opened,
     font_size: f32,
     cx: &mut Context<RichView>,
-) -> Div {
+) -> AnyElement {
     let yours = prompt.sender == Sender::You;
+    let name = div()
+        .id(("prompt", block_id))
+        .debug_selector(move || format!("prompt-{block_id}"))
+        .child(selection::text(sender_name(&prompt.sender)));
+    let toggle = cx.listener(move |this: &mut RichView, _: &ClickEvent, _, cx| {
+        this.toggle_block(block_id, cx);
+    });
+    if collapsed {
+        return one_line(block_id, name, &prompt.text, font_size, cx);
+    }
+    let name = match yours {
+        true => name,
+        false => name.cursor_pointer().on_click(toggle),
+    };
     let colour = if yours {
         theme().accent
     } else {
@@ -2605,9 +2809,13 @@ fn render_prompt(
         .px(px(10.0))
         .py(px(6.0))
         .rounded(px(6.0))
-        .bg(with_alpha(colour, if yours { 0.12 } else { 0.05 }))
-        .border_l_2()
-        .border_color(with_alpha(colour, if yours { 0.75 } else { 0.4 }))
+        // Strong enough to find while scrolling. Solid blue would hide what is
+        // selected in it (DEV-2046).
+        .bg(with_alpha(colour, if yours { 0.24 } else { 0.05 }))
+        .map(|card| match yours {
+            true => card.border_l_4().border_color(colour),
+            false => card.border_l_2().border_color(with_alpha(colour, 0.4)),
+        })
         // Not a flex column: that measures the text at the card's full width,
         // and the narrower text then spills out of the card.
         .child(
@@ -2615,7 +2823,15 @@ fn render_prompt(
                 .text_color(colour)
                 .text_size(px(font_size))
                 .font_weight(FontWeight::BOLD)
-                .child(selection::text(sender_name(&prompt.sender))),
+                .flex()
+                .justify_between()
+                .child(name)
+                .children(prompt.at.filter(|_| yours).map(|at| {
+                    div()
+                        .font_weight(FontWeight::NORMAL)
+                        .text_color(theme().text_secondary)
+                        .child(crate::catch_up::facts::clock_time(at))
+                })),
         );
     if !prompt.text.is_empty() {
         card = card.child(if yours {
@@ -2652,7 +2868,7 @@ fn render_prompt(
             cx,
         ));
     }
-    card
+    card.into_any_element()
 }
 
 // ── Notice (DEV-321) ──────────────────────────────────────────────
@@ -3031,6 +3247,7 @@ mod unread_tests {
     fn text(s: &str) -> RichEvent {
         RichEvent::TextBlock {
             text: s.into(),
+            said: Default::default(),
             parent_agent_id: None,
         }
     }
@@ -3072,7 +3289,7 @@ mod unread_tests {
 
 #[cfg(test)]
 mod replace_tests {
-    use super::{block_index_fields, Conversation, RichView};
+    use super::{block_index_text, Conversation, RichView};
     use crate::stream::{Prompt, RichEvent};
     // Not `gpui::*`: it has a `test` that hides the usual one.
     use gpui::{px, AppContext as _, Entity, ListOffset, TestAppContext};
@@ -3082,6 +3299,7 @@ mod replace_tests {
         for n in texts {
             conversation.apply_event(RichEvent::TextBlock {
                 text: format!("said {n}"),
+                said: Default::default(),
                 parent_agent_id: None,
             });
         }
@@ -3100,7 +3318,7 @@ mod replace_tests {
     fn at_top(view: &RichView) -> Option<String> {
         let ix = view.list_state.logical_scroll_top().item_ix;
         let block = view.conversation.document.blocks().get(ix)?;
-        Some(block_index_fields(&block.kind).0)
+        Some(block_index_text(&block.kind))
     }
 
     #[gpui::test]
@@ -3158,14 +3376,16 @@ mod replace_tests {
         c.push_user_prompt(Prompt::from("go on"));
         c.apply_event(RichEvent::TextBlock {
             text: "a".into(),
+            said: Default::default(),
             parent_agent_id: None,
         });
         c.apply_event(RichEvent::TextBlock {
             text: "b".into(),
+            said: Default::default(),
             parent_agent_id: None,
         });
         let named: Vec<_> = (0..c.document.block_count())
-            .filter(|ix| c.document.starts_turn_prose(*ix))
+            .filter(|ix| c.document.names_speaker(*ix))
             .collect();
         assert_eq!(named, [0, 3]);
     }

@@ -20,6 +20,7 @@ use crate::actions::SessionCursor;
 use crate::app_state::{AppState, MainTab};
 use crate::decisions::Decision;
 use crate::dispatch::server::AnswerOutcome;
+use crate::rich::compose_bar::ComposeBar;
 use crate::rich::working::Working;
 use crate::rich::RichView;
 use crate::session::{Session, SessionStatus};
@@ -259,13 +260,13 @@ impl AppState {
         let panel = &mut self.session_panel;
         if panel.ui_of != id {
             panel.ui_of = id;
-            panel.ui.unfolded = Default::default();
+            panel.ui.opened();
         }
         let shown = Shown {
             facts: &facts,
             wants: &wants,
             conversation,
-            ui: panel.ui,
+            ui: panel.ui.clone(),
             cannot: None,
             files,
             typing,
@@ -329,7 +330,9 @@ impl AppState {
         }
         let shown = self.user_settings.session_panel_visible;
         let fits = fits(width, self.user_settings.font_size);
-        let label = self.session_panel_label(width);
+        let view = self.active.and_then(|at| self.rich_view_at(at));
+        let asks = view.is_some_and(|view| !view.read(cx).asks().open().is_empty());
+        let label = self.session_panel_label(width, asks);
         let usable = fits || !shown;
         Some(
             div()
@@ -356,19 +359,23 @@ impl AppState {
         )
     }
 
-    /// What the button that shows or hides the panel says.
-    pub(crate) fn session_panel_label(&self, width: f32) -> &'static str {
+    /// What the button that shows or hides the panel says. `asks` when Claude
+    /// asked something that only the panel would show.
+    pub(crate) fn session_panel_label(&self, width: f32, asks: bool) -> &'static str {
         let shown = self.user_settings.session_panel_visible;
-        match (shown, fits(width, self.user_settings.font_size)) {
-            (true, true) => "Hide panel",
-            (true, false) => "Panel needs a wider window",
-            (false, _) => "Show panel",
+        match (shown, fits(width, self.user_settings.font_size), asks) {
+            (true, true, _) => "Hide panel",
+            (true, false, false) => "Panel needs a wider window",
+            (true, false, true) => "Needs you: widen the window",
+            (false, _, false) => "Show panel",
+            (false, _, true) => "Needs you: show panel",
         }
     }
 
     pub(crate) fn toggle_session_panel(&mut self) {
         let shown = &mut self.user_settings.session_panel_visible;
         *shown = !*shown;
+        self.session_panel.ui.opened();
         self.mark_settings_dirty();
     }
 }
@@ -383,6 +390,10 @@ impl PanelHost for AppState {
 
     fn conversation(&self) -> Option<Entity<RichView>> {
         self.rich_view_at(self.active?)
+    }
+
+    fn message_box(&self, cx: &App) -> Option<Entity<ComposeBar>> {
+        Some(self.conversation()?.read(cx).compose_bar().clone())
     }
 
     fn allow(&mut self, allow: bool, cx: &mut Context<Self>) {
@@ -460,6 +471,7 @@ mod tests {
             value: value.into(),
             tone: Tone::Plain,
             opens: None,
+            items: Vec::new(),
         }
     }
 

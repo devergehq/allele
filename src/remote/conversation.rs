@@ -16,7 +16,8 @@
 //!                                       ◄───      transcript_reset {…}  (a /clear, a rewrite)
 //!   answer_permission {prompt_id, allow} ───►     control? (read now) still that prompt?
 //!                                       ◄───      permission_answered {prompt_id, outcome}
-//!   send_prompt {text}                  ───►      control? (read now) → type and confirm
+//!   send_file {piece} …                 ───►      only if the open offered it (DEV-2018)
+//!   send_prompt {text, files}           ───►      control? (read now) → type and confirm
 //!                                       ◄───      prompt_sent {result}
 //!   watch_panel {on}                    ───►      only if the open offered it (DEV-1920)
 //!                                       ◄───      conversation_panel {…} (while on, on change)
@@ -67,6 +68,7 @@ use tokio::sync::mpsc;
 use tokio::time::{interval, timeout, MissedTickBehavior};
 
 use super::control::{allows, Need};
+use super::files::Inbox;
 use super::registry::PeerRegistry;
 use super::screen::AbortOnDrop;
 use super::transport::{PeerConnection, PeerStream};
@@ -75,7 +77,8 @@ use crate::dispatch::protocol::{ErrorCode, Response};
 use crate::errors::{AlleleError, Result};
 use crate::senders::Senders;
 use crate::stream::{Prompt, Sender};
-use crate::transcript::RawTail;
+use crate::transcript::{RawLine, RawTail};
+use crate::transcript_reader::{last_lines_from, END_BYTES};
 
 /// The name a line's file goes by on the wire: empty for the main transcript,
 /// else the subagent file's own name (`agent-<id>.jsonl`).
@@ -247,6 +250,11 @@ impl HostTranscript {
         self.started_at_ms
     }
 
+    /// How long the main file is now.
+    pub fn bytes(&self) -> Option<u64> {
+        std::fs::metadata(self.main_path()).ok().map(|m| m.len())
+    }
+
     /// The same transcript read again from the start (it was rewritten).
     pub fn restart(&self) -> Self {
         Self::open(self.main_path(), None).0
@@ -306,12 +314,7 @@ impl HostTranscript {
         let mut taken: u64 = 0;
         for line in main.lines {
             taken += line.text.len() as u64;
-            let prompt = Prompt::read(&line.text);
-            let sender = prompt.and_then(|p| self.senders.claim(&p.text));
-            push_pieces(&mut lines, MAIN_FILE, line.end, line.text);
-            if let Some(last) = lines.last_mut() {
-                last.sender = sender;
-            }
+            push_main(&mut lines, line, &mut self.senders);
         }
         self.discover();
         for (name, tail) in self.subagents.iter_mut() {
@@ -330,6 +333,28 @@ impl HostTranscript {
         }
         Batch::Lines(lines)
     }
+}
+
+/// Add a line of the main file, and who sent it when this Mac typed it.
+fn push_main(out: &mut Vec<WireLine>, line: RawLine, senders: &mut Senders) {
+    let prompt = Prompt::read(&line.text);
+    let sender = prompt.and_then(|p| senders.claim(&p.text));
+    push_pieces(out, MAIN_FILE, line.end, line.text);
+    if let Some(last) = out.last_mut() {
+        last.sender = sender;
+    }
+}
+
+/// The last lines of a transcript. None when it is short enough to send whole
+/// just as quickly.
+fn end_of(main: PathBuf, mut senders: Senders) -> Vec<WireLine> {
+    let mut lines = Vec::new();
+    if let Some(from) = last_lines_from(&main, END_BYTES) {
+        for line in RawTail::from(main, from).read(u64::MAX).lines {
+            push_main(&mut lines, line, &mut senders);
+        }
+    }
+    lines
 }
 
 /// Add `text` as one line, or as pieces of at most [`PIECE_BYTES`] when it
@@ -390,9 +415,14 @@ pub fn frames(lines: Vec<WireLine>) -> Vec<Vec<WireLine>> {
 pub enum Feed {
     /// Start again: forget every line shown so far.
     Clear,
+    /// The end of a long transcript, to show until the lines that follow,
+    /// which start from the beginning, have reached `read_to`.
+    End { lines: Vec<Feed>, read_to: u64 },
     /// One complete line from `file`, and who sent it when the host knows.
     Line {
         file: String,
+        /// The position after it in its file.
+        end: u64,
         text: String,
         sender: Option<Sender>,
     },
@@ -412,6 +442,12 @@ impl ViewerTranscript {
     /// What to send in `resume_from`.
     pub fn resume(&self) -> Option<TranscriptCursor> {
         self.cursor.clone()
+    }
+
+    /// How far into the main file the lines received go.
+    pub fn main_bytes(&self) -> u64 {
+        let files = self.cursor.as_ref().map(|c| &c.files);
+        files.and_then(|f| f.get(MAIN_FILE)).copied().unwrap_or(0)
     }
 
     /// The host opened (or reopened) the stream. A line half-received
@@ -481,6 +517,7 @@ impl ViewerTranscript {
             cursor.files.insert(line.file.clone(), line.end);
             out.push(Feed::Line {
                 file: line.file,
+                end: line.end,
                 text,
                 sender: line.sender,
             });
@@ -628,13 +665,13 @@ pub async fn serve(
     source: Arc<dyn ConversationSource>,
 ) {
     let peer = conn.remote_id();
-    let resume = match timeout(
+    let (resume, end_first) = match timeout(
         RESUME_TIMEOUT,
         read_frame_within(&mut stream.recv, MAX_PEER_FRAME),
     )
     .await
     {
-        Ok(Ok(Frame::ResumeFrom { cursor })) => cursor,
+        Ok(Ok(Frame::ResumeFrom { cursor, end_first })) => (cursor, end_first),
         _ => {
             tracing::debug!("{} watched a conversation and sent no resume", peer.short());
             return;
@@ -695,7 +732,7 @@ pub async fn serve(
         }
     };
     if let Some(end) = Watch::new(peer, session_id, registry.clone(), source)
-        .run(stream, look, resume)
+        .run(stream, look, resume, end_first)
         .await
     {
         tracing::debug!(
@@ -740,6 +777,7 @@ impl Watch {
         stream: PeerStream,
         look: SessionLook,
         resume: Option<TranscriptCursor>,
+        end_first: bool,
     ) -> Option<String> {
         let PeerStream { mut send, recv } = stream;
         let (mut reader, fresh) = self.open_transcript(look.transcript.clone(), resume.as_ref());
@@ -752,6 +790,8 @@ impl Watch {
             started_at_ms: reader.as_ref().map(|r| r.started_at_ms()).unwrap_or(0),
             fresh,
             panel: true,
+            bytes: reader.as_ref().and_then(HostTranscript::bytes),
+            files: true,
         };
         write_frame(&mut send, &open).await.ok()?;
         let mut status = look.status;
@@ -765,6 +805,19 @@ impl Watch {
         .await
         .ok()?;
 
+        if let Some(main) = reader.as_ref().filter(|_| fresh && end_first) {
+            let main = main.main_path();
+            let senders = Senders::of(&self.session_id);
+            let end = tokio::task::spawn_blocking(move || end_of(main, senders)).await;
+            let mut frames = frames(end.ok()?).into_iter().peekable();
+            while let Some(lines) = frames.next() {
+                let last = frames.peek().is_none();
+                write_frame(&mut send, &Frame::TranscriptEnd { lines, last })
+                    .await
+                    .ok()?;
+            }
+        }
+
         // Requests from the client, read in a task of their own so the
         // (not cancel-safe) frame read stays out of the select below.
         let (requests_tx, mut requests) = mpsc::channel::<Frame>(4);
@@ -775,6 +828,7 @@ impl Watch {
                     frame,
                     Frame::AnswerPermission { .. }
                         | Frame::SendPrompt { .. }
+                        | Frame::SendFile { .. }
                         | Frame::WatchPanel { .. }
                         | Frame::AnswerPanel { .. }
                 ) && requests_tx.send(frame).await.is_err()
@@ -787,6 +841,7 @@ impl Watch {
         // flowing meanwhile, and its answer comes back through here.
         let (sent_tx, mut sent) = mpsc::channel::<Response>(1);
         let mut prompting: Option<AbortOnDrop> = None;
+        let mut inbox = Inbox::new(&self.session_id);
 
         let mut tick = interval(LINE_POLL);
         tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -806,15 +861,20 @@ impl Watch {
                         // Show the answer's effect at once rather than next poll.
                         polls = STATUS_EVERY - 1;
                     }
-                    Frame::SendPrompt { text } => {
+                    // Without control there is nothing to keep it for.
+                    Frame::SendFile { .. } if !self.permitted(Need::Control) => inbox.clear(),
+                    Frame::SendFile { piece } => inbox.take(piece),
+                    Frame::SendPrompt { text, files } => {
                         if prompting.as_ref().is_some_and(|t| !t.0.is_finished()) {
+                            inbox.clear();
                             let busy = Response::Error {
                                 code: ErrorCode::SessionBusy,
                                 message: "a prompt from this Mac is still being sent".into(),
                             };
                             write_frame(&mut send, &Frame::PromptSent { result: busy }).await.ok()?;
                         } else {
-                            prompting = Some(self.prompt(text, sent_tx.clone()));
+                            let message = inbox.message(text, &files);
+                            prompting = Some(self.prompt(message, sent_tx.clone()));
                         }
                     }
                     Frame::WatchPanel { on } => {
@@ -939,7 +999,11 @@ impl Watch {
 
     /// A prompt from the client: needs `control`, read now. Runs on a task
     /// of its own, answering on `done`.
-    fn prompt(&self, text: String, done: mpsc::Sender<Response>) -> AbortOnDrop {
+    fn prompt(
+        &self,
+        message: std::result::Result<(String, Vec<PathBuf>), String>,
+        done: mpsc::Sender<Response>,
+    ) -> AbortOnDrop {
         let permitted = self.permitted(Need::Control);
         tracing::info!(
             "remote: {} prompt for {} {}",
@@ -954,18 +1018,28 @@ impl Watch {
         let source = Arc::clone(&self.source);
         let session_id = self.session_id.clone();
         AbortOnDrop(tokio::spawn(async move {
-            let result = if permitted {
-                source
-                    .prompt(&session_id, text)
-                    .await
-                    .unwrap_or_else(|e| Response::Error {
-                        code: ErrorCode::Internal,
-                        message: e.to_string(),
-                    })
-            } else {
-                Response::Error {
-                    code: ErrorCode::PermissionDenied,
-                    message: "sending a prompt needs control permission".into(),
+            let error = |code, message| Response::Error { code, message };
+            let result = match message {
+                _ if !permitted => {
+                    let why = "sending a prompt needs control permission";
+                    error(ErrorCode::PermissionDenied, why.into())
+                }
+                Err(why) => error(ErrorCode::BadRequest, why),
+                Ok((text, files)) => {
+                    let result = source.prompt(&session_id, text).await;
+                    let result =
+                        result.unwrap_or_else(|e| error(ErrorCode::Internal, e.to_string()));
+                    // Refused, it was not typed, and is sent anew if it is
+                    // tried again. With the others the session may have it.
+                    let refused = matches!(
+                        &result,
+                        Response::Error { code, .. }
+                            if !matches!(code, ErrorCode::PromptDeliveryUnconfirmed | ErrorCode::Internal)
+                    );
+                    if refused {
+                        super::files::remove(&files);
+                    }
+                    result
                 }
             };
             let _ = done.send(result).await;

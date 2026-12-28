@@ -74,6 +74,8 @@ pub struct RoutineRailSummary {
     pub searches: u32,
     pub shell: u32,
     pub other_routine: u32,
+    /// The files its shell commands wrote.
+    wrote: std::collections::BTreeSet<String>,
     /// Notable targets (file names, patterns) in call order, de-duplicated.
     targets: Vec<String>,
 }
@@ -99,6 +101,10 @@ impl RoutineRailSummary {
         }
     }
 
+    pub fn wrote<'a>(&mut self, files: impl Iterator<Item = &'a str>) {
+        self.wrote.extend(files.map(str::to_string));
+    }
+
     pub fn total(&self) -> u32 {
         self.reads + self.searches + self.shell + self.other_routine
     }
@@ -122,6 +128,12 @@ impl RoutineRailSummary {
         }
         if self.other_routine > 0 {
             parts.push(format!("{} other", self.other_routine));
+        }
+        // Said first after the counts: it is what the reader looks for.
+        match self.wrote.len() {
+            0 => {}
+            1 => parts.push("1 file changed".to_string()),
+            n => parts.push(format!("{n} files changed")),
         }
         let mut head = parts.join(", ");
         if !self.targets.is_empty() && max_targets > 0 {

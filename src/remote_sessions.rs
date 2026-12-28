@@ -28,7 +28,10 @@ use crate::dispatch::protocol::{CreateRequest, ErrorCode, ProjectSummary, Reques
 use crate::remote::follow::CallError;
 use crate::remote::peers::{PeerPermissions, TrustedPeer};
 use crate::remote::PeerId;
+use crate::sidebar::row_order::Missing;
 use crate::status_feed::client::Reachability;
+use crate::sync::identity::{resolve, Candidate};
+use crate::sync::ProjectIdentity;
 
 /// One session on one host.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -42,6 +45,8 @@ pub(crate) struct RemoteSessionKey {
 pub(crate) struct RemoteCreate {
     pub peer: PeerId,
     pub host_name: String,
+    /// The host's project it goes in, to be matched with one here.
+    pub project: ProjectIdentity,
     pub request: CreateRequest,
 }
 
@@ -73,10 +78,11 @@ pub(crate) struct RemoteMenu {
     pub confirming_discard: bool,
 }
 
-/// A create sent and not yet answered, drawn under its host.
+/// A create sent and not yet answered, drawn in its project.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct StartingRemote {
     pub peer: PeerId,
+    pub project: ProjectIdentity,
     pub label: String,
     token: u64,
 }
@@ -86,24 +92,26 @@ pub(crate) struct StartingRemote {
 pub(crate) struct RemoteUi {
     pub starting: Vec<StartingRemote>,
     pub menu: Option<RemoteMenu>,
+    /// Sessions with a saved place that their Mac has stopped listing.
+    pub missing: Missing,
     next_token: u64,
 }
 
 impl RemoteUi {
-    fn start(&mut self, peer: PeerId, label: String) -> u64 {
+    pub(crate) fn start(&mut self, peer: PeerId, project: ProjectIdentity, label: String) -> u64 {
         self.next_token += 1;
         let token = self.next_token;
-        self.starting.push(StartingRemote { peer, label, token });
+        self.starting.push(StartingRemote {
+            peer,
+            project,
+            label,
+            token,
+        });
         token
     }
 
     fn finish(&mut self, token: u64) {
         self.starting.retain(|s| s.token != token);
-    }
-
-    /// Creates still waiting on `peer`, for its sidebar rows.
-    pub(crate) fn starting_on(&self, peer: PeerId) -> impl Iterator<Item = &StartingRemote> {
-        self.starting.iter().filter(move |s| s.peer == peer)
     }
 }
 
@@ -137,12 +145,26 @@ pub(crate) fn picker_hosts(
         .collect()
 }
 
-/// Which of a host's projects to preselect: the one named like the local
-/// project the modal was opened from (ignoring case), else the first.
-pub(crate) fn default_project(projects: &[ProjectSummary], local_name: &str) -> usize {
-    projects
+/// Which of a host's projects to preselect: the same project as the one the
+/// modal was opened from ([`crate::sync::identity::resolve`]), else the first.
+pub(crate) fn default_project(projects: &[ProjectSummary], local: &ProjectIdentity) -> usize {
+    let identities: Vec<ProjectIdentity> = projects
         .iter()
-        .position(|p| p.name.eq_ignore_ascii_case(local_name))
+        .map(|p| ProjectIdentity {
+            name: p.name.clone(),
+            git_remote: p.git_remote.clone(),
+        })
+        .collect();
+    let candidates: Vec<Candidate> = projects
+        .iter()
+        .zip(&identities)
+        .map(|(p, identity)| Candidate {
+            project_id: &p.id,
+            identity,
+        })
+        .collect();
+    resolve(local, &candidates)
+        .and_then(|id| projects.iter().position(|p| p.id == id))
         .unwrap_or(0)
 }
 
@@ -195,8 +217,8 @@ pub(crate) fn create_failure_text(
 ) -> Option<String> {
     match result {
         Err(CallError::TimedOut | CallError::Dropped) => Some(format!(
-            "{host} didn't confirm \u{201c}{label}\u{201d}. It may still start there; check under \
-             {host} in the sidebar before creating it again."
+            "{host} didn't confirm \u{201c}{label}\u{201d}. It may still start there; look for it in \
+             the sidebar before creating it again."
         )),
         other => failure_text(host, None, other),
     }
@@ -245,11 +267,13 @@ impl AppState {
                 |id| feeds.grant(id),
             ),
             remote: self.remote.clone(),
-            project_name: self
-                .projects
-                .get(project_idx)
-                .map(|p| p.name.clone())
-                .unwrap_or_default(),
+            project: self.projects.get(project_idx).map_or_else(
+                || ProjectIdentity {
+                    name: String::new(),
+                    git_remote: None,
+                },
+                crate::project::Project::identity,
+            ),
         }
     }
 
@@ -287,10 +311,11 @@ impl AppState {
         let RemoteCreate {
             peer,
             host_name,
+            project,
             request,
         } = create;
         let label = request.name.clone();
-        let token = self.remote_ui.start(peer, label.clone());
+        let token = self.remote_ui.start(peer, project, label.clone());
         let answer = self.remote.call(peer, Request::SessionsCreate(request));
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -403,10 +428,35 @@ mod tests {
             name: name.into(),
             source_path: String::new(),
             session_count: 0,
+            git_remote: None,
         };
         let list = [project("web"), project("Allele"), project("api")];
-        assert_eq!(default_project(&list, "allele"), 1);
-        assert_eq!(default_project(&list, "elsewhere"), 0);
+        let local = |name: &str| ProjectIdentity {
+            name: name.into(),
+            git_remote: None,
+        };
+        assert_eq!(default_project(&list, &local("allele")), 1);
+        assert_eq!(default_project(&list, &local("elsewhere")), 0);
+    }
+
+    #[test]
+    fn the_same_repository_is_preselected_though_another_project_has_the_name() {
+        let project = |id: &str, name: &str, remote: &str| ProjectSummary {
+            id: id.into(),
+            name: name.into(),
+            source_path: String::new(),
+            session_count: 0,
+            git_remote: Some(remote.into()),
+        };
+        let list = [
+            project("1", "web", "github.com/other/web"),
+            project("2", "website", "github.com/org/web"),
+        ];
+        let local = ProjectIdentity {
+            name: "web".into(),
+            git_remote: Some("github.com/org/web".into()),
+        };
+        assert_eq!(default_project(&list, &local), 1);
     }
 
     #[test]
@@ -510,14 +560,15 @@ mod tests {
 
     #[test]
     fn a_starting_row_lasts_until_its_answer() {
-        let (desk, studio) = (peer(), peer());
+        let project = ProjectIdentity {
+            name: "web".into(),
+            git_remote: None,
+        };
         let mut ui = RemoteUi::default();
-        let a = ui.start(desk, "one".into());
-        let _b = ui.start(desk, "two".into());
-        ui.start(studio, "elsewhere".into());
-        assert_eq!(ui.starting_on(desk).count(), 2);
+        let a = ui.start(peer(), project.clone(), "one".into());
+        ui.start(peer(), project, "two".into());
         ui.finish(a);
-        let left: Vec<_> = ui.starting_on(desk).map(|s| s.label.as_str()).collect();
+        let left: Vec<_> = ui.starting.iter().map(|s| s.label.as_str()).collect();
         assert_eq!(left, ["two"]);
     }
 }

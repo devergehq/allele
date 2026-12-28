@@ -401,6 +401,7 @@ pub(crate) async fn serve_hello(
             pairing.finish(
                 request.id,
                 Outcome::Paired {
+                    peer: client,
                     machine_name: request.machine_name.clone(),
                 },
             );

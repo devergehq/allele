@@ -356,6 +356,25 @@ pub struct ProjectGroupOrder {
     pub collapsed: Vec<String>,
 }
 
+/// A project's rows in sidebar order, when paired Macs have sessions in it
+/// (DEV-2029). Read and written by [`crate::sidebar::row_order::RowOrder`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProjectRowOrder {
+    /// Owning project ID (links to `ProjectSave.id` in settings.json).
+    pub project_id: String,
+    pub rows: Vec<SavedRow>,
+}
+
+/// One saved row. The peer is plain text, not a `PeerId`: a damaged id must
+/// cost its own place and not the parse of the whole file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedRow {
+    /// The paired Mac the session runs on. Absent: this Mac.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer: Option<String>,
+    pub session: String,
+}
+
 /// `skip_serializing_if` for a default slot index, so the common case —
 /// ungrouped first, as it has always been — writes no key at all.
 fn is_zero(n: &usize) -> bool {
@@ -392,6 +411,10 @@ pub struct PersistedState {
     /// degrade-forwards contract as `skip_orchestration` and `drawer_tab_names`.
     #[serde(default)]
     pub project_group_order: Vec<ProjectGroupOrder>,
+    /// The order of projects that hold paired Macs' sessions too (DEV-2029).
+    /// Not written when there are none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub project_row_order: Vec<ProjectRowOrder>,
     /// Reopening sessions after a quit and relaunch (DEV-1449): the tick,
     /// what an orderly quit asked to reopen, and the crash guard.
     ///

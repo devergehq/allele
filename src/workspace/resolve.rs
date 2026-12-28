@@ -103,7 +103,8 @@ pub struct Step {
 
 /// Settings that are about this Mac and the person at it, so there is one
 /// value however many workspaces there are: machine name and id, remote
-/// access and sync, keep awake, tab usage counting, the dispatch cap, the
+/// access and sync, keep awake, tab usage counting, cleaning up on
+/// discard, the dispatch cap, the
 /// list of agents (the *default* agent is overridable), browser integration,
 /// base infra, and the environment loaded once into the whole process.
 pub const ALLELE_ONLY: &[&str] = &[
@@ -111,6 +112,8 @@ pub const ALLELE_ONLY: &[&str] = &[
     "sync",
     "keep_awake_while_working",
     "usage_counting_enabled",
+    "discard_cleans_up",
+    "build_folder_places",
     "dispatch",
     "agents",
     "browser_integration_enabled",
@@ -137,7 +140,7 @@ pub const WINDOW_LEVEL: &[&str] = &[
     "attention_bar_collapsed",
     "session_panel_visible",
     "sidebar_collapsed_projects",
-    "sidebar_collapsed_machines",
+    "sidebar_expanded_machines",
     "sidebar_collapsed_remote_projects",
     "sidebar_machines_on_top",
     "promote_attention_sessions",

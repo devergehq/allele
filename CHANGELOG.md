@@ -13,6 +13,125 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+### Added
+- **Build folders left behind are removed once a day** (DEV-1903): those in cargo's
+  one-folder-per-workspace layout whose session or scratch copy is gone, and that did not
+  change for a day. Settings → Sessions shows how many went and how much space that gave
+  back. The same switch turns it off, and further places can be added there.
+
+### Fixed
+- **A working session no longer uses most of a CPU core** (DEV-2081). The pulsing status
+  dots and the turning marks redrew the whole window on every display frame. They now move
+  eight times a second, and not at all while the window is covered or hidden. A redraw also
+  costs less, because the sidebar no longer resolves every project's settings each time.
+
+## [0.29.0] - 2026-12-28
+
+### Added
+- **One list of projects across paired Macs** (DEV-2029). A session on another Mac now shows
+  in the matching project, among this Mac's own, with a short coloured tag for its Mac.
+  Search, folding, groups, "active only" and dragging work on every row. When a Mac can't be
+  reached, its sessions stay in place in grey. Sessions from projects that aren't in the window
+  are a count on the Mac's row under Machines; click it to list them.
+- **Each paired Mac has a tag** (DEV-2029): one or two letters and a colour. Pairing suggests
+  one, and Settings → Machines changes it. It is kept on this Mac only.
+- **Discarding a session cleans up after it** (DEV-1903). Its cargo build folder goes too
+  when cargo keeps it outside the session's folder, and so do the build folders of app
+  copies in its Claude Code scratch folder. The rest of the scratch folder goes when the
+  archive expires or you delete it. What another checkout or a running program uses
+  stays. Turn it off under Settings → Sessions, "Clean up after discarded sessions".
+
+## [0.28.0] - 2026-12-28
+
+### Added
+- **A Time view in the Session tab's side panel** (DEV-1919). It lists what is worth going
+  back to, newest first and with the time: your messages, the questions Claude asked and
+  your answers, commits, pull requests, test runs, and notices from the Floor that led to
+  something. Click one to go to it in the conversation. It works for a session on another
+  Mac too. The panel still opens on Now.
+- **"Made so far" lists what it counts** (DEV-2063). A click on "Earlier pull requests"
+  lists them with title and state, and each opens on GitHub. "Rulebook" says how many
+  rules the session followed and how many got in its way, and lists them with what the
+  session wrote. It leads to the Rulebook's page, no longer to raw data.
+
+### Changed
+- **"Needs you" shows what the agent says it needs** (DEV-2050), instead of a guess, when
+  the session runs a Locus that reports it. Each question has its number and its own
+  answer buttons, and is in the conversation only where it was asked. A reply to another
+  agent that tells you nothing new is one line.
+- **What other agents say is one line** (DEV-2049): who sent it and how it begins. A click
+  opens it. The side panel has an Agents tab with each talk, both ways, newest first.
+- **Finished work is one line** (DEV-2048): "Worked 12m · 14 calls · 3 notes · 4 files
+  changed · 1 failed" stands between your message and the reply. A click opens it.
+  Work that is going on stays open, and so does what you are reading. Files that shell
+  commands change are counted too.
+
+### Fixed
+- **A sentence about "Needs you" is no longer listed in it** (DEV-2091), as if Claude asked
+  you something.
+- **Many alerts at once play one sound** (DEV-2065). Allele started a sound player for every
+  alert, and enough of them can overload macOS's sound service and take the sound away from
+  the whole Mac. An alert that arrives while a sound still plays is now silent. Its
+  notification still appears.
+
+## [0.27.0] - 2026-12-28
+
+### Added
+- **"Needs you" lists everything Claude asked you** (DEV-2047), not only a question at the
+  very end of its last reply. It stays while other agents write, until you answer or
+  dismiss it, and comes back when Claude says it is still open. A click goes to the
+  reply. An answer Claude offers, such as "yes to both", goes in the message box.
+- **Your own messages are easy to find** (DEV-2046). The one whose answer you are reading
+  stays in a line at the top, and a click goes back to it. Each has a blue mark in the
+  scroll bar and shows when you sent it. ⌥↑ and ⌥↓ go to the one before and after.
+
+### Changed
+- **Above the conversation: "Your messages", "Replies" and "Failed"** (DEV-2046), in place
+  of phases, decisions, outcomes, errors and files. A click goes to the one before.
+- **A reply from Claude looks different from a note on the way** (DEV-2045). Each reply has
+  "Claude" above it, also when notes came first. What it says between two tool calls is
+  quieter and has no name.
+- **The conversation shows less that tells you nothing** (DEV-2044). A message that waits
+  for Claude has a line only until it is delivered, and only when it is yours. The line
+  "Classification: …" is not shown. Blue now means you, so tool names are no longer blue.
+
+### Fixed
+- **"Errors" above the conversation counts the calls that failed** (DEV-2044), and a click
+  goes to them. It used to count only lines Allele could not read.
+- **"You" is no longer above a prompt that Allele or another session wrote** (DEV-2044): a
+  dispatched session's brief, and what an interrupted session is told after a restart.
+
+## [0.26.0] - 2026-12-28
+
+### Added
+- **Paired Macs can tell that they have the same project** (DEV-2028). Each Mac now says
+  which Git repository a project is, without any user name, password or token. When you
+  start a session on another Mac, New Session preselects the same repository there, even
+  if the project has another name. Both Macs need this version; with an older one,
+  projects are matched by name as before.
+- **The conversation's scroll bar can be dragged and clicked** (DEV-2017), and "Latest"
+  takes you back to the end after scrolling up.
+- **Pictures and files can go with a message to a session on another Mac** (DEV-2018).
+  Attach, paste or drop them as you do for a session here, up to 32 MB each. They are
+  copied to that Mac for the session to read. Needs this version on both Macs.
+
+### Changed
+- **Session Sync no longer picks one of two projects that share a name** (DEV-2028) when no
+  Git remote tells them apart. It asks you to rename one.
+- **A message can be sent to a session on another Mac while it works** (DEV-2016). Claude
+  Code queues it, as it does what you type in its own terminal. Needs this version on both
+  Macs. Messages from other agents still wait for the turn to end.
+
+### Fixed
+- **The side panel of a session on another Mac no longer shows its text one letter to a
+  line** (DEV-2013).
+- **Opening a long session on another Mac no longer scrolls through all of it**
+  (DEV-2014). Its end shows at once, and the rest fills in above it. With an older version
+  on the other Mac, it says that it is loading and shows the end when all of it is here.
+- **Long text in the message box wraps** (DEV-2015). The box grows to eight rows, then
+  scrolls with the caret, and Up and Down move by the rows on screen. "Show" puts a long
+  paste in the box in full.
+
 ## [0.25.0] - 2026-12-28
 
 ### Added
@@ -957,7 +1076,11 @@ merge batch. Core proof-of-concept complete and runnable.
   browser with merge/delete actions.
 - Per-session drawer terminal panel and auto-naming of sessions from the first prompt.
 
-[Unreleased]: https://github.com/devergehq/allele/compare/v0.25.0...HEAD
+[Unreleased]: https://github.com/devergehq/allele/compare/v0.29.0...HEAD
+[0.29.0]: https://github.com/devergehq/allele/compare/v0.28.0...v0.29.0
+[0.28.0]: https://github.com/devergehq/allele/compare/v0.27.0...v0.28.0
+[0.27.0]: https://github.com/devergehq/allele/compare/v0.26.0...v0.27.0
+[0.26.0]: https://github.com/devergehq/allele/compare/v0.25.0...v0.26.0
 [0.25.0]: https://github.com/devergehq/allele/compare/v0.24.0...v0.25.0
 [0.24.0]: https://github.com/devergehq/allele/compare/v0.23.0...v0.24.0
 [0.23.0]: https://github.com/devergehq/allele/compare/v0.22.0...v0.23.0

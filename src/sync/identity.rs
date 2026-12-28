@@ -33,32 +33,64 @@ pub fn project_identity(name: &str, source_path: &Path, prefs: &RepoPrefs) -> Pr
 /// `git@github.com:devergehq/allele.git` and
 /// `https://github.com/devergehq/allele` both canonicalize to
 /// `github.com/devergehq/allele`.
+///
+/// Reducing the result again changes nothing, so a form that another Mac sent
+/// compares equal to the URL it came from.
 pub fn canonical_remote(url: &str) -> String {
-    let mut had_scheme = false;
-    let mut rest = url.trim();
-    for scheme in ["https://", "http://", "ssh://", "git://"] {
-        if let Some(stripped) = rest.strip_prefix(scheme) {
-            rest = stripped;
-            had_scheme = true;
-            break;
-        }
-    }
-    // Drop any `user@` prefix (e.g. `git@`).
-    let rest = rest.rsplit_once('@').map(|(_, r)| r).unwrap_or(rest);
+    network_form(url).unwrap_or_else(|| trim_repo_path(url.trim()).to_ascii_lowercase())
+}
 
-    // scp-like syntax `host:path` (only when there was no `scheme://`) uses a
-    // colon to separate host from path — normalize it to a slash. We leave
-    // scheme URLs alone so a `host:port` is not mangled.
-    let mut owned = rest.to_string();
-    if !had_scheme {
-        if let Some(pos) = owned.find(':') {
-            owned.replace_range(pos..=pos, "/");
-        }
-    }
+/// The form of a remote that may be sent to another Mac: [`canonical_remote`],
+/// which holds no user name, password or token (DEV-2028).
+///
+/// `None` for a remote that means nothing elsewhere, such as a folder on this
+/// Mac, whose path would also name the user. Also `None` when a stray `@` makes
+/// it unclear where the credentials end: matching by name is better than
+/// sending part of a password.
+pub fn shareable_remote(url: &str) -> Option<String> {
+    network_form(url).filter(|form| !form.contains('@'))
+}
 
-    let trimmed = owned.trim_end_matches('/');
-    let trimmed = trimmed.strip_suffix(".git").unwrap_or(trimmed);
-    trimmed.trim_end_matches('/').to_ascii_lowercase()
+/// `host/path` for a URL that names a host, `None` for anything else.
+///
+/// The port is dropped: a server's SSH and HTTPS ports differ, and the two URLs
+/// are still one repository.
+fn network_form(url: &str) -> Option<String> {
+    let url = url.trim();
+    let (authority, path) = match url.split_once("://") {
+        Some((scheme, rest)) => {
+            let known = ["https", "http", "ssh", "git"];
+            if !known.iter().any(|k| scheme.eq_ignore_ascii_case(k)) {
+                return None;
+            }
+            let (authority, path) = rest.split_once('/')?;
+            // A token can also sit in the query.
+            let path = path.split(['?', '#']).next().unwrap_or_default();
+            (authority, path)
+        }
+        // `transport::address` runs a helper; it names no host.
+        None if url.contains("::") => return None,
+        // scp-like `user@host:path`. A slash before the colon makes it a path.
+        None => url
+            .split_once(':')
+            .filter(|(host, _)| !host.contains('/'))?,
+    };
+    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    let host = match host.rsplit_once(':') {
+        Some((h, port)) if port.bytes().all(|b| b.is_ascii_digit()) => h,
+        _ => host,
+    };
+    let path = trim_repo_path(path.trim_start_matches('/'));
+    if host.is_empty() || host.contains(':') || path.is_empty() {
+        return None;
+    }
+    Some(format!("{host}/{path}").to_ascii_lowercase())
+}
+
+fn trim_repo_path(path: &str) -> &str {
+    let path = path.trim_end_matches('/');
+    let path = path.strip_suffix(".git").unwrap_or(path);
+    path.trim_end_matches('/')
 }
 
 /// A local project the resolver may match an incoming bundle against.
@@ -69,55 +101,43 @@ pub struct Candidate<'a> {
     pub identity: &'a ProjectIdentity,
 }
 
-/// Resolve an incoming bundle's project identity to a *local* project id.
+/// Resolve a project on another Mac, or an incoming bundle's, to one of
+/// `candidates`. Every match between two Macs' projects goes through here.
 ///
 /// Matching order:
-/// 1. **Canonical remote URL** — authoritative; wins even if names differ.
+/// 1. **Canonical remote URL** — authoritative; wins even if names differ. When
+///    several candidates are the same repository, the one with the same name.
 /// 2. **Case-insensitive folder name** — but a candidate whose remote provably
 ///    differs from the target's is skipped (same name, different repo).
 ///
-/// `None` means the target machine must add the project before the session can
-/// be pulled (the sync gate blocks).
+/// `None` means there is no match, or that several candidates have the name and
+/// nothing tells them apart. Allele does not guess.
 pub fn resolve<'a>(target: &ProjectIdentity, candidates: &[Candidate<'a>]) -> Option<&'a str> {
-    let target_remote = target.git_remote.as_deref().map(canonical_remote);
+    let remote_of =
+        |identity: &ProjectIdentity| identity.git_remote.as_deref().map(canonical_remote);
+    let same_name = |c: &&Candidate| c.identity.name.eq_ignore_ascii_case(&target.name);
+    let target_remote = remote_of(target);
 
     // 1. Remote match.
-    if let Some(target_remote) = target_remote.as_deref() {
-        if let Some(hit) = candidates.iter().find(|c| {
-            c.identity
-                .git_remote
-                .as_deref()
-                .map(canonical_remote)
-                .as_deref()
-                == Some(target_remote)
-        }) {
+    if target_remote.is_some() {
+        let same_repo: Vec<_> = candidates
+            .iter()
+            .filter(|c| remote_of(c.identity) == target_remote)
+            .collect();
+        let hit = same_repo.iter().copied().find(same_name);
+        if let Some(hit) = hit.or(same_repo.first().copied()) {
             return Some(hit.project_id);
         }
     }
 
-    // 2. Name fallback.
-    for candidate in candidates {
-        if !candidate.identity.name.eq_ignore_ascii_case(&target.name) {
-            continue;
-        }
-        // Same name, but if both carry remotes that differ, they are different
-        // repos — do not match.
-        if let (Some(target_remote), Some(candidate_remote)) = (
-            target_remote.as_deref(),
-            candidate
-                .identity
-                .git_remote
-                .as_deref()
-                .map(canonical_remote),
-        ) {
-            if target_remote != candidate_remote {
-                continue;
-            }
-        }
-        return Some(candidate.project_id);
-    }
-
-    None
+    // 2. Name fallback. Same name, but if both carry remotes, those differ (or
+    // step 1 had matched), so they are different repos — do not match.
+    let mut named = candidates
+        .iter()
+        .filter(same_name)
+        .filter(|c| target_remote.is_none() || c.identity.git_remote.is_none());
+    let hit = named.next()?;
+    named.next().is_none().then_some(hit.project_id)
 }
 
 #[cfg(test)]
@@ -150,6 +170,95 @@ mod tests {
         );
         // Different repo does not collide.
         assert_ne!(canonical_remote("git@github.com:devergehq/other.git"), ssh);
+    }
+
+    #[test]
+    fn a_servers_ssh_and_https_ports_do_not_split_one_repository() {
+        assert_eq!(
+            canonical_remote("ssh://git@git.example.com:2222/team/app.git"),
+            canonical_remote("https://git.example.com/team/app"),
+        );
+    }
+
+    #[test]
+    fn reducing_a_remote_twice_changes_nothing() {
+        for url in [
+            "git@github.com:devergehq/allele.git",
+            "ssh://git@git.example.com:2222/team/app.git",
+            "HTTPS://github.com/Org/App/",
+            "/srv/repos/app.git",
+            "host:a:b/c",
+        ] {
+            let once = canonical_remote(url);
+            assert_eq!(canonical_remote(&once), once, "{url}");
+        }
+    }
+
+    #[test]
+    fn a_shared_remote_holds_no_credentials() {
+        for url in [
+            "https://github.com/org/app.git",
+            "https://alice@github.com/org/app.git",
+            "https://alice:s3cret@github.com/org/app.git",
+            "https://s3cret:x-oauth-basic@github.com/org/app",
+            "https://alice:s3@cret@github.com/org/app",
+            "https://github.com/org/app.git?access_token=s3cret",
+            "https://github.com/org/app#s3cret",
+            "ssh://alice@github.com:22/org/app.git",
+            "alice@github.com:org/app.git",
+        ] {
+            assert_eq!(
+                shareable_remote(url).as_deref(),
+                Some("github.com/org/app"),
+                "{url}"
+            );
+        }
+        // An unescaped slash in a password: where it ends is unclear.
+        for url in [
+            "https://alice:s3/cret@github.com/org/app",
+            "https://alice:12/cret@github.com/org/app",
+        ] {
+            assert_eq!(shareable_remote(url), None, "{url}");
+        }
+    }
+
+    #[test]
+    fn a_remote_that_is_a_folder_on_this_mac_is_not_shared() {
+        for url in [
+            "/Users/alice/repos/app.git",
+            "file:///Users/alice/repos/app.git",
+            "../app",
+            "~/repos/app",
+            "./a:b",
+            "ext::ssh -i /Users/alice/key host",
+            "",
+        ] {
+            assert_eq!(shareable_remote(url), None, "{url}");
+        }
+    }
+
+    #[test]
+    fn resolve_does_not_guess_between_two_projects_of_one_name() {
+        let (a, b) = (ident("app", None), ident("App", None));
+        let candidates = [("id-a", &a), ("id-b", &b)].map(|(project_id, identity)| Candidate {
+            project_id,
+            identity,
+        });
+        assert_eq!(resolve(&ident("app", None), &candidates), None);
+        assert_eq!(resolve(&ident("app", None), &candidates[..1]), Some("id-a"));
+    }
+
+    #[test]
+    fn two_projects_of_one_repository_are_told_apart_by_name() {
+        let url = Some("git@github.com:org/mono.git");
+        let (a, b) = (ident("api", url), ident("web", url));
+        let candidates = [("id-a", &a), ("id-b", &b)].map(|(project_id, identity)| Candidate {
+            project_id,
+            identity,
+        });
+        let sent = |name| ident(name, Some("github.com/org/mono"));
+        assert_eq!(resolve(&sent("web"), &candidates), Some("id-b"));
+        assert_eq!(resolve(&sent("elsewhere"), &candidates), Some("id-a"));
     }
 
     #[test]

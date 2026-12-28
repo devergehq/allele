@@ -20,6 +20,8 @@
 //! ```text
 //!   peers / registry ► TrustedPeer, PeerRegistry     peers.json (0600) + open
 //!                                                    connections, one lock
+//!   tag ─────────────► MachineTag                    the letters and colour that
+//!                                                    mark its sessions here
 //!   pairing ─────────► code, window, host, client    one-time code + host approval
 //!   listener ────────► Gate                          who gets in, decided before
 //!                                                    anything is read
@@ -41,6 +43,7 @@ pub mod conversation;
 pub mod conversation_client;
 // Test-only: the file gates itself with `#![cfg(test)]`.
 mod conversation_tests;
+pub mod files;
 pub mod follow;
 mod follow_tests;
 // Test-only: the file gates itself with `#![cfg(test)]`.
@@ -56,6 +59,7 @@ pub mod peers;
 mod rebind_tests;
 pub mod registry;
 pub mod screen;
+pub mod tag;
 // Test-only: the file gates itself with `#![cfg(test)]`.
 mod screen_tests;
 pub mod service;

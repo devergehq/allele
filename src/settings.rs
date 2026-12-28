@@ -162,10 +162,12 @@ impl ProjectSettings {
     /// How long this project's sessions idle before they fade and are judged
     /// for rest: its own `rest_after_hours`, else `allele`'s (DEV-1506).
     /// `allele` is the window's settings, its workspace's layer included.
+    ///
+    /// The sidebar asks several times per project on every redraw, so this
+    /// builds no `Resolution`: that was a third of each redraw (DEV-2081). A
+    /// test holds it to the same answer.
     pub fn rest_after(&self, allele: &Settings) -> std::time::Duration {
-        let hours = crate::workspace::resolve::Resolution::for_project(allele, self)
-            .get_as("rest_after_hours")
-            .map_or(allele.rest_after_hours, |r| r.value);
+        let hours = self.rest_after_hours.unwrap_or(allele.rest_after_hours);
         std::time::Duration::from_secs(hours.saturating_mul(60 * 60))
     }
 
@@ -390,6 +392,17 @@ pub struct Settings {
     #[serde(default = "default_archive_retention_days")]
     pub archive_retention_days: u64,
 
+    /// Clean up what a discarded session leaves outside its workspace
+    /// (DEV-1903): its cargo build folder at once, its scratch folder with its
+    /// archive. Default: ON.
+    #[serde(default = "default_true")]
+    pub discard_cleans_up: bool,
+
+    /// Further places with cargo build folders for the daily clean-up
+    /// (DEV-1903). Where cargo builds now is found without this.
+    #[serde(default)]
+    pub build_folder_places: Vec<String>,
+
     /// When true, the sidebar shows only sessions with a live agent attached
     /// (see `SessionStatus::is_active`) and hides any project left with
     /// nothing to show. Suspended/Done sessions are hidden, not deleted —
@@ -418,9 +431,10 @@ pub struct Settings {
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub sidebar_collapsed_projects: BTreeSet<String>,
 
-    /// Paired hosts (by peer id) folded under their MACHINES row (DEV-1235).
+    /// Paired hosts (by peer id) whose sessions from projects that are not in
+    /// this window are listed under their MACHINES row (DEV-2029).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub sidebar_collapsed_machines: BTreeSet<String>,
+    pub sidebar_expanded_machines: BTreeSet<String>,
 
     /// Remote projects folded under their heading in the MACHINES section,
     /// keyed by [`crate::sidebar::machines::remote_project_key`] (DEV-1235).
@@ -821,11 +835,13 @@ impl Default for Settings {
             continue_interrupted_sessions: true,
             usage_counting_enabled: true,
             archive_retention_days: default_archive_retention_days(),
+            discard_cleans_up: true,
+            build_folder_places: Vec::new(),
             sidebar_active_only: false,
             attention_bar_collapsed: false,
             session_panel_visible: true,
             sidebar_collapsed_projects: BTreeSet::new(),
-            sidebar_collapsed_machines: BTreeSet::new(),
+            sidebar_expanded_machines: BTreeSet::new(),
             sidebar_collapsed_remote_projects: BTreeSet::new(),
             sidebar_machines_on_top: false,
             naming: NamingConfig::default(),
@@ -1536,7 +1552,7 @@ mod tests {
     fn sidebar_fold_state_defaults_to_everything_expanded() {
         let s = Settings::default();
         assert!(s.sidebar_collapsed_projects.is_empty());
-        assert!(s.sidebar_collapsed_machines.is_empty());
+        assert!(s.sidebar_expanded_machines.is_empty());
         assert!(s.sidebar_collapsed_remote_projects.is_empty());
         assert!(!s.sidebar_machines_on_top);
         // An old settings file with none of the keys loads the same way.
@@ -1549,13 +1565,13 @@ mod tests {
     fn sidebar_fold_state_round_trips() {
         let mut s = Settings::default();
         s.sidebar_collapsed_projects.insert("p1".into());
-        s.sidebar_collapsed_machines.insert("peer".into());
+        s.sidebar_expanded_machines.insert("peer".into());
         s.sidebar_collapsed_remote_projects
             .insert("peer/allele".into());
         s.sidebar_machines_on_top = true;
         let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
         assert!(back.sidebar_collapsed_projects.contains("p1"));
-        assert!(back.sidebar_collapsed_machines.contains("peer"));
+        assert!(back.sidebar_expanded_machines.contains("peer"));
         assert!(back
             .sidebar_collapsed_remote_projects
             .contains("peer/allele"));

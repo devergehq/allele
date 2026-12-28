@@ -6,6 +6,7 @@ use gpui::*;
 use super::conversation::{ConversationEvent, ConversationPane};
 use crate::catch_up::facts::WantsNow;
 use crate::remote::conversation_client::ConversationPhase;
+use crate::rich::compose_bar::ComposeBar;
 use crate::rich::RichView;
 use crate::session_panel::draw::{render_panel, PanelHost, Shown, Ui};
 use crate::session_panel::facts::PanelAnswer;
@@ -26,12 +27,17 @@ impl ConversationPane {
             facts: &facts,
             wants: &wants,
             conversation: Some(self.rich.clone()),
-            ui: self.panel_ui,
+            ui: self.panel_ui.clone(),
             cannot: self.cannot_answer(),
             files: None,
             typing: None,
         };
         Some(render_panel(shown, cx))
+    }
+
+    /// Whether Claude has asked something that is still open.
+    pub fn asks_you(&self, cx: &App) -> bool {
+        !self.rich.read(cx).asks().open().is_empty()
     }
 
     /// Whether the other Mac has sent what a panel shows.
@@ -80,6 +86,10 @@ impl PanelHost for ConversationPane {
 
     fn conversation(&self) -> Option<Entity<RichView>> {
         Some(self.rich.clone())
+    }
+
+    fn message_box(&self, _: &App) -> Option<Entity<ComposeBar>> {
+        Some(self.compose.clone())
     }
 
     fn allow(&mut self, allow: bool, cx: &mut Context<Self>) {
