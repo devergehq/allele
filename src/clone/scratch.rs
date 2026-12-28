@@ -173,6 +173,7 @@ mod tests {
         let own = root.path().join("021714146509");
         fs::create_dir(&own).unwrap();
         assert_eq!(folder(root.path(), ID), Some(own.clone()));
+        fs::create_dir(root.path().join(name("not an id"))).unwrap();
         assert_eq!(folder(root.path(), "not an id"), None);
         fs::remove_dir(&own).unwrap();
         std::os::unix::fs::symlink(root.path(), &own).unwrap();

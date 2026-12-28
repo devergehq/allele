@@ -336,7 +336,10 @@ mod tests {
             let theirs = tmp.path().join("builds/2");
             // `join("")` leaves a slash at the end, which `==` ignores.
             Some(if dir == clone {
-                workspace(&[&clone, &clone.join("crates/dough")], &[&own, &target])
+                // A path that isn't whole would mean this program's folder.
+                let part = Path::new("part");
+                let member = clone.join("crates/dough");
+                workspace(&[&clone, &member], &[&own, &target, part])
             } else if dir == clone.join("tools") {
                 workspace(&[dir], &[&shared])
             } else if dir == clone.join("new") {
