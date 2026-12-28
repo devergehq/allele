@@ -46,6 +46,13 @@ impl NarrativeIndex {
         });
     }
 
+    /// A block says something else now.
+    pub fn rewrite(&mut self, id: BlockId, text: &str) {
+        for entry in self.entries.iter_mut().rev().filter(|e| e.id == id).take(1) {
+            entry.text_lower = text.to_lowercase();
+        }
+    }
+
     /// A block to go to. A call fails after later ones were made, so this may
     /// come out of order.
     pub fn mark(&mut self, id: BlockId, kind: JumpKind) {
