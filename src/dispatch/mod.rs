@@ -31,6 +31,7 @@ pub(crate) mod manage;
 pub(crate) mod mcp;
 pub(crate) mod protocol;
 pub(crate) mod pty;
+mod queued;
 pub(crate) mod server;
 
 use std::sync::mpsc::{Receiver, Sender};
