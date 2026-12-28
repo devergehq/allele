@@ -282,6 +282,8 @@ pub(crate) const COMMANDS: &[Command] = &[
     edit!("compose.delete_line_left", cb::DeleteLineLeft, cb::KEY_CONTEXT, ["cmd-backspace"], "Delete back to the start of the line."),
     edit!("compose.copy", cb::Copy, cb::KEY_CONTEXT, ["cmd-c"], "Copy the selection to the clipboard."),
     edit!("transcript.copy", ts::Copy, ts::KEY_CONTEXT, ["cmd-c"], "Copy the text selected in the Session tab's conversation."),
+    edit!("transcript.previous_message", ts::PreviousMessage, ts::KEY_CONTEXT, ["alt-up"], "Go to your previous message in the Session tab's conversation."),
+    edit!("transcript.next_message", ts::NextMessage, ts::KEY_CONTEXT, ["alt-down"], "Go to your next message in the Session tab's conversation, or to its end after the last."),
     edit!("compose.cut", cb::Cut, cb::KEY_CONTEXT, ["cmd-x"], "Cut the selection to the clipboard."),
     edit!("compose.paste", cb::Paste, cb::KEY_CONTEXT, ["cmd-v"], "Paste from the clipboard (images become attachments)."),
     edit!("compose.insert_newline", cb::InsertNewline, cb::KEY_CONTEXT, ["shift-enter"], "Insert a newline without sending."),

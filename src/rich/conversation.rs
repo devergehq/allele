@@ -6,9 +6,9 @@
 use std::collections::{HashMap, HashSet};
 
 use super::document::{BlockId, BlockKind, RichDocument};
-use super::reader::NarrativeIndex;
-use super::rich_view::block_index_fields;
-use crate::stream::{NoticeKind, Prompt, RichEvent};
+use super::reader::{JumpKind, NarrativeIndex};
+use super::rich_view::block_index_text;
+use crate::stream::{NoticeKind, Prompt, RichEvent, Sender};
 use crate::transcript::TranscriptEvent;
 
 pub struct Conversation {
@@ -79,7 +79,7 @@ impl Conversation {
             self.index_block(id);
         }
         if let Some(id) = failed {
-            self.index.mark_failed(id);
+            self.index.mark(id, JumpKind::Failed);
         }
     }
 
@@ -100,7 +100,7 @@ impl Conversation {
         let blocks = self.document.blocks().iter();
         blocks
             .filter(|b| !matches!(b.kind, BlockKind::AwaitingResponse))
-            .map(|b| (b.id, block_index_fields(&b.kind).0))
+            .map(|b| (b.id, block_index_text(&b.kind)))
             .collect()
     }
 
@@ -135,18 +135,27 @@ impl Conversation {
     }
 
     fn record_in_index(&mut self, id: BlockId) {
-        let (Some(block), Some(annotation)) =
-            (self.document.block(id), self.document.annotation(id))
-        else {
+        let document = &self.document;
+        let (Some(block), Some(ix)) = (document.block(id), document.index_of(id)) else {
             return;
         };
-        // The message itself will be found, once it is there.
-        if matches!(&block.kind, BlockKind::Notice { kind, .. } if *kind == NoticeKind::Queued) {
-            return;
+        let kind = match &block.kind {
+            // The message itself will be found, once it is there.
+            BlockKind::Notice {
+                kind: NoticeKind::Queued,
+                ..
+            } => return,
+            BlockKind::UserPrompt { prompt } if prompt.sender == Sender::You => {
+                Some(JumpKind::Yours)
+            }
+            BlockKind::Text { .. } if document.is_unread_event(id) => Some(JumpKind::Failed),
+            BlockKind::Text { .. } if document.names_speaker(ix) => Some(JumpKind::Reply),
+            _ => None,
+        };
+        self.index.record(id, &block_index_text(&block.kind));
+        if let Some(kind) = kind {
+            self.index.mark(id, kind);
         }
-        let (text, artifact) = block_index_fields(&block.kind);
-        self.index
-            .record(id, annotation, &text, artifact.as_deref());
     }
 }
 
@@ -180,7 +189,6 @@ mod tests {
 
     #[test]
     fn each_failed_call_is_an_error_to_jump_to() {
-        use crate::rich::reader::JumpKind;
         let mut conversation = Conversation::new(Default::default());
         for (id, is_error) in [("a", false), ("b", true), ("c", false)] {
             conversation.apply_event(RichEvent::ToolUse {
@@ -196,9 +204,7 @@ mod tests {
                 parent_agent_id: None,
             });
         }
-        assert_eq!(conversation.index.counts().errors, 1);
-        let failed = conversation.index.jump_targets_of(JumpKind::Error);
-        assert_eq!(failed[0].seq, 1);
+        assert_eq!(conversation.index.points(JumpKind::Failed), [1]);
     }
 
     #[test]
