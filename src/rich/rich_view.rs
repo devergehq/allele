@@ -1845,7 +1845,8 @@ fn render_tool_call(
             .child(
                 div()
                     .flex_shrink_0()
-                    .text_color(theme().accent)
+                    // Blue is for what you said, and nothing else (DEV-2044).
+                    .text_color(theme().text_body)
                     .text_size(px(font_size - 1.0))
                     .font_weight(FontWeight::BOLD)
                     .child(selection::text(tool_name.to_string())),

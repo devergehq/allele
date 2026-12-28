@@ -13,7 +13,16 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+### Changed
+- **The conversation shows less that tells you nothing** (DEV-2044). A message that waits
+  for Claude has a line only until it is delivered, and only when it is yours. The line
+  "Classification: …" is not shown. Blue now means you, so tool names are no longer blue.
+
 ### Fixed
+- **"Errors" above the conversation counts the calls that failed** (DEV-2044), and a click
+  goes to them. It used to count only lines Allele could not read.
+- **"You" is no longer above a prompt that Allele or another session wrote** (DEV-2044): a
+  dispatched session's brief, and what an interrupted session is told after a restart.
 - **Many alerts at once play one sound** (DEV-2065). Allele started a sound player for every
   alert, and enough of them can overload macOS's sound service and take the sound away from
   the whole Mac. An alert that arrives while a sound still plays is now silent. Its
