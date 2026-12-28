@@ -683,6 +683,9 @@ impl Render for ConversationPane {
             .children(notice)
             .child(
                 div()
+                    // Or text as wide as the panel is laid out as no width at
+                    // all: one letter to a line (DEV-2013).
+                    .w_full()
                     .flex_1()
                     .min_h(px(0.0))
                     .flex()

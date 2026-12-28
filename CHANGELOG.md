@@ -27,6 +27,10 @@ Changes on `master` awaiting the next tagged release.
   Code queues it, as it does what you type in its own terminal. Needs this version on both
   Macs. Messages from other agents still wait for the turn to end.
 
+### Fixed
+- **The side panel of a session on another Mac no longer shows its text one letter to a
+  line** (DEV-2013).
+
 ## [0.25.0] - 2026-12-28
 
 ### Added
