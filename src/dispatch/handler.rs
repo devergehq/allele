@@ -27,6 +27,11 @@ pub fn handle(
 ) -> Response {
     match request {
         Request::ProjectsList => projects_list(state),
+        // A paired Mac's never gets here: `remote::control` answers it.
+        Request::ProjectsAdd(_) => Response::Error {
+            code: ErrorCode::PermissionDenied,
+            message: "only a person can add a project, in Allele's window".to_string(),
+        },
         Request::SessionsList => sessions_list(state, cx),
         Request::SessionsStatus { session_id } => sessions_status(state, &session_id, cx),
         Request::SessionsDiscard { session_id } => sessions_discard(state, &session_id, window, cx),
@@ -55,17 +60,17 @@ pub fn handle(
 
 fn projects_list(state: &AppState) -> Response {
     Response::Projects {
-        projects: state
-            .projects
-            .iter()
-            .map(|p| ProjectSummary {
-                id: p.id.clone(),
-                name: p.name.clone(),
-                source_path: p.source_path.to_string_lossy().to_string(),
-                session_count: p.sessions.len(),
-                git_remote: p.git_remote.clone(),
-            })
-            .collect(),
+        projects: state.projects.iter().map(project_summary).collect(),
+    }
+}
+
+pub(crate) fn project_summary(p: &crate::project::Project) -> ProjectSummary {
+    ProjectSummary {
+        id: p.id.clone(),
+        name: p.name.clone(),
+        source_path: p.source_path.to_string_lossy().to_string(),
+        session_count: p.sessions.len(),
+        git_remote: p.git_remote.clone(),
     }
 }
 

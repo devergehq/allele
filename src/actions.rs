@@ -410,6 +410,9 @@ pub enum SettingsAction {
     /// Replace the relay URL (DEV-1159). Blank means n0's public relays. Only
     /// a valid URL is ever emitted; the Machines section validates first.
     UpdateRelayUrl(String),
+    /// Where projects that paired machines add are cloned to. `None` is the
+    /// default folder.
+    UpdateProjectsFolder(Option<std::path::PathBuf>),
     /// *Allow remote connections* (DEV-1160). Off closes every remote
     /// connection and, once no pairing needs it, the endpoint.
     SetAllowRemoteConnections(bool),
@@ -433,6 +436,11 @@ pub enum SettingsAction {
     DismissAddMachine,
     /// Grant or withdraw a paired machine's `control` permission.
     SetPeerControl {
+        peer: crate::remote::PeerId,
+        allowed: bool,
+    },
+    /// Let a paired machine add projects to this Mac, or stop it (DEV-2030).
+    SetPeerAddProjects {
         peer: crate::remote::PeerId,
         allowed: bool,
     },

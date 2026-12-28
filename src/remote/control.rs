@@ -38,7 +38,7 @@ use async_trait::async_trait;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::Semaphore;
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::timeout;
 
 use super::peers::PeerPermissions;
@@ -48,6 +48,7 @@ use super::transport::{PeerConnection, PeerId, PeerStream};
 use super::wire::{self, write_frame, Frame, StreamRefusal, MAX_PEER_FRAME, PROTOCOL_VERSION};
 use crate::dispatch::protocol::{ErrorCode, Request, Response};
 use crate::dispatch::server::{forward, ControlRequest};
+use crate::project_adds::{AddUpdate, Asked, ProjectAdds};
 use crate::status_feed::StatusFeed;
 
 /// Requests one connection may have in flight. Past this the host stops
@@ -69,6 +70,8 @@ pub enum Need {
     View,
     /// Changes something on this machine.
     Control,
+    /// Adds a project to this machine: `control`, and the switch for it.
+    AddProjects,
 }
 
 /// The grant `op` needs. Exhaustive on purpose: a new dispatch op does not
@@ -78,6 +81,7 @@ pub fn need(op: &Request) -> Need {
         Request::ProjectsList | Request::SessionsList | Request::SessionsStatus { .. } => {
             Need::View
         }
+        Request::ProjectsAdd(_) => Need::AddProjects,
         Request::SessionsCreate(_)
         | Request::SessionsInterrupt { .. }
         | Request::SessionsPrompt { .. }
@@ -93,6 +97,7 @@ pub fn allows(permissions: PeerPermissions, need: Need) -> bool {
     match need {
         Need::View => permissions.view,
         Need::Control => permissions.control,
+        Need::AddProjects => permissions.may_add_projects(),
     }
 }
 
@@ -100,6 +105,7 @@ pub fn allows(permissions: PeerPermissions, need: Need) -> bool {
 pub fn op_name(op: &Request) -> &'static str {
     match op {
         Request::ProjectsList => "projects_list",
+        Request::ProjectsAdd(_) => "projects_add",
         Request::SessionsList => "sessions_list",
         Request::SessionsStatus { .. } => "sessions_status",
         Request::SessionsCreate(_) => "sessions_create",
@@ -249,6 +255,8 @@ pub struct ControlContext {
     pub conversations: Arc<dyn super::conversation::ConversationSource>,
     /// Who is attached to which session, for the host's tab chip (DEV-1166).
     pub viewers: super::viewers::Viewers,
+    /// Projects being added to this Mac (DEV-2030).
+    pub project_adds: ProjectAdds,
 }
 
 impl ControlContext {
@@ -262,6 +270,7 @@ impl ControlContext {
             screens: Arc::new(super::screen::NoScreens),
             conversations: Arc::new(super::conversation::NoConversations),
             viewers: Default::default(),
+            project_adds: ProjectAdds::unavailable(),
         }
     }
 }
@@ -364,6 +373,9 @@ async fn run(
 
     let in_flight = Arc::new(Semaphore::new(MAX_IN_FLIGHT));
     let mut status_push: Option<JoinHandle<()>> = None;
+    // Says how the adds this stream asked for are going. Stopped with the
+    // stream; the adds themselves carry on.
+    let mut add_pushes = JoinSet::new();
     // The screen streams this control stream started; dropped with it.
     let mut attachments = Attachments::new(
         Arc::clone(conn),
@@ -447,6 +459,26 @@ async fn run(
                     }
                     continue;
                 }
+                if let Request::ProjectsAdd(request) = op {
+                    let (result, asked) = match ctx.project_adds.ask(request) {
+                        Ok(asked) => {
+                            let repository = asked.repository.clone();
+                            (Response::ProjectAdding { repository }, Some(asked))
+                        }
+                        Err(message) => {
+                            let code = ErrorCode::BadRequest;
+                            (Response::Error { code, message }, None)
+                        }
+                    };
+                    if out.send(Frame::Response { id, result }).await.is_err() {
+                        break Ended::Stream;
+                    }
+                    while add_pushes.try_join_next().is_some() {}
+                    if let Some(asked) = asked {
+                        add_pushes.spawn(push_add(asked, out.clone()));
+                    }
+                    continue;
+                }
                 let (out, dispatch) = (out.clone(), Arc::clone(&ctx.dispatch));
                 tokio::spawn(async move {
                     let result = redact(dispatch.call(localise(op)).await);
@@ -464,6 +496,7 @@ async fn run(
     if let Some(push) = status_push.take() {
         push.abort();
     }
+    add_pushes.shutdown().await;
     // Let in-flight answers finish and be written, unless the peer is gone.
     drop(out);
     tokio::select! {
@@ -471,6 +504,25 @@ async fn run(
         _ = conn.closed() => {}
     }
     ended
+}
+
+/// Queue where an add is, now and at each change, until it has ended.
+async fn push_add(asked: Asked, out: tokio::sync::mpsc::Sender<Frame>) {
+    let Asked {
+        repository,
+        mut updates,
+    } = asked;
+    loop {
+        let update = redact_add(updates.borrow_and_update().clone());
+        let last = update.is_final();
+        let frame = Frame::ProjectAdd {
+            repository: repository.clone(),
+            update,
+        };
+        if out.send(frame).await.is_err() || last || updates.changed().await.is_err() {
+            return;
+        }
+    }
 }
 
 // ── status feed ───────────────────────────────────────────────────────────
@@ -611,10 +663,12 @@ fn admit(registry: &PeerRegistry, peer: PeerId, op: &Request) -> Admission {
         op_name(op),
         if granted {
             "allowed"
-        } else if need == Need::Control {
-            "refused: needs control"
         } else {
-            "refused: needs view"
+            match need {
+                Need::View => "refused: needs view",
+                Need::Control => "refused: needs control",
+                Need::AddProjects => "refused: needs control and \u{201c}Add projects\u{201d}",
+            }
         }
     );
     if granted {
@@ -634,6 +688,7 @@ fn denied(op: &Request, need: Need) -> Response {
     let what = match need {
         Need::View => "view",
         Need::Control => "control",
+        Need::AddProjects => "control and \u{201c}Add projects\u{201d}",
     };
     Response::Error {
         code: ErrorCode::PermissionDenied,
@@ -670,6 +725,20 @@ fn redact(response: Response) -> Response {
         Response::Created { mut session } => {
             session.reply_to = None;
             Response::Created { session }
+        }
+        other => other,
+    }
+}
+
+/// [`redact`], for the project an add ends with.
+fn redact_add(update: AddUpdate) -> AddUpdate {
+    match update {
+        AddUpdate::Added {
+            mut project,
+            already,
+        } => {
+            project.source_path = String::new();
+            AddUpdate::Added { project, already }
         }
         other => other,
     }
@@ -755,6 +824,7 @@ mod tests {
         let control_only = PeerPermissions {
             view: false,
             control: true,
+            add_projects: false,
         };
         assert!(!allows(control_only, Need::View));
         assert!(allows(control_only, Need::Control));

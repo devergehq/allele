@@ -109,6 +109,7 @@ impl Host {
         let registry = PeerRegistry::load(Arc::new(InMemoryPeersRepository::default()));
         let pairing = Arc::new(HostPairing::default());
         let control = ControlContext {
+            project_adds: crate::project_adds::ProjectAdds::unavailable(),
             dispatch,
             host_name: HostName::new(Some("Studio".into()), || None),
             status_feed: crate::status_feed::StatusFeed::new(),
@@ -153,6 +154,7 @@ const VIEW: PeerPermissions = PeerPermissions::NEW_PEER;
 const CONTROL: PeerPermissions = PeerPermissions {
     view: true,
     control: true,
+    add_projects: false,
 };
 
 async fn read(stream: &mut PeerStream) -> Frame {
@@ -293,6 +295,7 @@ async fn a_control_only_peer_cannot_list() {
             PeerPermissions {
                 view: false,
                 control: true,
+                add_projects: false,
             },
         )
         .await;

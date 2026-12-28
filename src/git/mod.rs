@@ -27,6 +27,7 @@ use tracing::warn;
 use crate::errors::AlleleError;
 
 mod archive_check;
+pub mod clone;
 pub use archive_check::{archive_covers_worktree, archive_session_complete, paths_held_by_git};
 
 pub mod snapshot;
@@ -58,10 +59,14 @@ fn git_cmd(repo: Option<&Path>) -> Command {
 fn user_git_cmd(repo: &Path) -> Command {
     let mut cmd = Command::new("git");
     cmd.arg("-C").arg(repo);
-    // Prevent interactive prompts (no TTY in background subprocess).
+    never_ask(&mut cmd);
+    cmd
+}
+
+/// Prevent interactive prompts (no TTY in background subprocess).
+fn never_ask(cmd: &mut Command) {
     cmd.env("GIT_TERMINAL_PROMPT", "0");
     cmd.env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes");
-    cmd
 }
 
 /// Execute a `git` subprocess and return its `Output`, converting non-zero
@@ -485,6 +490,19 @@ pub fn local_branch_exists(repo: &Path, name: &str) -> bool {
         .arg("--verify")
         .arg("--quiet")
         .arg(format!("refs/heads/{name}"));
+    cmd.output().map(|o| o.status.success()).unwrap_or(false)
+}
+
+/// True if `repo` has the branch `name` of `remote`, as of its last fetch.
+pub fn has_fetched_branch(repo: &Path, remote: &str, name: &str) -> bool {
+    if !is_git_repo(repo) {
+        return false;
+    }
+    let mut cmd = git_cmd(Some(repo));
+    cmd.arg("show-ref")
+        .arg("--verify")
+        .arg("--quiet")
+        .arg(format!("refs/remotes/{remote}/{name}"));
     cmd.output().map(|o| o.status.success()).unwrap_or(false)
 }
 

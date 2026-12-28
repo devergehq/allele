@@ -119,6 +119,8 @@ fn route_of(request: &protocol::Request) -> Route {
     use protocol::Request as R;
     match request {
         R::ProjectsList | R::SessionsList => Route::All,
+        // Refused whichever window it reaches.
+        R::ProjectsAdd(_) => Route::Session(String::new()),
         R::SessionsStatus { session_id }
         | R::SessionsDiscard { session_id }
         | R::SessionsInterrupt { session_id }

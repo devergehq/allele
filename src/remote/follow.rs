@@ -46,6 +46,7 @@ use super::screen::{PendingAttach, ScreenClient};
 use super::transport::{PathInfo, PeerConnection, PeerId, PeerStream, PeerTransport};
 use super::wire::{read_frame_within, write_frame, Frame, MAX_PEER_FRAME, PROTOCOL_VERSION};
 use crate::dispatch::protocol::{Request, Response};
+use crate::project_adds::AddUpdate;
 use crate::status_feed::client::Reachability;
 use crate::status_feed::{DeltaOutcome, RemoteHostState, StatusDelta, StatusSnapshot, Transition};
 
@@ -57,6 +58,9 @@ const REFUSED_RETRY: Duration = Duration::from_secs(30);
 /// Live transitions buffered for a slow reader. A lagging reader misses
 /// notifications, never state: the state is in [`HostFeeds`].
 const TRANSITIONS: usize = 64;
+
+/// Add updates buffered for a slow reader. One clone sends about 300.
+const ADDS: usize = 1024;
 
 /// Pause before reopening a stream that broke while its connection stayed up.
 const STREAM_RETRY: Duration = Duration::from_secs(1);
@@ -158,6 +162,17 @@ pub struct HostTransition {
     pub transition: Transition,
 }
 
+/// What a paired host said about a project it is adding (DEV-2030).
+#[derive(Clone, Debug)]
+pub enum HostAdd {
+    Update {
+        repository: String,
+        update: AddUpdate,
+    },
+    /// The stream ended, so no more updates come on it.
+    Lost,
+}
+
 /// Every followed host's last-known state. Cheap to clone.
 #[derive(Clone)]
 pub struct HostFeeds {
@@ -167,6 +182,7 @@ pub struct HostFeeds {
     grants: Arc<Mutex<HashMap<PeerId, PeerPermissions>>>,
     changed: Arc<watch::Sender<u64>>,
     transitions: broadcast::Sender<HostTransition>,
+    adds: broadcast::Sender<(PeerId, HostAdd)>,
     links: Links,
 }
 
@@ -177,6 +193,7 @@ impl Default for HostFeeds {
             grants: Arc::default(),
             changed: Arc::new(watch::channel(0).0),
             transitions: broadcast::channel(TRANSITIONS).0,
+            adds: broadcast::channel(ADDS).0,
             links: Links::default(),
         }
     }
@@ -235,6 +252,12 @@ impl HostFeeds {
     /// Live status transitions, for notifications.
     pub fn subscribe_transitions(&self) -> broadcast::Receiver<HostTransition> {
         self.transitions.subscribe()
+    }
+
+    /// How the projects that hosts are adding are going. Subscribe before
+    /// asking, or the first updates can be missed.
+    pub(crate) fn subscribe_adds(&self) -> broadcast::Receiver<(PeerId, HostAdd)> {
+        self.adds.subscribe()
     }
 
     fn update<R>(&self, peer: PeerId, f: impl FnOnce(&mut RemoteHostState) -> R) -> R {
@@ -534,6 +557,10 @@ async fn session(
                             peer.short()
                         ),
                     },
+                    Frame::ProjectAdd { repository, update } => {
+                        let update = HostAdd::Update { repository, update };
+                        let _ = feeds.adds.send((peer, update));
+                    }
                     ref other if screen.client.on_control_frame(other) => {}
                     other => tracing::debug!(
                         "remote: {} sent an unexpected frame on the control stream: {other:?}",
@@ -567,7 +594,8 @@ async fn session(
     end
 }
 
-/// Withdraws a host's [`ScreenLink`] when its control stream ends.
+/// Withdraws a host's [`ScreenLink`] when its control stream ends, and says
+/// that no more add updates come on it.
 struct Unpublish<'a> {
     feeds: &'a HostFeeds,
     peer: PeerId,
@@ -576,6 +604,7 @@ struct Unpublish<'a> {
 impl Drop for Unpublish<'_> {
     fn drop(&mut self) {
         self.feeds.set_link(self.peer, None);
+        let _ = self.feeds.adds.send((self.peer, HostAdd::Lost));
     }
 }
 

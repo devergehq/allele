@@ -51,6 +51,7 @@ use super::transport::{PeerId, PeerTransport, TransportConfig};
 use crate::dispatch::protocol::{Request, Response};
 use crate::errors::{AlleleError, Result};
 use crate::platform::SecretStore;
+use crate::project_adds::ProjectAdds;
 use crate::repositories::{JsonFilePeersRepo, PeersRepository};
 use crate::settings::RemoteSettings;
 use crate::status_feed::StatusFeed;
@@ -254,7 +255,8 @@ impl RemoteService {
     /// `dispatch` answers paired machines' requests — in the app, the same
     /// queue `control.sock` feeds. `screens` finds a session's terminal for
     /// a screen stream (DEV-1165); `conversations` answers a conversation
-    /// stream (DEV-1272). `computer_name` is this Mac's name, looked up only
+    /// stream (DEV-1272); `project_adds` adds projects a paired machine asks
+    /// for (DEV-2030). `computer_name` is this Mac's name, looked up only
     /// when a peer first needs it.
     pub(crate) fn production(
         secrets: Arc<dyn SecretStore>,
@@ -263,6 +265,7 @@ impl RemoteService {
         screens: Arc<dyn ScreenSource>,
         conversations: Arc<dyn super::conversation::ConversationSource>,
         status_feed: StatusFeed,
+        project_adds: ProjectAdds,
         computer_name: impl Fn() -> Option<String> + Send + Sync + 'static,
     ) -> Self {
         let control = ControlContext {
@@ -272,6 +275,7 @@ impl RemoteService {
             conversations,
             status_feed,
             viewers: Default::default(),
+            project_adds,
         };
         Self::new(
             crate::rt::handle(),
@@ -643,6 +647,17 @@ impl RemoteService {
         Ok(())
     }
 
+    /// Let `peer` add projects to this Mac, or stop it (DEV-2030).
+    pub fn set_add_projects(&self, peer: PeerId, allowed: bool) -> Result<()> {
+        self.inner.registry.set_add_projects(peer, allowed)?;
+        tracing::info!(
+            "{} {} adding projects",
+            peer.short(),
+            if allowed { "granted" } else { "lost" }
+        );
+        Ok(())
+    }
+
     /// Change the letters and colour that mark this Mac's sessions here.
     pub fn set_tag(&self, peer: PeerId, tag: super::tag::MachineTag) -> Result<()> {
         self.inner.registry.set_tag(peer, tag)
@@ -850,7 +865,9 @@ pub(crate) fn call_deadline(op: &Request) -> Duration {
         Request::SessionsDiscard { .. } => Duration::from_secs(120),
         // The host waits up to 30 s to see the session start on it.
         Request::SessionsPrompt { .. } => Duration::from_secs(60),
-        Request::ProjectsList
+        // The host answers before it clones; the rest arrives as updates.
+        Request::ProjectsAdd(_)
+        | Request::ProjectsList
         | Request::SessionsList
         | Request::SessionsStatus { .. }
         | Request::SessionsInterrupt { .. } => Duration::from_secs(30),

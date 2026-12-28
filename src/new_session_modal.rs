@@ -10,7 +10,8 @@ use crate::dispatch::protocol::{CreateRequest, ProjectSummary, Request, Response
 use crate::icon::{icon, name as icons};
 use crate::remote::follow::CallError;
 use crate::remote::RemoteService;
-use crate::remote_sessions::{default_project, failure_text, PickerHost, RemoteCreate};
+use crate::remote_adds::RemoteAdd;
+use crate::remote_sessions::{failure_text, same_project, PickerHost, RemoteCreate};
 use crate::session::Orchestration;
 use crate::sidebar::groups::GroupNameTooLong;
 use crate::sync::ProjectIdentity;
@@ -35,6 +36,8 @@ pub enum NewSessionModalEvent {
     },
     /// Create on a paired Mac (DEV-1168).
     CreateRemote(RemoteCreate),
+    /// Add this project to a paired Mac, then create there (DEV-2030).
+    AddRemote(RemoteAdd),
     Close,
 }
 
@@ -45,6 +48,7 @@ pub struct MachineChoices {
     pub hosts: Vec<PickerHost>,
     pub remote: RemoteService,
     pub project: ProjectIdentity,
+    pub project_id: String,
 }
 
 /// Where the session will be created.
@@ -58,9 +62,42 @@ enum HostProjects {
     Loading,
     Loaded {
         list: Vec<ProjectSummary>,
-        selected: usize,
+        selected: HostProject,
+        /// The host doesn't have this project and could clone it.
+        can_add: bool,
     },
     Failed(String),
+}
+
+/// The project on the host that the session goes in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HostProject {
+    /// Into the host's list.
+    There(usize),
+    /// The project this window was opened from, added to the host first.
+    AddThis,
+}
+
+/// What a host's list of projects means for the project `local`.
+fn host_projects(host: &str, list: Vec<ProjectSummary>, local: &ProjectIdentity) -> HostProjects {
+    let same = same_project(&list, local);
+    let can_add = same.is_none() && local.git_remote.is_some();
+    let selected = match same {
+        Some(at) => HostProject::There(at),
+        None if can_add => HostProject::AddThis,
+        None if list.is_empty() => {
+            return HostProjects::Failed(format!(
+                "{host} has no projects yet, and this one has no remote repository to clone. \
+                 Add one on {host} first."
+            ))
+        }
+        None => HostProject::There(0),
+    };
+    HostProjects::Loaded {
+        list,
+        selected,
+        can_add,
+    }
 }
 
 /// Element ids for the project-setup segments, positionally matched to
@@ -307,13 +344,7 @@ impl NewSessionModal {
             return;
         }
         *projects = match result {
-            Ok(Response::Projects { projects: list }) if !list.is_empty() => HostProjects::Loaded {
-                selected: default_project(&list, &local),
-                list,
-            },
-            Ok(Response::Projects { .. }) => HostProjects::Failed(format!(
-                "{host_name} has no projects yet. Add one on {host_name} first."
-            )),
+            Ok(Response::Projects { projects: list }) => host_projects(&host_name, list, &local),
             other => HostProjects::Failed(
                 failure_text(&host_name, None, &other)
                     .unwrap_or_else(|| format!("{host_name} sent an unexpected answer.")),
@@ -409,16 +440,37 @@ impl NewSessionModal {
             if self.blocked_reason().is_some() {
                 return;
             }
-            let (Some(host), HostProjects::Loaded { list, selected }) =
+            let (Some(host), HostProjects::Loaded { list, selected, .. }) =
                 (self.remote_host(), projects)
             else {
                 return;
             };
-            let Some(project) = list.get(*selected) else {
-                return;
-            };
             // Branch and agent are not sent: the host's dispatch API takes
             // neither, and picks both as it would for any create.
+            let request = CreateRequest {
+                project: String::new(),
+                name: label,
+                prompt: initial_prompt.unwrap_or_default(),
+                orchestration: self.orchestration,
+                caller_session_id: None,
+                caller_reply_to: None,
+                group,
+            };
+            let project = match selected {
+                HostProject::There(at) => list.get(*at),
+                HostProject::AddThis => {
+                    cx.emit(NewSessionModalEvent::AddRemote(RemoteAdd {
+                        peer: host.id,
+                        host_name: host.name.clone(),
+                        project_id: self.machines.project_id.clone(),
+                        then: Some(request),
+                    }));
+                    return;
+                }
+            };
+            let Some(project) = project else {
+                return;
+            };
             cx.emit(NewSessionModalEvent::CreateRemote(RemoteCreate {
                 peer: host.id,
                 host_name: host.name.clone(),
@@ -428,12 +480,7 @@ impl NewSessionModal {
                 },
                 request: CreateRequest {
                     project: project.id.clone(),
-                    name: label,
-                    prompt: initial_prompt.unwrap_or_default(),
-                    orchestration: self.orchestration,
-                    caller_session_id: None,
-                    caller_reply_to: None,
-                    group,
+                    ..request
                 },
             }));
             return;
@@ -597,11 +644,18 @@ impl NewSessionModal {
                 .text_size(px(11.0))
                 .text_color(theme().warning)
                 .child(why.clone()),
-            HostProjects::Loaded { list, selected } => {
-                let current = list
-                    .get(*selected)
-                    .map(|p| p.name.clone())
-                    .unwrap_or_default();
+            HostProjects::Loaded {
+                list,
+                selected,
+                can_add,
+            } => {
+                let add_text = format!("Add \u{201c}{}\u{201d} first", self.machines.project.name);
+                let current = match selected {
+                    HostProject::There(at) => {
+                        list.get(*at).map(|p| p.name.clone()).unwrap_or_default()
+                    }
+                    HostProject::AddThis => add_text.clone(),
+                };
                 let mut body = div().w_full().flex().flex_col().gap(px(3.0)).child(
                     Self::selector_face("new-session-remote-project-selector", current)
                         .on_mouse_down(
@@ -616,12 +670,17 @@ impl NewSessionModal {
                 );
                 if self.project_selector_open {
                     let mut options = Self::selector_list();
-                    for (idx, project) in list.iter().enumerate() {
+                    let add = can_add.then_some((HostProject::AddThis, add_text));
+                    let there = list
+                        .iter()
+                        .enumerate()
+                        .map(|(at, p)| (HostProject::There(at), p.name.clone()));
+                    for (idx, (choice, name)) in add.into_iter().chain(there).enumerate() {
                         options = options.child(
                             Self::selector_option(
                                 SharedString::from(format!("new-session-remote-project-{idx}")),
-                                project.name.clone(),
-                                idx == *selected,
+                                name,
+                                choice == *selected,
                             )
                             .on_mouse_down(
                                 MouseButton::Left,
@@ -632,7 +691,7 @@ impl NewSessionModal {
                                         ..
                                     } = &mut this.target
                                     {
-                                        *selected = idx;
+                                        *selected = choice;
                                     }
                                     this.project_selector_open = false;
                                     cx.notify();
@@ -641,6 +700,26 @@ impl NewSessionModal {
                         );
                     }
                     body = body.child(options);
+                }
+                if let (HostProject::AddThis, Some(host)) = (selected, self.remote_host()) {
+                    let mut text = format!(
+                        "{} doesn't have it yet. It clones the repository, and then the \
+                         session starts.",
+                        host.name
+                    );
+                    if !host.can_add {
+                        text.push_str(&format!(
+                            " This needs \u{201c}Add projects\u{201d} turned on for this Mac in \
+                             {}'s Settings → Machines.",
+                            host.name
+                        ));
+                    }
+                    body = body.child(
+                        div()
+                            .text_size(px(10.0))
+                            .text_color(theme().text_faint)
+                            .child(text),
+                    );
                 }
                 body
             }
@@ -1826,5 +1905,58 @@ impl Render for NamingModal {
             Animation::new(std::time::Duration::from_millis(120)),
             |el, delta| el.opacity(delta),
         )
+    }
+}
+
+#[cfg(test)]
+mod host_project_tests {
+    use super::{host_projects, HostProject, HostProjects, ProjectIdentity, ProjectSummary};
+
+    fn here(git_remote: Option<&str>) -> ProjectIdentity {
+        ProjectIdentity {
+            name: "app".into(),
+            git_remote: git_remote.map(Into::into),
+        }
+    }
+
+    fn there(name: &str, git_remote: &str) -> ProjectSummary {
+        ProjectSummary {
+            id: name.into(),
+            name: name.into(),
+            source_path: String::new(),
+            session_count: 0,
+            git_remote: Some(git_remote.into()),
+        }
+    }
+
+    fn choice(list: Vec<ProjectSummary>, local: &ProjectIdentity) -> Option<(HostProject, bool)> {
+        match host_projects("Studio", list, local) {
+            HostProjects::Loaded {
+                selected, can_add, ..
+            } => Some((selected, can_add)),
+            _ => None,
+        }
+    }
+
+    /// DEV-2030: a host without this project offers to add it, and no longer
+    /// preselects one that has nothing to do with it.
+    #[test]
+    fn a_host_without_this_project_offers_to_add_it() {
+        let app = here(Some("host/org/app"));
+        let other = there("other", "host/org/other");
+        let add = Some((HostProject::AddThis, true));
+        assert_eq!(choice(vec![], &app), add);
+        assert_eq!(choice(vec![other.clone()], &app), add);
+        assert_eq!(
+            choice(vec![other.clone(), there("x", "host/org/app")], &app),
+            Some((HostProject::There(1), false))
+        );
+
+        let local_only = here(None);
+        assert_eq!(
+            choice(vec![other], &local_only),
+            Some((HostProject::There(0), false))
+        );
+        assert_eq!(choice(vec![], &local_only), None);
     }
 }

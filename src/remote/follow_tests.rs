@@ -110,6 +110,17 @@ impl Mac {
         allow: bool,
         dispatch: Arc<dyn RemoteDispatch>,
     ) -> Self {
+        let adds = crate::project_adds::ProjectAdds::unavailable();
+        Self::start_adding(net, name, allow, dispatch, adds).await
+    }
+
+    pub(super) async fn start_adding(
+        net: &Arc<MemNet>,
+        name: &str,
+        allow: bool,
+        dispatch: Arc<dyn RemoteDispatch>,
+        project_adds: crate::project_adds::ProjectAdds,
+    ) -> Self {
         let binder = Arc::new(MemBinder {
             net: Arc::clone(net),
             made: Mutex::default(),
@@ -121,6 +132,7 @@ impl Mac {
             ..Default::default()
         };
         let control = ControlContext {
+            project_adds,
             dispatch,
             host_name: HostName::new(Some(name.into()), || None),
             status_feed: feed.clone(),
@@ -188,7 +200,7 @@ fn host_state(laptop: &Mac, desk: &Mac) -> Option<RemoteHostState> {
 }
 
 /// Wait up to 5 s for `cond` on the laptop's view of the desk.
-async fn until(laptop: &Mac, desk: &Mac, cond: impl Fn(&RemoteHostState) -> bool) {
+pub(super) async fn until(laptop: &Mac, desk: &Mac, cond: impl Fn(&RemoteHostState) -> bool) {
     let waited = timeout(Duration::from_secs(5), async {
         loop {
             if host_state(laptop, desk).is_some_and(|h| cond(&h)) {
@@ -424,6 +436,7 @@ async fn raw_host(
         Arc::new(HostPairing::default()),
         Arc::new(AtomicBool::new(true)),
         ControlContext {
+            project_adds: crate::project_adds::ProjectAdds::unavailable(),
             dispatch: Arc::new(Unavailable),
             host_name: HostName::new(Some("Desk".into()), || None),
             status_feed: feed.clone(),
@@ -532,6 +545,7 @@ async fn a_peer_without_view_is_refused_the_feed() {
     let no_view = PeerPermissions {
         view: false,
         control: false,
+        add_projects: false,
     };
     let (_feed, _registry, mut stream, conn) = raw_host(&net, no_view).await;
     assert!(matches!(
@@ -758,6 +772,7 @@ async fn an_op_for_a_host_that_refused_the_feed_is_unreachable() {
     no_view.permissions = PeerPermissions {
         view: false,
         control: true,
+        add_projects: false,
     };
     desk.svc.registry().add_paired(no_view).unwrap();
     laptop.trust(&desk, "Desk");

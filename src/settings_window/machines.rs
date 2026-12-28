@@ -92,10 +92,26 @@ const RELAY: SettingSpec = SettingSpec {
     keywords: &["relay", "iroh", "n0", "network"],
 };
 
+const PROJECTS_FOLDER: SettingSpec = SettingSpec {
+    id: "projects-folder",
+    group: "This Mac",
+    label: "Folder for added projects",
+    help: "Where projects that a paired Mac adds here are cloned to. The other Mac can't choose \
+           the folder.",
+    key: Some("remote.projects_folder"),
+    keywords: &["add projects", "clone", "directory", "path"],
+};
+
 /// Every Machines row, in pane order (DEV-1513). The paired Macs themselves
 /// are data, drawn between the switch and pairing a new one.
-pub(super) const SETTINGS: &[SettingSpec] =
-    &[ALLOW_REMOTE, PAIR_NEW, MACHINE_NAME, MACHINE_ID, RELAY];
+pub(super) const SETTINGS: &[SettingSpec] = &[
+    ALLOW_REMOTE,
+    PAIR_NEW,
+    MACHINE_NAME,
+    MACHINE_ID,
+    PROJECTS_FOLDER,
+    RELAY,
+];
 
 /// Machine id lookup, which may hit the Keychain (and its permission prompt).
 enum IdStatus {
@@ -112,6 +128,9 @@ const PAIRING_CHILD_INDEX: usize = 1;
 pub(super) struct MachinesSection {
     name_input: Entity<TextInput>,
     relay_input: Entity<TextInput>,
+    folder_input: Entity<TextInput>,
+    /// Why the folder as typed was not saved, if it was not.
+    folder_error: Option<&'static str>,
     /// Why the relay text was not saved, if it was not.
     relay_error: Option<String>,
     id: IdStatus,
@@ -186,6 +205,33 @@ impl MachinesSection {
         })
         .detach();
 
+        let folder_input = cx.new(|cx| {
+            TextInput::new(
+                cx,
+                settings
+                    .projects_folder
+                    .as_ref()
+                    .map(|f| f.display().to_string())
+                    .unwrap_or_default(),
+                format!("~/{}", RemoteSettings::DEFAULT_PROJECTS_FOLDER),
+            )
+        });
+        cx.subscribe(&folder_input, |this, input, event: &TextInputEvent, cx| {
+            if matches!(event, TextInputEvent::Changed | TextInputEvent::Submitted) {
+                let typed = input.read(cx).text().to_string();
+                this.machines.folder_error = match RemoteSettings::parse_projects_folder(&typed) {
+                    Ok(folder) => {
+                        let action = crate::SettingsAction::UpdateProjectsFolder(folder);
+                        push(action, &this.app, cx);
+                        None
+                    }
+                    Err(e) => Some(e),
+                };
+                cx.notify();
+            }
+        })
+        .detach();
+
         // A saved value that no longer validates (hand-edited settings.json)
         // is flagged from the start, not only once the user edits it.
         let relay_error = RelayChoice::from_setting(settings.relay_url.as_deref())
@@ -206,6 +252,8 @@ impl MachinesSection {
             name_input,
             relay_input,
             relay_error,
+            folder_input,
+            folder_error: None,
             id: IdStatus::Loading,
             load_started: false,
             computer_name: None,
@@ -349,6 +397,7 @@ impl MachinesSection {
                 }
                 self.id_row()
             }
+            id if id == PROJECTS_FOLDER.id => self.folder_row(cx),
             id if id == RELAY.id => self.relay_row(cx),
             _ => return None,
         };
@@ -413,6 +462,40 @@ impl MachinesSection {
                     })
                 })),
         )
+    }
+
+    fn folder_row(&self, cx: &mut Context<SettingsWindowState>) -> SettingRow {
+        let typed = self.folder_input.read(cx).text().to_string();
+        let input = self.folder_input.clone();
+        let row = SettingRow::of(&PROJECTS_FOLDER)
+            .control(
+                div()
+                    .w(px(180.0))
+                    .flex()
+                    .child(input_frame(self.folder_input.clone())),
+            )
+            .source(Source::of(&typed.trim().is_empty(), &true, |_| {
+                format!("~/{}", RemoteSettings::DEFAULT_PROJECTS_FOLDER)
+            }))
+            .on_reset(cx.listener(move |this, _, _, cx| {
+                input.update(cx, |i, cx| i.set_text_silent("", cx));
+                this.machines.folder_error = None;
+                push(
+                    crate::SettingsAction::UpdateProjectsFolder(None),
+                    &this.app,
+                    cx,
+                );
+                cx.notify();
+            }));
+        match self.folder_error {
+            Some(why) => row.body(
+                div()
+                    .text_size(px(11.0))
+                    .text_color(theme().danger)
+                    .child(why),
+            ),
+            None => row,
+        }
     }
 
     fn relay_row(&self, cx: &mut Context<SettingsWindowState>) -> SettingRow {

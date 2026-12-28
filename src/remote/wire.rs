@@ -189,6 +189,16 @@ pub enum Frame {
     /// Host → client: the answer to request `id`. Exactly one per request.
     Response { id: u64, result: Response },
 
+    // ── adding a project (DEV-2030) ───────────────────────────────────────
+    /// Host → client: where the add of `repository` is, after a
+    /// `projects_add` for it. Sent only on a stream that asked, because an
+    /// Allele from before this ends the stream on a frame it doesn't know.
+    /// Ends with `added` or `failed`.
+    ProjectAdd {
+        repository: String,
+        update: crate::project_adds::AddUpdate,
+    },
+
     // ── screens (DEV-1165) ────────────────────────────────────────────────
     /// Client → host, on the control stream: mirror this session's screen.
     /// Needs `view`. The host answers by opening a screen stream, or with

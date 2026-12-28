@@ -197,7 +197,9 @@ pub(crate) fn handle(
         Request::ProjectsList | Request::SessionsList | Request::SessionsStatus { .. } => {
             Capability::Observe
         }
-        Request::SessionsCreate(_)
+        // Refused by the handler, whatever the connection was granted.
+        Request::ProjectsAdd(_)
+        | Request::SessionsCreate(_)
         | Request::SessionsDiscard { .. }
         | Request::SessionsInterrupt { .. } => Capability::Dispatch,
         Request::SessionsPrompt { .. } => Capability::Prompt,

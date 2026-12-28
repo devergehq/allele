@@ -25,9 +25,11 @@ use gpui::{Context, Pixels, Point};
 
 use crate::app_state::AppState;
 use crate::dispatch::protocol::{CreateRequest, ErrorCode, ProjectSummary, Request, Response};
+use crate::git::clone::CloneProgress;
 use crate::remote::follow::CallError;
 use crate::remote::peers::{PeerPermissions, TrustedPeer};
 use crate::remote::PeerId;
+use crate::remote_adds::RemoteAdd;
 use crate::sidebar::row_order::Missing;
 use crate::status_feed::client::Reachability;
 use crate::sync::identity::{resolve, Candidate};
@@ -55,6 +57,7 @@ pub(crate) struct RemoteCreate {
 #[derive(Debug)]
 pub(crate) enum RemoteSessionAction {
     Create(RemoteCreate),
+    Add(RemoteAdd),
     Interrupt {
         key: RemoteSessionKey,
         label: String,
@@ -78,12 +81,16 @@ pub(crate) struct RemoteMenu {
     pub confirming_discard: bool,
 }
 
-/// A create sent and not yet answered, drawn in its project.
+/// Something another Mac is starting and has not finished, drawn in its
+/// project: a session, or adding the project itself.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct StartingRemote {
     pub peer: PeerId,
     pub project: ProjectIdentity,
-    pub label: String,
+    /// What its row says.
+    pub text: String,
+    /// Set while the project is being added (DEV-2030).
+    adding: Option<String>,
     token: u64,
 }
 
@@ -92,6 +99,8 @@ pub(crate) struct StartingRemote {
 pub(crate) struct RemoteUi {
     pub starting: Vec<StartingRemote>,
     pub menu: Option<RemoteMenu>,
+    /// The project menu is asking which Mac to add the project to.
+    pub picking_host: bool,
     /// Sessions with a saved place that their Mac has stopped listing.
     pub missing: Missing,
     next_token: u64,
@@ -99,18 +108,59 @@ pub(crate) struct RemoteUi {
 
 impl RemoteUi {
     pub(crate) fn start(&mut self, peer: PeerId, project: ProjectIdentity, label: String) -> u64 {
+        let text = format!("Starting \u{201c}{label}\u{201d}…");
+        self.push(peer, project, text, None)
+    }
+
+    /// `label` is the session that starts once the project is there.
+    pub(crate) fn start_adding(
+        &mut self,
+        peer: PeerId,
+        project: ProjectIdentity,
+        host: &str,
+        label: Option<String>,
+    ) -> u64 {
+        let what = match label {
+            Some(label) => format!("\u{201c}{label}\u{201d}: adding to {host}"),
+            None => format!("Adding to {host}"),
+        };
+        self.push(peer, project, format!("{what}…"), Some(what))
+    }
+
+    fn push(
+        &mut self,
+        peer: PeerId,
+        project: ProjectIdentity,
+        text: String,
+        adding: Option<String>,
+    ) -> u64 {
         self.next_token += 1;
         let token = self.next_token;
         self.starting.push(StartingRemote {
             peer,
             project,
-            label,
+            text,
+            adding,
             token,
         });
         token
     }
 
-    fn finish(&mut self, token: u64) {
+    pub(crate) fn is_adding(&self, peer: PeerId, project: &ProjectIdentity) -> bool {
+        self.starting
+            .iter()
+            .any(|s| s.adding.is_some() && s.peer == peer && s.project == *project)
+    }
+
+    pub(crate) fn set_progress(&mut self, token: u64, progress: CloneProgress) {
+        if let Some(row) = self.starting.iter_mut().find(|s| s.token == token) {
+            if let Some(what) = &row.adding {
+                row.text = format!("{what}… {}", crate::remote_adds::progress_text(progress));
+            }
+        }
+    }
+
+    pub(crate) fn finish(&mut self, token: u64) {
         self.starting.retain(|s| s.token != token);
     }
 }
@@ -124,6 +174,9 @@ pub(crate) struct PickerHost {
     /// the host — it is connected, and hiding it would look like a bug — but
     /// explains why Create is unavailable.
     pub can_create: bool,
+    /// It also said that this Mac may add projects. Only for a hint: that can
+    /// have changed since, and the host decides.
+    pub can_add: bool,
 }
 
 /// The hosts the picker lists after "This Mac": every paired host whose feed
@@ -141,13 +194,14 @@ pub(crate) fn picker_hosts(
             id: p.id,
             name: p.machine_name.clone(),
             can_create: grant(p.id).is_some_and(|g| g.control),
+            can_add: grant(p.id).is_some_and(PeerPermissions::may_add_projects),
         })
         .collect()
 }
 
-/// Which of a host's projects to preselect: the same project as the one the
-/// modal was opened from ([`crate::sync::identity::resolve`]), else the first.
-pub(crate) fn default_project(projects: &[ProjectSummary], local: &ProjectIdentity) -> usize {
+/// Which of a host's projects is the one the modal was opened from
+/// ([`crate::sync::identity::resolve`]), if it has it.
+pub(crate) fn same_project(projects: &[ProjectSummary], local: &ProjectIdentity) -> Option<usize> {
     let identities: Vec<ProjectIdentity> = projects
         .iter()
         .map(|p| ProjectIdentity {
@@ -163,9 +217,7 @@ pub(crate) fn default_project(projects: &[ProjectSummary], local: &ProjectIdenti
             identity,
         })
         .collect();
-    resolve(local, &candidates)
-        .and_then(|id| projects.iter().position(|p| p.id == id))
-        .unwrap_or(0)
+    resolve(local, &candidates).and_then(|id| projects.iter().position(|p| p.id == id))
 }
 
 /// Whether a remote row offers Interrupt and Discard: the host is live and
@@ -254,18 +306,25 @@ impl AppState {
         }
     }
 
+    /// The paired Macs that are connected.
+    pub(crate) fn connected_hosts(&self) -> Vec<PickerHost> {
+        let feeds = self.remote.hosts();
+        picker_hosts(
+            &self.remote.paired(),
+            |id| feeds.get(id).map(|h| h.reachability()),
+            |id| feeds.grant(id),
+        )
+    }
+
     /// What the New Session picker offers for the project at `project_idx`.
     pub(crate) fn machine_choices(
         &self,
         project_idx: usize,
     ) -> crate::new_session_modal::MachineChoices {
-        let feeds = self.remote.hosts();
+        let project_id = self.projects.get(project_idx).map(|p| p.id.clone());
         crate::new_session_modal::MachineChoices {
-            hosts: picker_hosts(
-                &self.remote.paired(),
-                |id| feeds.get(id).map(|h| h.reachability()),
-                |id| feeds.grant(id),
-            ),
+            hosts: self.connected_hosts(),
+            project_id: project_id.unwrap_or_default(),
             remote: self.remote.clone(),
             project: self.projects.get(project_idx).map_or_else(
                 || ProjectIdentity {
@@ -284,6 +343,7 @@ impl AppState {
     ) {
         match action {
             RemoteSessionAction::Create(create) => self.create_remote_session(create, cx),
+            RemoteSessionAction::Add(add) => self.add_remote_project(add, cx),
             RemoteSessionAction::Interrupt {
                 key,
                 label,
@@ -307,7 +367,7 @@ impl AppState {
         }
     }
 
-    fn create_remote_session(&mut self, create: RemoteCreate, cx: &mut Context<Self>) {
+    pub(crate) fn create_remote_session(&mut self, create: RemoteCreate, cx: &mut Context<Self>) {
         let RemoteCreate {
             peer,
             host_name,
@@ -385,6 +445,7 @@ mod tests {
     const CONTROL: PeerPermissions = PeerPermissions {
         view: true,
         control: true,
+        add_projects: false,
     };
 
     #[test]
@@ -435,8 +496,8 @@ mod tests {
             name: name.into(),
             git_remote: None,
         };
-        assert_eq!(default_project(&list, &local("allele")), 1);
-        assert_eq!(default_project(&list, &local("elsewhere")), 0);
+        assert_eq!(same_project(&list, &local("allele")), Some(1));
+        assert_eq!(same_project(&list, &local("elsewhere")), None);
     }
 
     #[test]
@@ -456,7 +517,7 @@ mod tests {
             name: "web".into(),
             git_remote: Some("github.com/org/web".into()),
         };
-        assert_eq!(default_project(&list, &local), 1);
+        assert_eq!(same_project(&list, &local), Some(1));
     }
 
     #[test]
@@ -568,7 +629,7 @@ mod tests {
         let a = ui.start(peer(), project.clone(), "one".into());
         ui.start(peer(), project, "two".into());
         ui.finish(a);
-        let left: Vec<_> = ui.starting.iter().map(|s| s.label.as_str()).collect();
-        assert_eq!(left, ["two"]);
+        let left: Vec<_> = ui.starting.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(left, ["Starting \u{201c}two\u{201d}…"]);
     }
 }

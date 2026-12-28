@@ -1523,6 +1523,11 @@ impl AppState {
                 self.remote.set_settings(&self.user_settings.remote);
                 self.mark_settings_dirty();
             }
+            SettingsAction::UpdateProjectsFolder(folder) => {
+                *skip_refocus = true;
+                self.user_settings.remote.projects_folder = folder;
+                self.mark_settings_dirty();
+            }
             SettingsAction::SetAllowRemoteConnections(on) => {
                 *skip_refocus = true;
                 self.user_settings.remote.allow_connections = on;
@@ -1564,6 +1569,12 @@ impl AppState {
             SettingsAction::SetPeerControl { peer, allowed } => {
                 *skip_refocus = true;
                 if let Err(e) = self.remote.set_control(peer, allowed) {
+                    warn!("could not change {}'s permissions: {e}", peer.short());
+                }
+            }
+            SettingsAction::SetPeerAddProjects { peer, allowed } => {
+                *skip_refocus = true;
+                if let Err(e) = self.remote.set_add_projects(peer, allowed) {
                     warn!("could not change {}'s permissions: {e}", peer.short());
                 }
             }
@@ -1963,6 +1974,19 @@ mod tests {
         );
     }
 
+    /// Settings family (DEV-2030). The folder persists to settings.json.
+    #[gpui::test]
+    fn the_folder_for_added_projects_persists(cx: &mut TestAppContext) {
+        let fx = Fixture::new(cx);
+        let folder = Some(std::path::PathBuf::from("/Volumes/Code"));
+        let dirty = fx.dispatch(SettingsAction::UpdateProjectsFolder(folder.clone()), cx);
+        assert_eq!(dirty, (false, true));
+        fx.checkpoint(cx);
+        let saved = fx.settings.snapshot().remote;
+        assert_eq!(saved.projects_folder, folder);
+        assert_eq!(saved.resolved_projects_folder(), folder);
+    }
+
     /// Settings family (DEV-1160). The switch persists to settings.json and
     /// reaches the remote service.
     #[gpui::test]
@@ -2006,6 +2030,23 @@ mod tests {
             state.remote.registry().permissions(id).map(|p| p.control)
         });
         assert_eq!(control, Some(true));
+
+        let dirty = fx.dispatch(
+            SettingsAction::SetPeerAddProjects {
+                peer: id,
+                allowed: true,
+            },
+            cx,
+        );
+        assert_eq!(dirty, (false, false), "permissions live in peers.json");
+        let adds = fx.update(cx, |state, _w, _cx| {
+            state
+                .remote
+                .registry()
+                .permissions(id)
+                .map(|p| p.may_add_projects())
+        });
+        assert_eq!(adds, Some(true));
 
         fx.dispatch(SettingsAction::RemovePeer(id), cx);
         let gone = fx.update(cx, |state, _w, _cx| {

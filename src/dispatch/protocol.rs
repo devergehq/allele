@@ -27,6 +27,11 @@ use crate::session::{Orchestration, SessionStatus};
 pub enum Request {
     /// Registered projects a session can be created in.
     ProjectsList,
+    /// Add a project to this Mac (DEV-2030). Only a paired Mac may ask, over
+    /// its control stream, where the rights are checked and
+    /// [`crate::project_adds`] answers. Refused on `control.sock`: adding a
+    /// project is for a person, not for an agent.
+    ProjectsAdd(crate::project_adds::AddProject),
     /// Every session this allele knows about, dispatched or not.
     SessionsList,
     /// One session, by its stable allele id.
@@ -163,6 +168,11 @@ fn default_dispatch_orchestration() -> Orchestration {
 pub enum Response {
     Projects {
         projects: Vec<ProjectSummary>,
+    },
+    /// `projects_add`: it is being added, or it was there. What happens to it
+    /// follows as `project_add` frames for this repository (DEV-2030).
+    ProjectAdding {
+        repository: String,
     },
     Sessions {
         sessions: Vec<SessionSummary>,

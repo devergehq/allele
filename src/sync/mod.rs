@@ -18,6 +18,7 @@
 //! dead-code sweep flags some until then — allow it.
 #![allow(dead_code)]
 
+pub mod address;
 pub mod config;
 pub mod connect;
 pub mod crypto;

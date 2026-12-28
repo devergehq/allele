@@ -76,6 +76,7 @@ pub(crate) fn start(cx: &mut App, settings: &Settings, hooks_settings_path: Opti
             drains.conversations,
         )),
         status_feed.clone(),
+        crate::project_adds::app::start(cx, settings.remote.resolved_projects_folder()),
         {
             let shell = crate::platform::global().shell.clone();
             move || shell.computer_name()

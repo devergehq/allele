@@ -352,6 +352,11 @@ pub(crate) const SETTINGS: &[SettingDoc] = &[
         "bool",
         "Allow paired machines to connect. Off until the first pairing turns it on.",
     ),
+    doc(
+        "remote.projects_folder",
+        "path | null",
+        "Where projects that a paired machine adds here are cloned to. `null` means `~/Projects`.",
+    ),
 ];
 
 /// Every field of a project's `allele.json`. Every field is optional.

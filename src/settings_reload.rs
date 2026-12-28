@@ -250,6 +250,11 @@ pub(crate) fn side_effect_actions(old: &Settings, new: &Settings) -> Vec<Setting
             new.remote.relay_url.clone().unwrap_or_default(),
         ));
     }
+    if old.remote.projects_folder != new.remote.projects_folder {
+        actions.push(SettingsAction::UpdateProjectsFolder(
+            new.remote.projects_folder.clone(),
+        ));
+    }
     if old.remote.allow_connections != new.remote.allow_connections {
         actions.push(SettingsAction::SetAllowRemoteConnections(
             new.remote.allow_connections,
