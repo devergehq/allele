@@ -333,6 +333,22 @@ mod tests {
     }
 
     #[gpui::test]
+    fn what_others_say_is_one_line_until_opened(cx: &mut TestAppContext) {
+        let (view, cx) = window(cx);
+        let folded = |id, cx: &mut VisualTestContext| {
+            cx.read(|cx| view.read(cx).document().block(id).unwrap().collapsed)
+        };
+        assert!(!folded(36, cx), "yours");
+        assert!(folded(38, cx), "another session's");
+        view.update(cx, |view, cx| view.show_block(38, cx));
+        cx.run_until_parked();
+        assert!(!folded(38, cx), "opened by going there");
+        let name = cx.debug_bounds("prompt-38").unwrap();
+        cx.simulate_click(name.center(), Default::default());
+        assert!(folded(38, cx));
+    }
+
+    #[gpui::test]
     fn only_yours_and_real_replies_are_counted(cx: &mut TestAppContext) {
         let (view, cx) = window(cx);
         cx.read(|cx| {

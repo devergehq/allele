@@ -27,6 +27,8 @@ Changes on `master` awaiting the next tagged release.
   notification still appears.
 
 ### Changed
+- **What other agents say is one line** (DEV-2049): who sent it and how it begins. A click
+  opens it. The side panel has an Agents tab with each talk, both ways, newest first.
 - **Finished work is one line** (DEV-2048): "Worked 12m · 14 calls · 3 notes · 4 files
   changed · 1 failed" stands between your message and the reply. A click opens it.
   Work that is going on stays open, and so does what you are reading. Files that shell
