@@ -26,11 +26,12 @@ use std::ops::Range;
 use std::path::PathBuf;
 
 use gpui::{
-    actions, fill, point, prelude::*, px, relative, size, AnyElement, App, Bounds, ClipboardEntry,
-    ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler, EntityInputHandler,
-    EventEmitter, ExternalPaths, FocusHandle, Focusable, GlobalElementId, KeyDownEvent, LayoutId,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, PathPromptOptions,
-    Pixels, ShapedLine, SharedString, Style, Task, TextRun, UTF16Selection, UnderlineStyle, Window,
+    actions, fill, point, prelude::*, px, relative, size, AnyElement, App, AvailableSpace, Bounds,
+    ClipboardEntry, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler,
+    EntityInputHandler, EventEmitter, ExternalPaths, FocusHandle, Focusable, GlobalElementId,
+    KeyDownEvent, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad,
+    PathPromptOptions, Pixels, ScrollHandle, SharedString, Style, Task, TextAlign, TextRun,
+    UTF16Selection, UnderlineStyle, Window,
 };
 use tracing::warn;
 use unicode_segmentation::UnicodeSegmentation;
@@ -38,6 +39,7 @@ use uuid::Uuid;
 
 use super::attachments::{self, Attachment};
 use super::completion::{self, Asked, Choice, Command};
+use super::compose_rows::Rows;
 use super::composer_model::{AttachmentChip, AttachmentKind, AttachmentState};
 
 // ── Actions ───────────────────────────────────────────────────────
@@ -96,17 +98,6 @@ pub enum ComposeBarEvent {
     },
 }
 
-// ── Layout state (computed during paint) ──────────────────────────
-
-struct MultilineLayout {
-    /// Shaped line per content line (one entry per `\n`-separated segment).
-    lines: Vec<ShapedLine>,
-    /// Byte offset at the start of each line in `content`.
-    line_starts: Vec<usize>,
-    /// Line height in pixels (from GPUI's text system).
-    line_height: Pixels,
-}
-
 // ── View ──────────────────────────────────────────────────────────
 
 pub struct ComposeBar {
@@ -123,9 +114,15 @@ pub struct ComposeBar {
     /// Room below the box.
     clearance: f32,
     /// Layout state populated by the TextElement during paint.
-    last_layout: Option<MultilineLayout>,
+    last_layout: Option<Rows>,
     last_bounds: Option<Bounds<Pixels>>,
     is_selecting: bool,
+    scroll: ScrollHandle,
+    /// The caret, the text's length and its width when the caret was last
+    /// scrolled into view, so scrolling away by hand is left alone.
+    followed: Option<(usize, usize, Pixels)>,
+    /// How far across Up and Down aim, through shorter rows.
+    across: Option<Pixels>,
     busy: bool,
     font_size: f32,
     /// Namespaces attachment storage under `~/.allele/attachments/<session_id>/`.
@@ -172,6 +169,19 @@ struct PastedChunk {
     full_text: String,
 }
 
+impl PastedChunk {
+    fn lines(&self) -> usize {
+        self.full_text.lines().count().max(1)
+    }
+
+    fn token(&self) -> String {
+        format!("⟪paste-{}-{}⟫", self.id, self.lines())
+    }
+}
+
+/// Above and below the text in its box.
+const PADDING: Pixels = px(8.0);
+
 /// Line-count threshold at which a paste gets collapsed into a token.
 const LONG_PASTE_THRESHOLD: usize = 20;
 
@@ -199,6 +209,9 @@ impl ComposeBar {
             last_layout: None,
             last_bounds: None,
             is_selecting: false,
+            scroll: ScrollHandle::new(),
+            followed: None,
+            across: None,
             busy: false,
             font_size,
             session_id,
@@ -475,6 +488,7 @@ impl ComposeBar {
         let offset = offset.min(self.content.len());
         self.selected_range = offset..offset;
         self.selection_reversed = false;
+        self.across = None;
         cx.notify();
     }
 
@@ -489,6 +503,7 @@ impl ComposeBar {
             self.selection_reversed = !self.selection_reversed;
             self.selected_range = self.selected_range.end..self.selected_range.start;
         }
+        self.across = None;
         cx.notify();
     }
 
@@ -558,37 +573,19 @@ impl ComposeBar {
             .unwrap_or(self.content.len())
     }
 
-    /// Column (byte offset) within the current line.
-    fn col_in_line(&self, offset: usize) -> usize {
-        offset - self.line_start(offset)
-    }
+    // ── Cursor up/down ────────────────────────────────────────────
 
-    // ── Cursor up/down with column preservation ──────────────────
-
-    fn cursor_up_offset(&self) -> usize {
-        let offset = self.cursor_offset();
-        let col = self.col_in_line(offset);
-        let ls = self.line_start(offset);
-        if ls == 0 {
-            return 0;
-        }
-        let prev_line_end = ls - 1; // the \n
-        let prev_line_start = self.line_start(prev_line_end);
-        let prev_line_len = prev_line_end - prev_line_start;
-        prev_line_start + col.min(prev_line_len)
-    }
-
-    fn cursor_down_offset(&self) -> usize {
-        let offset = self.cursor_offset();
-        let col = self.col_in_line(offset);
-        let le = self.line_end(offset);
-        if le >= self.content.len() {
-            return self.content.len();
-        }
-        let next_line_start = le + 1;
-        let next_line_end = self.line_end(next_line_start);
-        let next_line_len = next_line_end - next_line_start;
-        next_line_start + col.min(next_line_len)
+    /// The offset a row up or down, and how far across to keep aiming.
+    fn a_row_away(&self, by: isize) -> (usize, Option<Pixels>) {
+        let from = self.cursor_offset();
+        let past = if by < 0 { 0 } else { self.content.len() };
+        // Typed since it was drawn: there are no rows to go by yet.
+        let rows = self.last_layout.as_ref();
+        let Some(rows) = rows.filter(|r| r.is_of(&self.content)) else {
+            return (past, None);
+        };
+        let across = self.across.unwrap_or_else(|| rows.position(from).x);
+        (rows.beside(from, across, by).unwrap_or(past), Some(across))
     }
 
     // ── Text replacement ──────────────────────────────────────────
@@ -598,6 +595,7 @@ impl ComposeBar {
         self.content.replace_range(range.clone(), new_text);
         let new_cursor = range.start + new_text.len();
         self.selected_range = new_cursor..new_cursor;
+        self.across = None;
         self.selection_reversed = false;
         self.marked_range = None;
         cx.notify();
@@ -625,16 +623,18 @@ impl ComposeBar {
         if self.choose_next(-1, cx) {
             return;
         }
-        let target = self.cursor_up_offset();
+        let (target, across) = self.a_row_away(-1);
         self.move_to(target, cx);
+        self.across = across;
     }
 
     fn cursor_down(&mut self, _: &CursorDown, _: &mut Window, cx: &mut Context<Self>) {
         if self.choose_next(1, cx) {
             return;
         }
-        let target = self.cursor_down_offset();
+        let (target, across) = self.a_row_away(1);
         self.move_to(target, cx);
+        self.across = across;
     }
 
     fn cursor_word_left(&mut self, _: &CursorWordLeft, _: &mut Window, cx: &mut Context<Self>) {
@@ -670,13 +670,15 @@ impl ComposeBar {
     }
 
     fn select_up(&mut self, _: &SelectUp, _: &mut Window, cx: &mut Context<Self>) {
-        let target = self.cursor_up_offset();
+        let (target, across) = self.a_row_away(-1);
         self.select_to(target, cx);
+        self.across = across;
     }
 
     fn select_down(&mut self, _: &SelectDown, _: &mut Window, cx: &mut Context<Self>) {
-        let target = self.cursor_down_offset();
+        let (target, across) = self.a_row_away(1);
         self.select_to(target, cx);
+        self.across = across;
     }
 
     fn select_word_left(&mut self, _: &SelectWordLeft, _: &mut Window, cx: &mut Context<Self>) {
@@ -804,11 +806,12 @@ impl ComposeBar {
             if line_count > LONG_PASTE_THRESHOLD {
                 let id = self.next_paste_id;
                 self.next_paste_id = self.next_paste_id.wrapping_add(1);
-                let token = format!("⟪paste-{id}-{line_count}⟫");
-                self.pasted_chunks.push(PastedChunk {
+                let chunk = PastedChunk {
                     id,
                     full_text: text,
-                });
+                };
+                let token = chunk.token();
+                self.pasted_chunks.push(chunk);
                 self.replace_selection(&token, cx);
             } else {
                 self.replace_selection(&text, cx);
@@ -962,30 +965,56 @@ impl ComposeBar {
         }
     }
 
+    /// Scroll the box when the caret moved out of it.
+    fn follow_caret(&mut self, caret: Bounds<Pixels>, width: Pixels, cx: &mut Context<Self>) {
+        let now = Some((self.cursor_offset(), self.content.len(), width));
+        if self.followed == now {
+            return;
+        }
+        self.followed = now;
+        let seen = self.scroll.bounds();
+        let (top, bottom) = (seen.top() + PADDING, seen.bottom() - PADDING);
+        // Not drawn yet: there is nothing to scroll.
+        if bottom <= top {
+            self.followed = None;
+            return;
+        }
+        let by = if caret.top() < top {
+            top - caret.top()
+        } else if caret.bottom() > bottom {
+            bottom - caret.bottom()
+        } else {
+            return;
+        };
+        let offset = self.scroll.offset();
+        self.scroll.set_offset(point(offset.x, offset.y + by));
+        // This frame is laid out already, so it shows in the next.
+        let this = cx.entity();
+        cx.defer(move |cx| this.update(cx, |_, cx| cx.notify()));
+    }
+
+    // ── Long pastes ───────────────────────────────────────────────
+
+    /// Put the text of a long paste in the box, in place of its token.
+    fn show_paste(&mut self, id: u32, cx: &mut Context<Self>) {
+        let Some(ix) = self.pasted_chunks.iter().position(|c| c.id == id) else {
+            return;
+        };
+        let token = self.pasted_chunks[ix].token();
+        if let Some(at) = self.content.find(&token) {
+            let chunk = self.pasted_chunks.remove(ix);
+            self.selected_range = at..at + token.len();
+            self.replace_selection(&chunk.full_text, cx);
+        }
+    }
+
     // ── Mouse helpers ─────────────────────────────────────────────
 
     fn index_for_mouse_position(&self, position: gpui::Point<Pixels>) -> usize {
-        let (Some(bounds), Some(layout)) = (self.last_bounds.as_ref(), self.last_layout.as_ref())
-        else {
-            return 0;
-        };
-        if position.y < bounds.top() {
-            return 0;
+        match (&self.last_bounds, &self.last_layout) {
+            (Some(bounds), Some(rows)) => rows.closest(position - bounds.origin),
+            _ => 0,
         }
-        if position.y > bounds.bottom() {
-            return self.content.len();
-        }
-        // Which line does y fall into?
-        let y_in = position.y - bounds.top();
-        let mut line_index = (f32::from(y_in) / f32::from(layout.line_height)).floor() as usize;
-        if line_index >= layout.lines.len() {
-            line_index = layout.lines.len().saturating_sub(1);
-        }
-        let line_start = layout.line_starts.get(line_index).copied().unwrap_or(0);
-        let line = &layout.lines[line_index];
-        let x_in = position.x - bounds.left();
-        let offset_in_line = line.closest_index_for_x(x_in);
-        line_start + offset_in_line
     }
 
     fn on_mouse_down(
@@ -1108,6 +1137,7 @@ impl EntityInputHandler for ComposeBar {
         self.content.replace_range(range.clone(), new_text);
         let new_cursor = range.start + new_text.len();
         self.selected_range = new_cursor..new_cursor;
+        self.across = None;
         self.selection_reversed = false;
         self.marked_range.take();
         cx.notify();
@@ -1152,15 +1182,8 @@ impl EntityInputHandler for ComposeBar {
         let layout = self.last_layout.as_ref()?;
         let range = self.range_from_utf16(&range_utf16);
         // Use the start of the range for the bounds (good enough for IME popup).
-        let line_index = line_index_for_offset(range.start, &layout.line_starts);
-        let line_start = layout.line_starts[line_index];
-        let line = layout.lines.get(line_index)?;
-        let x = line.x_for_index(range.start - line_start);
-        let y = layout.line_height * (line_index as f32);
-        Some(Bounds::from_corners(
-            point(bounds.left() + x, bounds.top() + y),
-            point(bounds.left() + x, bounds.top() + y + layout.line_height),
-        ))
+        let at = bounds.origin + layout.position(range.start);
+        Some(Bounds::new(at, size(px(0.0), layout.line_height)))
     }
 
     fn character_index_for_point(
@@ -1180,13 +1203,6 @@ impl Focusable for ComposeBar {
     }
 }
 
-fn line_index_for_offset(offset: usize, line_starts: &[usize]) -> usize {
-    match line_starts.binary_search(&offset) {
-        Ok(i) => i,
-        Err(i) => i.saturating_sub(1),
-    }
-}
-
 // ── Custom Element: multi-line text rendering ─────────────────────
 
 struct TextElement {
@@ -1194,9 +1210,35 @@ struct TextElement {
 }
 
 struct PrepaintState {
-    layout: MultilineLayout,
-    cursor: Option<PaintQuad>,
-    selection_rects: Vec<PaintQuad>,
+    rows: Rows,
+    cursor: PaintQuad,
+    selection: Vec<PaintQuad>,
+}
+
+impl TextElement {
+    /// What to draw: the text, or the placeholder in its place.
+    fn text(&self, window: &Window, cx: &App) -> (SharedString, Vec<TextRun>, Pixels) {
+        let input = self.input.read(cx);
+        let (text, color) = if input.content.is_empty() {
+            (input.placeholder.clone(), theme().text_secondary)
+        } else {
+            (input.content.clone().into(), theme().text_primary)
+        };
+        let style = window.text_style();
+        let run = TextRun {
+            len: text.len(),
+            font: style.font(),
+            color,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let runs = match &input.marked_range {
+            Some(marked) => build_line_runs(0, text.len(), marked, &run),
+            None => vec![run],
+        };
+        (text, runs, style.font_size.to_pixels(window.rem_size()))
+    }
 }
 
 impl IntoElement for TextElement {
@@ -1207,7 +1249,7 @@ impl IntoElement for TextElement {
 }
 
 impl Element for TextElement {
-    type RequestLayoutState = f32; // line_height
+    type RequestLayoutState = ();
     type PrepaintState = PrepaintState;
 
     fn id(&self) -> Option<ElementId> {
@@ -1224,21 +1266,21 @@ impl Element for TextElement {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
-        let input = self.input.read(cx);
-        let content = &input.content;
-        let is_placeholder = content.is_empty();
-        let line_count = if is_placeholder {
-            1
-        } else {
-            content.chars().filter(|c| *c == '\n').count() + 1
-        };
-        let line_h = window.line_height();
-        let total = line_h * (line_count as f32);
-
+        let (text, runs, font_size) = self.text(window, cx);
         let mut style = Style::default();
         style.size.width = relative(1.).into();
-        style.size.height = total.into();
-        (window.request_layout(style, [], cx), f32::from(line_h))
+        let line_height = window.line_height();
+        let id = window.request_measured_layout(style, move |known, available, window, _| {
+            let width = known.width.or(match available.width {
+                AvailableSpace::Definite(width) => Some(width),
+                _ => None,
+            });
+            let mut rows = Rows::new(text.clone(), &runs, font_size, width, window);
+            // This is asked outside the element's own text style.
+            rows.line_height = line_height;
+            size(width.unwrap_or_default(), rows.height())
+        });
+        (id, ())
     }
 
     fn prepaint(
@@ -1250,139 +1292,32 @@ impl Element for TextElement {
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
+        let (text, runs, font_size) = self.text(window, cx);
+        let rows = Rows::new(text, &runs, font_size, Some(bounds.size.width), window);
         let input = self.input.read(cx);
-        let content = input.content.clone();
-        let selected_range = input.selected_range.clone();
-        let cursor_offset = input.cursor_offset();
-        let marked_range = input.marked_range.clone();
-        let placeholder = input.placeholder.clone();
-        let style = window.text_style();
-        let line_height = window.line_height();
-
-        let is_placeholder = content.is_empty();
-        let (display_text, text_color) = if is_placeholder {
-            (placeholder.to_string(), theme().text_secondary)
+        let caret = Bounds::new(
+            bounds.origin + rows.position(input.cursor_offset()),
+            size(px(1.5), rows.line_height),
+        );
+        let selected = &input.selected_range;
+        let marked = if selected.is_empty() {
+            Vec::new()
         } else {
-            (content.clone(), theme().text_primary)
+            rows.marked(selected)
         };
-
-        // Split into lines (keep line boundaries)
-        let mut line_starts = Vec::new();
-        let mut pos = 0usize;
-        for line in display_text.split('\n') {
-            line_starts.push(pos);
-            pos += line.len() + 1; // +1 for the \n
-        }
-
-        // Shape each line.
-        let font_size = style.font_size.to_pixels(window.rem_size());
-        let mut shaped_lines = Vec::with_capacity(line_starts.len());
-        for (i, line) in display_text.split('\n').enumerate() {
-            let line_start = line_starts[i];
-            let line_len = line.len();
-            let run = TextRun {
-                len: line_len,
-                font: style.font(),
-                color: text_color,
-                background_color: None,
-                underline: None,
-                strikethrough: None,
-            };
-            // Build runs — if this line contains the marked range, underline it
-            let runs = if let Some(mr) = marked_range.as_ref() {
-                build_line_runs(line_start, line_len, mr, &run)
-            } else {
-                vec![run]
-            };
-            let shaped =
-                window
-                    .text_system()
-                    .shape_line(line.to_string().into(), font_size, &runs, None);
-            shaped_lines.push(shaped);
-        }
-
-        // For placeholder case, we only have one line of placeholder text;
-        // the content-based line_starts are the ones used for cursor mapping.
-        let content_line_starts = if is_placeholder {
-            vec![0]
-        } else {
-            let mut starts = Vec::new();
-            let mut p = 0;
-            for line in content.split('\n') {
-                starts.push(p);
-                p += line.len() + 1;
-            }
-            starts
-        };
-
-        // Compute cursor position (only when not placeholder).
-        let cursor_quad = if !is_placeholder {
-            let line_index = line_index_for_offset(cursor_offset, &content_line_starts);
-            let line_start = content_line_starts[line_index];
-            let cursor_in_line = cursor_offset - line_start;
-            let shaped = &shaped_lines[line_index];
-            let x = shaped.x_for_index(cursor_in_line);
-            let y = line_height * (line_index as f32);
-            Some(fill(
-                Bounds::new(
-                    point(bounds.left() + x, bounds.top() + y),
-                    size(px(1.5), line_height),
-                ),
-                theme().accent,
-            ))
-        } else {
-            // Placeholder — still show cursor at position 0
-            Some(fill(
-                Bounds::new(
-                    point(bounds.left(), bounds.top()),
-                    size(px(1.5), line_height),
-                ),
-                theme().accent,
-            ))
-        };
-
-        // Compute selection rectangles (one per covered line).
-        let mut selection_rects = Vec::new();
-        if !selected_range.is_empty() && !is_placeholder {
-            let start_line = line_index_for_offset(selected_range.start, &content_line_starts);
-            let end_line = line_index_for_offset(selected_range.end, &content_line_starts);
-            for li in start_line..=end_line {
-                let line_start = content_line_starts[li];
-                let line = &shaped_lines[li];
-                let (sel_start_x, sel_end_x) = if li == start_line && li == end_line {
-                    (
-                        line.x_for_index(selected_range.start - line_start),
-                        line.x_for_index(selected_range.end - line_start),
-                    )
-                } else if li == start_line {
-                    (
-                        line.x_for_index(selected_range.start - line_start),
-                        line.width + px(6.0),
-                    )
-                } else if li == end_line {
-                    (px(0.0), line.x_for_index(selected_range.end - line_start))
-                } else {
-                    (px(0.0), line.width + px(6.0))
-                };
-                let y = line_height * (li as f32);
-                selection_rects.push(fill(
-                    Bounds::from_corners(
-                        point(bounds.left() + sel_start_x, bounds.top() + y),
-                        point(bounds.left() + sel_end_x, bounds.top() + y + line_height),
-                    ),
-                    theme().selection,
-                ));
-            }
-        }
-
+        let selection = marked.into_iter().map(|(from, to)| {
+            let to = point(to, from.y + rows.line_height);
+            let edges = Bounds::from_corners(bounds.origin + from, bounds.origin + to);
+            fill(edges, theme().selection)
+        });
+        let selection = selection.collect();
+        self.input.update(cx, |input, cx| {
+            input.follow_caret(caret, bounds.size.width, cx)
+        });
         PrepaintState {
-            layout: MultilineLayout {
-                lines: shaped_lines,
-                line_starts: content_line_starts,
-                line_height,
-            },
-            cursor: cursor_quad,
-            selection_rects,
+            rows,
+            cursor: fill(caret, theme().accent),
+            selection,
         }
     }
 
@@ -1402,37 +1337,24 @@ impl Element for TextElement {
             ElementInputHandler::new(bounds, self.input.clone()),
             cx,
         );
-
-        // Paint selection backgrounds first (behind text)
-        for rect in prepaint.selection_rects.drain(..) {
-            window.paint_quad(rect);
+        // Selection backgrounds first (behind text)
+        for quad in prepaint.selection.drain(..) {
+            window.paint_quad(quad);
         }
-
-        // Paint each line of text
-        let line_height = prepaint.layout.line_height;
-        for (i, line) in prepaint.layout.lines.iter().enumerate() {
-            let y = line_height * (i as f32);
-            let origin = point(bounds.origin.x, bounds.origin.y + y);
-            line.paint(origin, line_height, gpui::TextAlign::Left, None, window, cx)
+        let rows = &prepaint.rows;
+        for (y, line) in rows.lines() {
+            let origin = bounds.origin + point(px(0.0), y);
+            line.paint(origin, rows.line_height, TextAlign::Left, None, window, cx)
                 .ok();
         }
-
-        // Paint cursor on top if focused
         if focus_handle.is_focused(window) {
-            if let Some(cursor) = prepaint.cursor.take() {
-                window.paint_quad(cursor);
-            }
+            window.paint_quad(prepaint.cursor.clone());
         }
-
-        // Update the input with the current layout + bounds so mouse handlers
-        // can map cursor/mouse positions back to character offsets.
-        let layout = MultilineLayout {
-            lines: std::mem::take(&mut prepaint.layout.lines),
-            line_starts: std::mem::take(&mut prepaint.layout.line_starts),
-            line_height: prepaint.layout.line_height,
-        };
-        self.input.update(cx, |input, _cx| {
-            input.last_layout = Some(layout);
+        // So mouse and arrow keys can find their way in it.
+        let empty = Rows::new("".into(), &[], px(1.0), None, window);
+        let rows = std::mem::replace(&mut prepaint.rows, empty);
+        self.input.update(cx, |input, _| {
+            input.last_layout = Some(rows);
             input.last_bounds = Some(bounds);
         });
     }
@@ -1499,13 +1421,15 @@ impl Render for ComposeBar {
         let text_area = gpui::div()
             .id("compose-text-area")
             .overflow_y_scroll()
+            .track_scroll(&self.scroll)
             .w_full()
             .max_h(px(max_h))
             .min_h(px(min_h))
-            .py(px(8.0))
+            .py(PADDING)
             .px(px(12.0))
             .cursor(CursorStyle::IBeam)
-            .flex()
+            // Not a flex box: that squeezes the text to its own height, and
+            // then there is nothing to scroll.
             .font_family(crate::theme::FONT_MONO)
             .text_size(px(font_size))
             .line_height(px(line_h))
@@ -1570,6 +1494,37 @@ impl Render for ComposeBar {
         if self.attachments_enabled {
             right_column = right_column.child(attach_button);
         }
+        // A long paste is a token in the text. This puts all of it there.
+        let folded = self.pasted_chunks.iter();
+        let folded = folded.filter(|c| self.content.contains(&c.token()));
+        let pastes: Vec<_> = folded
+            .map(|chunk| {
+                let id = chunk.id;
+                gpui::div()
+                    .flex()
+                    .gap(px(8.0))
+                    .px(px(12.0))
+                    .pt(px(6.0))
+                    .text_size(px(font_size - 2.0))
+                    .text_color(theme().text_secondary)
+                    .child(format!("Pasted {} lines", chunk.lines()))
+                    .child(
+                        gpui::div()
+                            .id(("compose-show-paste", id as usize))
+                            .debug_selector(|| "show-paste".to_string())
+                            .cursor(CursorStyle::PointingHand)
+                            .text_color(theme().accent)
+                            .child("Show")
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this: &mut Self, _event, _window, cx| {
+                                    this.show_paste(id, cx);
+                                    cx.stop_propagation();
+                                }),
+                            ),
+                    )
+            })
+            .collect();
         let lock = self.lock.clone().map(|reason| {
             gpui::div()
                 .id("compose-lock")
@@ -1795,6 +1750,7 @@ impl Render for ComposeBar {
                 // the multi-line text area in a shared rounded container.
                 let mut input_col = gpui::div()
                     .flex_1()
+                    .min_w_0()
                     .flex()
                     .flex_col()
                     .rounded(px(6.0))
@@ -1811,7 +1767,7 @@ impl Render for ComposeBar {
                 if let Some(lock) = lock {
                     input_col = input_col.child(lock);
                 }
-                input_col.child(text_area)
+                input_col.children(pastes).child(text_area)
             })
             .child(right_column)
     }
@@ -2002,6 +1958,153 @@ mod tests {
         });
         cx.dispatch_action(Submit);
         assert_eq!(sent.borrow().len(), 2);
+    }
+
+    /// A box in a window of its own, with the keys bound.
+    fn narrow(
+        cx: &mut gpui::TestAppContext,
+    ) -> (gpui::Entity<ComposeBar>, &mut gpui::VisualTestContext) {
+        cx.update(|cx| {
+            for command in crate::commands::COMMANDS {
+                for key in command.default_keys {
+                    cx.bind_keys([command.binding(key, command.context)]);
+                }
+            }
+        });
+        let (bar, cx) = cx.add_window_view(|_, cx| ComposeBar::new(cx, 13.0, String::new()));
+        cx.simulate_resize(size(px(400.0), px(600.0)));
+        cx.update(|window, cx| window.focus(&bar.read(cx).focus_handle.clone(), cx));
+        (bar, cx)
+    }
+
+    fn write(bar: &gpui::Entity<ComposeBar>, cx: &mut gpui::VisualTestContext, text: &str) {
+        bar.update(cx, |bar, cx| bar.replace_selection(text, cx));
+        cx.run_until_parked();
+    }
+
+    /// The caret and the box around it, in the window.
+    fn caret(
+        bar: &gpui::Entity<ComposeBar>,
+        cx: &mut gpui::VisualTestContext,
+    ) -> (gpui::Point<Pixels>, Bounds<Pixels>) {
+        bar.read_with(cx, |bar, _| {
+            let rows = bar.last_layout.as_ref().unwrap();
+            let at = bar.last_bounds.unwrap().origin + rows.position(bar.cursor_offset());
+            (at, bar.scroll.bounds())
+        })
+    }
+
+    #[gpui::test]
+    fn a_long_line_wraps_and_the_box_stops_at_eight_rows(cx: &mut gpui::TestAppContext) {
+        let (bar, cx) = narrow(cx);
+        let line = px(crate::terminal::line_height(13.0));
+        write(&bar, cx, "bread");
+        assert_eq!(caret(&bar, cx).1.size.height, line + PADDING * 2.0);
+
+        write(&bar, cx, &" bread".repeat(19));
+        let (at, seen) = caret(&bar, cx);
+        let rows = seen.size.height - PADDING * 2.0;
+        assert!(rows > line * 2.0 && rows < line * 8.0, "{rows:?}");
+        assert!(at.x < seen.right(), "{at:?} {seen:?}");
+
+        write(&bar, cx, &" bread".repeat(300));
+        let (at, seen) = caret(&bar, cx);
+        assert_eq!(seen.size.height, line * 8.0 + PADDING * 2.0);
+        assert!(at.y > seen.top() && at.y + line <= seen.bottom(), "{at:?}");
+
+        // Back at the start, and it is there to see.
+        bar.update(cx, |bar, cx| bar.move_to(0, cx));
+        cx.run_until_parked();
+        let (at, seen) = caret(&bar, cx);
+        assert!(at.y >= seen.top() && at.y + line <= seen.bottom(), "{at:?}");
+    }
+
+    #[gpui::test]
+    fn up_and_down_go_by_what_is_on_screen(cx: &mut gpui::TestAppContext) {
+        let (bar, cx) = narrow(cx);
+        write(&bar, cx, &"bread ".repeat(30));
+        write(&bar, cx, "\nrye\n");
+        write(&bar, cx, &"wheat ".repeat(30));
+        bar.update(cx, |bar, cx| bar.move_to(20, cx));
+        cx.run_until_parked();
+        let start = caret(&bar, cx).0;
+        let mut seen = vec![start];
+        let rows = bar.read_with(cx, |b, _| b.last_layout.as_ref().unwrap().height());
+        let line = px(crate::terminal::line_height(13.0));
+        let rows = (rows / line).round() as usize;
+        let (mut offsets, offset) = (Vec::new(), |b: &ComposeBar| b.cursor_offset());
+        for _ in 1..rows {
+            cx.simulate_keystrokes("down");
+            cx.run_until_parked();
+            offsets.push(bar.read_with(cx, |b, _| offset(b)));
+            seen.push(caret(&bar, cx).0);
+        }
+        assert!(offsets.windows(2).all(|w| w[0] < w[1]), "{offsets:?}");
+        // The same distance across again, after the short row between.
+        let last = seen.last().unwrap();
+        assert!((last.x - start.x).abs() < px(8.0), "{seen:?}");
+        for _ in 1..rows {
+            cx.simulate_keystrokes("up");
+            cx.run_until_parked();
+        }
+        assert_eq!(bar.read_with(cx, |b, _| offset(b)), 20);
+        cx.simulate_keystrokes("up");
+        assert_eq!(bar.read_with(cx, |b, _| offset(b)), 0);
+    }
+
+    #[gpui::test]
+    fn a_click_lands_where_it_was_made(cx: &mut gpui::TestAppContext) {
+        let (bar, cx) = narrow(cx);
+        write(&bar, cx, &"bread ".repeat(30));
+        let half = px(crate::terminal::line_height(13.0) * 0.5);
+        for offset in [0, 3, 58, 100, 131, 180] {
+            bar.update(cx, |bar, cx| bar.move_to(offset, cx));
+            cx.run_until_parked();
+            let (at, _) = caret(&bar, cx);
+            bar.update(cx, |bar, cx| bar.move_to(7, cx));
+            cx.run_until_parked();
+            cx.simulate_click(at + point(px(0.5), half), Default::default());
+            assert_eq!(bar.read_with(cx, |b, _| b.cursor_offset()), offset);
+        }
+    }
+
+    #[gpui::test]
+    fn the_caret_stays_on_the_row_it_was_put_on(cx: &mut gpui::TestAppContext) {
+        let (bar, cx) = narrow(cx);
+        write(&bar, cx, &"bread ".repeat(30));
+        bar.update(cx, |bar, cx| bar.move_to(0, cx));
+        cx.run_until_parked();
+        let (first, seen) = caret(&bar, cx);
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
+        let second = caret(&bar, cx).0;
+        assert_eq!(second.x, first.x, "the start of the second row");
+        assert!(second.y > first.y);
+
+        // Past the end of the first row, which goes on in the second.
+        let past = point(seen.right() - px(14.0), first.y + px(4.0));
+        cx.simulate_click(past, Default::default());
+        cx.run_until_parked();
+        let end = caret(&bar, cx).0;
+        assert_eq!(end.y, first.y);
+        assert!(end.x > first.x + px(200.0), "{end:?}");
+    }
+
+    #[gpui::test]
+    fn a_long_paste_can_be_shown_and_edited(cx: &mut gpui::TestAppContext) {
+        let (bar, cx) = narrow(cx);
+        let long: Vec<_> = (0..45).map(|n| format!("loaf {n}")).collect();
+        let long = long.join("\n");
+        write(&bar, cx, "See: ");
+        cx.write_to_clipboard(ClipboardItem::new_string(long.clone()));
+        bar.update_in(cx, |bar, window, cx| bar.paste(&Paste, window, cx));
+        write(&bar, cx, " ok?");
+        assert!(bar.read_with(cx, |b, _| b.content.len()) < 40);
+        let show = cx.debug_bounds("show-paste").expect("a way to see it");
+        cx.simulate_click(show.center(), Default::default());
+        let text = bar.read_with(cx, |b, _| b.content.clone());
+        assert_eq!(text, format!("See: {long} ok?"));
+        assert!(bar.read_with(cx, |b, _| b.pasted_chunks.is_empty()));
     }
 
     #[gpui::test]

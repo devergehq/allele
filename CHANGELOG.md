@@ -13,6 +13,11 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+### Fixed
+- **Long text in the message box wraps** (DEV-2015). The box grows to eight rows, then
+  scrolls with the caret, and Up and Down move by the rows on screen. "Show" puts a long
+  paste in the box in full.
+
 ## [0.25.0] - 2026-12-28
 
 ### Added
