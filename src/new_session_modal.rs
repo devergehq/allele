@@ -13,6 +13,7 @@ use crate::remote::RemoteService;
 use crate::remote_sessions::{default_project, failure_text, PickerHost, RemoteCreate};
 use crate::session::Orchestration;
 use crate::sidebar::groups::GroupNameTooLong;
+use crate::sync::ProjectIdentity;
 use crate::text_input::{TextInput, TextInputEvent};
 use crate::theme::theme;
 use gpui::*;
@@ -38,12 +39,12 @@ pub enum NewSessionModalEvent {
 }
 
 /// What the Machine picker can offer: the connected hosts, the service to ask
-/// them through, and the local project's name, which preselects the host
-/// project of the same name.
+/// them through, and the local project, which preselects the same project on
+/// the host.
 pub struct MachineChoices {
     pub hosts: Vec<PickerHost>,
     pub remote: RemoteService,
-    pub project_name: String,
+    pub project: ProjectIdentity,
 }
 
 /// Where the session will be created.
@@ -297,7 +298,7 @@ impl NewSessionModal {
             Some(h) => h.name.clone(),
             None => return,
         };
-        let local_name = self.machines.project_name.clone();
+        let local = self.machines.project.clone();
         // The user may have picked another machine while this one answered.
         let Target::Remote { host, projects } = &mut self.target else {
             return;
@@ -307,7 +308,7 @@ impl NewSessionModal {
         }
         *projects = match result {
             Ok(Response::Projects { projects: list }) if !list.is_empty() => HostProjects::Loaded {
-                selected: default_project(&list, &local_name),
+                selected: default_project(&list, &local),
                 list,
             },
             Ok(Response::Projects { .. }) => HostProjects::Failed(format!(
