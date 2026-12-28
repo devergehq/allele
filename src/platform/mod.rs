@@ -31,6 +31,7 @@ pub(crate) mod apple_notifier;
 pub(crate) mod apple_power;
 #[cfg(target_os = "macos")]
 pub(crate) mod apple_presence;
+pub(crate) mod stand_in;
 pub(crate) mod unsupported;
 
 /// APFS-style directory clone. macOS uses `clonefile(2)` for
@@ -110,27 +111,6 @@ pub(crate) trait SecretStore: Send + Sync {
 
     /// Store `secret` at `(service, account)`, replacing any previous value.
     fn store(&self, service: &str, account: &str, secret: &[u8]) -> crate::errors::Result<()>;
-}
-
-/// An in-memory stand-in for the Keychain.
-#[cfg(test)]
-#[derive(Default)]
-pub(crate) struct MemoryStore(
-    pub(crate) std::sync::Mutex<std::collections::HashMap<(String, String), Vec<u8>>>,
-);
-
-#[cfg(test)]
-impl SecretStore for MemoryStore {
-    fn load(&self, service: &str, account: &str) -> crate::errors::Result<Option<Vec<u8>>> {
-        let map = self.0.lock().unwrap();
-        Ok(map.get(&(service.into(), account.into())).cloned())
-    }
-
-    fn store(&self, service: &str, account: &str, secret: &[u8]) -> crate::errors::Result<()> {
-        let mut map = self.0.lock().unwrap();
-        map.insert((service.into(), account.into()), secret.to_vec());
-        Ok(())
-    }
 }
 
 /// Keeping the machine awake while work is running (DEV-1156).
@@ -267,7 +247,7 @@ impl Platform {
     #[cfg(test)]
     pub(crate) fn for_tests() -> Self {
         Self {
-            secrets: Arc::new(MemoryStore::default()),
+            secrets: Arc::new(stand_in::MemoryStore::default()),
             ..Self::detect()
         }
     }

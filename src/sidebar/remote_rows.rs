@@ -657,3 +657,84 @@ pub(super) fn accept_row_drops(
         },
     ))
 }
+
+#[cfg(test)]
+mod tests {
+    // Not `super::*`: that brings in `gpui::test`, which shadows `#[test]`.
+    use std::time::{Duration, SystemTime};
+
+    use gpui::{Hsla, Rgba};
+
+    use super::{row_tooltip, tag_color};
+    use crate::remote::tag::{suggest, TagColor};
+    use crate::remote::LocalIdentity;
+    use crate::session::{AttentionKind, SessionStatus};
+    use crate::sidebar::machines::{MachineLink, MachineView};
+    use crate::theme::theme;
+
+    #[test]
+    fn hovering_a_row_names_its_mac_and_says_when_it_was_last_seen() {
+        let now = SystemTime::now();
+        let mut mac = MachineView {
+            id: LocalIdentity::ephemeral().id(),
+            name: "Studio".into(),
+            tag: suggest("Studio", &[]),
+            link: MachineLink::Connected,
+            projects: Vec::new(),
+        };
+        assert!(row_tooltip(&mac, now).starts_with("On Studio"));
+        mac.link = MachineLink::Unreachable {
+            last_seen: now - Duration::from_secs(5 * 60),
+        };
+        assert_eq!(
+            row_tooltip(&mac, now),
+            "On Studio \u{b7} unreachable \u{b7} last seen 5m ago"
+        );
+    }
+
+    fn parts(color: Hsla) -> [f32; 3] {
+        let c = Rgba::from(color);
+        [c.r, c.g, c.b]
+    }
+
+    /// WCAG relative luminance.
+    fn luminance(color: Hsla) -> f32 {
+        let [r, g, b] = parts(color).map(|v| {
+            if v <= 0.04045 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        });
+        0.2126 * r + 0.7152 * g + 0.0722 * b
+    }
+
+    #[test]
+    fn a_tag_can_be_read_and_never_looks_like_a_status() {
+        let statuses = [
+            SessionStatus::Running,
+            SessionStatus::Idle,
+            SessionStatus::Done,
+            SessionStatus::Suspended,
+            SessionStatus::AwaitingInput,
+            SessionStatus::ResponseReady,
+        ]
+        .map(|s| s.color());
+        let attention = [
+            AttentionKind::Permission,
+            AttentionKind::Question,
+            AttentionKind::Idle,
+        ]
+        .map(|k| k.color());
+        for tag in TagColor::ALL {
+            let color = tag_color(tag);
+            let contrast = (luminance(color) + 0.05) / (luminance(theme().text_on_accent) + 0.05);
+            assert!(contrast >= 4.5, "{}: {contrast}", tag.name());
+            for status in statuses.iter().chain(&attention) {
+                let (a, b) = (parts(color), parts(*status));
+                let apart = a.iter().zip(b).map(|(x, y)| (x - y).powi(2)).sum::<f32>();
+                assert!(apart.sqrt() > 0.15, "{} is close to {b:?}", tag.name());
+            }
+        }
+    }
+}

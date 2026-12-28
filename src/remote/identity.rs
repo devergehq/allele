@@ -137,7 +137,7 @@ pub fn resolve_machine_name(setting: Option<&str>, computer_name: Option<String>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::platform::MemoryStore;
+    use crate::platform::stand_in::MemoryStore;
 
     #[test]
     fn identity_is_stable_across_restarts() {
