@@ -18,6 +18,13 @@ pub struct Ask {
     pub text: String,
 }
 
+impl Ask {
+    /// Whether it is put as a question, and not as "that waits for you".
+    pub fn is_question(&self) -> bool {
+        is_question(&self.text)
+    }
+}
+
 /// What one reply asks.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Read {
@@ -117,6 +124,11 @@ impl Asks {
 
     pub fn open(&self) -> &[Ask] {
         &self.open
+    }
+
+    /// What the reply in `block` asked and is still open.
+    pub fn of(&self, block: BlockId) -> impl Iterator<Item = &Ask> {
+        self.open.iter().filter(move |ask| ask.block == block)
     }
 
     pub fn offers(&self) -> &[String] {
