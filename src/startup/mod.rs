@@ -8,4 +8,5 @@
 
 pub(crate) mod actions;
 pub(crate) mod pollers;
+pub(crate) mod project_remotes;
 pub(crate) mod window;
