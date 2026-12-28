@@ -13,7 +13,30 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+### Added
+- **A Time view in the Session tab's side panel** (DEV-1919). It lists what is worth going
+  back to, newest first and with the time: your messages, the questions Claude asked and
+  your answers, commits, pull requests, test runs, and notices from the Floor that led to
+  something. Click one to go to it in the conversation. It works for a session on another
+  Mac too. The panel still opens on Now.
+
+## [0.27.0] - 2026-12-28
+
+### Added
+- **"Needs you" lists everything Claude asked you** (DEV-2047), not only a question at the
+  very end of its last reply. It stays while other agents write, until you answer or
+  dismiss it, and comes back when Claude says it is still open. A click goes to the
+  reply. An answer Claude offers, such as "yes to both", goes in the message box.
+- **Your own messages are easy to find** (DEV-2046). The one whose answer you are reading
+  stays in a line at the top, and a click goes back to it. Each has a blue mark in the
+  scroll bar and shows when you sent it. ⌥↑ and ⌥↓ go to the one before and after.
+
 ### Changed
+- **Above the conversation: "Your messages", "Replies" and "Failed"** (DEV-2046), in place
+  of phases, decisions, outcomes, errors and files. A click goes to the one before.
+- **A reply from Claude looks different from a note on the way** (DEV-2045). Each reply has
+  "Claude" above it, also when notes came first. What it says between two tool calls is
+  quieter and has no name.
 - **The conversation shows less that tells you nothing** (DEV-2044). A message that waits
   for Claude has a line only until it is delivered, and only when it is yours. The line
   "Classification: …" is not shown. Blue now means you, so tool names are no longer blue.
@@ -999,7 +1022,8 @@ merge batch. Core proof-of-concept complete and runnable.
   browser with merge/delete actions.
 - Per-session drawer terminal panel and auto-naming of sessions from the first prompt.
 
-[Unreleased]: https://github.com/devergehq/allele/compare/v0.26.0...HEAD
+[Unreleased]: https://github.com/devergehq/allele/compare/v0.27.0...HEAD
+[0.27.0]: https://github.com/devergehq/allele/compare/v0.26.0...v0.27.0
 [0.26.0]: https://github.com/devergehq/allele/compare/v0.25.0...v0.26.0
 [0.25.0]: https://github.com/devergehq/allele/compare/v0.24.0...v0.25.0
 [0.24.0]: https://github.com/devergehq/allele/compare/v0.23.0...v0.24.0

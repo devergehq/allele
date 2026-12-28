@@ -283,6 +283,7 @@ impl StreamParser {
 
     fn handle_assistant(&mut self, msg: AssistantMessage) -> ParsedLine {
         let parent = msg.parent_tool_use_id;
+        let said = Said::of(msg.message.stop_reason.as_deref());
         let mut events = Vec::new();
         let mut diagnostics = Vec::new();
         let mut fell_back = false;
@@ -312,6 +313,7 @@ impl StreamParser {
                     if !text.is_empty() {
                         events.push(RichEvent::TextBlock {
                             text,
+                            said,
                             parent_agent_id: parent.clone(),
                         });
                     }
@@ -863,6 +865,25 @@ mod tests {
                 assert_eq!(link.as_deref(), Some("https://claude.ai/code/artifact/x"));
             }
             other => panic!("expected one Artifact notice, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn why_a_message_ended_tells_a_reply_from_a_note() {
+        for (reason, expected) in [
+            ("\"tool_use\"", Said::Note),
+            ("\"end_turn\"", Said::Reply),
+            ("\"stop_sequence\"", Said::Reply),
+            ("null", Said::Unknown),
+            ("\"something_new\"", Said::Unknown),
+        ] {
+            let line = format!(
+                r#"{{"type":"assistant","message":{{"content":[{{"type":"text","text":"hi"}}],"stop_reason":{reason}}}}}"#
+            );
+            match &StreamParser::new().feed_line(&line)[..] {
+                [RichEvent::TextBlock { said, .. }] => assert_eq!(*said, expected, "{reason}"),
+                other => panic!("{other:?}"),
+            }
         }
     }
 

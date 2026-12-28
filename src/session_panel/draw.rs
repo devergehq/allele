@@ -8,9 +8,12 @@ use gpui::*;
 use super::facts::{OpenMenu, PanelFacts};
 use super::made::{Opens, Row, Tone};
 use super::{floor, now, WIDTH};
-use crate::catch_up::facts::{TerminalAsk, WantsNow};
+use crate::catch_up::facts::{clock_time, day_name, TerminalAsk, WantsNow};
 use crate::decisions::{ago, Decision};
+use crate::rich::asks::Asks;
+use crate::rich::compose_bar::ComposeBar;
 use crate::rich::document::{BlockId, FloorNotice};
+use crate::rich::milestones::{Milestone, What};
 use crate::rich::RichView;
 use crate::text_input::TextInput;
 use crate::theme::{theme, FONT_UI};
@@ -21,11 +24,15 @@ const FEW: usize = 8;
 /// The same for the session's own posts, which are longer.
 const FEW_POSTS: usize = 3;
 
+/// The same for milestones.
+const FEW_MILESTONES: usize = 40;
+
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub(super) enum View {
+pub(crate) enum View {
     #[default]
     Now,
     Floor,
+    Time,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -36,13 +43,28 @@ pub(super) struct Unfolded {
     all: bool,
     /// Whether all the posts that were fetched are listed.
     posts: bool,
+    /// Whether the older of many open questions are listed.
+    asked: bool,
+    /// Whether all milestones are listed.
+    milestones: bool,
 }
 
 /// What the user is looking at in the panel.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Ui {
-    pub(super) view: View,
+    pub(crate) view: View,
     pub(super) unfolded: Unfolded,
+}
+
+impl Ui {
+    /// The panel came on screen, or shows another session. Time is a view you
+    /// choose each time.
+    pub(crate) fn opened(&mut self) {
+        self.unfolded = Unfolded::default();
+        if self.view == View::Time {
+            self.view = View::Now;
+        }
+    }
 }
 
 pub(crate) enum Edit {
@@ -60,6 +82,8 @@ pub(crate) trait PanelHost: Sized + 'static {
 
     fn ui(&mut self) -> &mut Ui;
     fn conversation(&self) -> Option<Entity<RichView>>;
+    /// Where a message to the session is written.
+    fn message_box(&self, cx: &App) -> Option<Entity<ComposeBar>>;
     /// Answer the permission prompt it waits on.
     fn allow(&mut self, allow: bool, cx: &mut Context<Self>);
     /// Pick an option of the menu Claude has open.
@@ -103,18 +127,30 @@ pub(crate) fn render_panel<V: PanelHost>(shown: Shown, cx: &mut Context<V>) -> A
 
     let made = facts.made.as_ref();
     let view = shown.conversation;
-    if matches!(wants, WantsNow::Nothing { .. }) {
-        let open = view.as_ref().and_then(|view| view.read(cx).open_question());
-        asks.extend(open.map(|question| {
-            let ask = needs_you(None).child(asked_for(question));
-            ask.into_any_element()
-        }));
-    }
+    // Also while it works: a message from another agent answers nothing.
+    let asked = view.as_ref().map(|view| view.read(cx).asks());
+    let asked = asked.filter(|asked| !asked.open().is_empty());
+    asks.extend(asked.map(|asked| render_asked(&asked, shown.ui.unfolded.asked, cannot, cx)));
     let told = view.as_ref().map(|view| view.read(cx).floor_came());
     let line = made.and_then(|made| floor::line(&told.unwrap_or_default(), &made.posts));
     // Until the Floor has answered for this session, stay where the user is.
     let on_floor = shown.ui.view == View::Floor && (line.is_some() || made.is_none());
-    let tabs = (on_floor || line.is_some()).then(|| render_tabs(on_floor, cx));
+    let on_time = shown.ui.view == View::Time && view.is_some();
+    let on = match (on_floor, on_time) {
+        (true, _) => View::Floor,
+        (_, true) => View::Time,
+        _ => View::Now,
+    };
+    let floor = on_floor || line.is_some();
+    let tabs = view.is_some().then(|| render_tabs(on, floor, cx));
+    if let Some(view) = view.as_ref().filter(|_| on_time) {
+        let milestones = view.read(cx).milestones();
+        return panel()
+            .children(tabs)
+            .children(asks)
+            .child(render_time(&milestones, shown.ui.unfolded.milestones, cx))
+            .into_any_element();
+    }
     if on_floor {
         let notices = view.map(|view| view.read(cx).floor_notices());
         let posts = made.map(|made| made.posts.clone());
@@ -179,16 +215,17 @@ fn panel() -> Stateful<Div> {
         .text_size(px(12.0))
 }
 
-fn render_tabs<V: PanelHost>(on_floor: bool, cx: &mut Context<V>) -> AnyElement {
-    let tab = |id, label, view: View, on: bool, cx: &mut Context<V>| {
+fn render_tabs<V: PanelHost>(on: View, floor: bool, cx: &mut Context<V>) -> AnyElement {
+    let tab = |id, label, view: View, cx: &mut Context<V>| {
         link(id, label, cx, move |this, _w, cx| {
             this.ui().view = view;
             cx.notify();
         })
+        .debug_selector(move || id.into())
         .px(px(8.0))
         .py(px(4.0))
         .rounded(px(6.0))
-        .when(on, |d| {
+        .when(on == view, |d| {
             d.bg(theme().bg_raised).text_color(theme().text_primary)
         })
     };
@@ -201,9 +238,157 @@ fn render_tabs<V: PanelHost>(on_floor: bool, cx: &mut Context<V>) -> AnyElement 
         .gap(px(4.0))
         .border_b_1()
         .border_color(theme().border_subtle)
-        .child(tab("panel-tab-now", "Now", View::Now, !on_floor, cx))
-        .child(tab("panel-tab-floor", "Floor", View::Floor, on_floor, cx))
+        .child(tab("panel-tab-now", "Now", View::Now, cx))
+        .children(floor.then(|| tab("panel-tab-floor", "Floor", View::Floor, cx)))
+        .child(tab("panel-tab-time", "Time", View::Time, cx))
         .into_any_element()
+}
+
+/// The milestones, newest at the top, along a line.
+fn render_time<V: PanelHost>(
+    milestones: &[Milestone],
+    all: bool,
+    cx: &mut Context<V>,
+) -> AnyElement {
+    if milestones.is_empty() {
+        let none = wrapped("Nothing to go back to yet.".into(), theme().text_dim);
+        return section().child(none).into_any_element();
+    }
+    let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let unix = unix.map_or(0, |d| d.as_secs());
+    let few = if all {
+        milestones.len()
+    } else {
+        FEW_MILESTONES
+    };
+    let hidden = milestones.len().saturating_sub(few);
+    let mut day = None;
+    let mut rows: Vec<AnyElement> = Vec::new();
+    for (ix, milestone) in milestones.iter().take(few).enumerate() {
+        let on = milestone.at.and_then(|at| day_name(at, unix));
+        if on.is_some() && on != day {
+            let name = on.clone().unwrap_or_default();
+            let head = div().text_size(px(11.0)).text_color(theme().text_dim);
+            rows.push(
+                head.py(px(6.0))
+                    .when(ix > 0, |d| d.pt(px(12.0)))
+                    .child(name)
+                    .into_any_element(),
+            );
+            day = on;
+        }
+        rows.push(render_milestone(ix, milestone, cx));
+    }
+    let more = (hidden > 0).then(|| {
+        let label = format!("Show {hidden} more");
+        link("panel-time-more", label, cx, |this: &mut V, _w, cx| {
+            this.ui().unfolded.milestones = true;
+            cx.notify();
+        })
+        .pt(px(8.0))
+        .text_color(theme().accent)
+    });
+    section()
+        .gap(px(0.0))
+        .children(rows)
+        .children(more)
+        .into_any_element()
+}
+
+fn render_milestone<V: PanelHost>(
+    ix: usize,
+    milestone: &Milestone,
+    cx: &mut Context<V>,
+) -> AnyElement {
+    let (text, colour) = milestone_text(&milestone.what);
+    let id = milestone.id;
+    let answer = match &milestone.what {
+        What::Question { answer, .. } => answer.as_ref(),
+        _ => None,
+    };
+    let line = div()
+        .flex_shrink_0()
+        .w(px(9.0))
+        .flex()
+        .flex_col()
+        .items_center()
+        .child(div().h(px(5.0)).w(px(1.0)).bg(theme().border_default))
+        .child(div().size(px(7.0)).rounded_full().bg(colour))
+        .child(div().flex_1().w(px(1.0)).bg(theme().border_default));
+    div()
+        .id(("panel-milestone", ix))
+        .debug_selector(move || format!("milestone-{ix}"))
+        .w_full()
+        .flex()
+        .flex_row()
+        .gap(px(9.0))
+        .cursor_pointer()
+        .hover(|s| s.bg(theme().bg_hover))
+        .child(
+            div()
+                .flex_shrink_0()
+                .w(px(52.0))
+                .text_size(px(11.0))
+                .text_color(theme().text_dim)
+                .children(milestone.at.map(clock_time)),
+        )
+        .child(line)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .pb(px(12.0))
+                .child(wrapped(text, theme().text_primary))
+                .children(answer.map(|answer| {
+                    let answer = format!("You: {}", floor::short(answer));
+                    wrapped(answer, theme().text_secondary)
+                })),
+        )
+        .on_click(cx.listener(move |this: &mut V, _e, _w, cx| {
+            if let Some(view) = this.conversation() {
+                view.update(cx, |view, cx| view.show_from_top(id, cx));
+            }
+        }))
+        .into_any_element()
+}
+
+/// What a milestone says, and the colour of its dot.
+fn milestone_text(what: &What) -> (String, Hsla) {
+    let s = |n: u64| if n == 1 { "" } else { "s" };
+    match what {
+        What::Prompt(text) => (format!("You: {}", floor::short(text)), theme().accent),
+        What::Brief(text) => (format!("Started: {}", floor::short(text)), theme().accent),
+        What::Question { text, .. } => {
+            let text = format!("Asked you: {}", floor::short(text));
+            (text, theme().attention)
+        }
+        What::Commit(Some(subject)) => {
+            let text = format!("Commit: {}", floor::short(subject));
+            (text, theme().success)
+        }
+        What::Commit(None) => ("Commit".to_string(), theme().success),
+        What::PullRequest(name) => {
+            let number = name.rsplit_once('#').map(|(_, number)| number);
+            let text = match number {
+                Some(number) => format!("Pull request {number}"),
+                None => "Pull request".to_string(),
+            };
+            (text, theme().success)
+        }
+        What::Tests { passed, failed: 0 } => {
+            let text = format!("{passed} test{} passed", s(*passed));
+            (text, theme().success)
+        }
+        What::Tests { passed, failed } => {
+            let all = passed + failed;
+            let text = format!("{failed} of {all} test{} failed", s(all));
+            (text, theme().danger)
+        }
+        What::Floor(notice) => {
+            let text = floor::short(&floor::gist(notice));
+            (format!("From the Floor: {text}"), theme().teal)
+        }
+    }
 }
 
 /// Quiet on purpose: the Floor never asks the user for anything.
@@ -683,6 +868,111 @@ fn render_menu<V: PanelHost>(
         .into_any_element()
 }
 
+/// How many questions are listed before the older ones fold.
+const ASKED: usize = 6;
+
+/// What Claude asked in its replies (DEV-2047). A click on one goes to the
+/// reply, and a click on an answer it offers writes that in the message box.
+fn render_asked<V: PanelHost>(
+    asked: &Asks,
+    all: bool,
+    cannot: Option<&str>,
+    cx: &mut Context<V>,
+) -> AnyElement {
+    let count = asked.open().len();
+    // The newest matter most, and the rest of the panel needs its room.
+    let hidden = if all { 0 } else { count.saturating_sub(ASKED) };
+    let earlier = (hidden > 0).then(|| {
+        let label = format!("Show {hidden} earlier");
+        link("panel-asked-earlier", label, cx, |this: &mut V, _w, cx| {
+            this.ui().unfolded.asked = true;
+            cx.notify();
+        })
+        .debug_selector(|| "asked-earlier".into())
+        .text_color(theme().accent)
+    });
+    let rows = asked
+        .open()
+        .iter()
+        .enumerate()
+        .skip(hidden)
+        .map(|(ix, ask)| {
+            let (block, dismissed) = (ask.block, ask.clone());
+            div()
+                .w_full()
+                .flex()
+                .flex_row()
+                .items_start()
+                .gap(px(6.0))
+                .children((count > 1).then(|| {
+                    div()
+                        .flex_shrink_0()
+                        .text_size(px(13.0))
+                        .text_color(theme().attention)
+                        .child(format!("{}.", ix + 1))
+                }))
+                .child(
+                    asked_for(ask.text.clone())
+                        .id(("panel-asked", ix))
+                        .debug_selector(move || format!("asked-{ix}"))
+                        .flex_1()
+                        .cursor_pointer()
+                        .hover(|s| s.underline())
+                        .on_click(cx.listener(move |this: &mut V, _e, _w, cx| {
+                            if let Some(view) = this.conversation() {
+                                view.update(cx, |view, cx| view.show_from_top(block, cx));
+                            }
+                        })),
+                )
+                .child(
+                    div()
+                        .id(("panel-asked-dismiss", ix))
+                        .debug_selector(move || format!("asked-dismiss-{ix}"))
+                        .flex_shrink_0()
+                        .px(px(4.0))
+                        .rounded(px(4.0))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(theme().bg_hover))
+                        .text_color(theme().text_secondary)
+                        .child("✕")
+                        .on_click(cx.listener(move |this: &mut V, _e, _w, cx| {
+                            if let Some(view) = this.conversation() {
+                                view.update(cx, |view, cx| view.dismiss_ask(&dismissed, cx));
+                                cx.notify();
+                            }
+                        })),
+                )
+        });
+    let rows: Vec<_> = rows.collect();
+    let offers = asked.offers().iter().filter(|_| cannot.is_none());
+    let offers = offers.enumerate().map(|(ix, offer)| {
+        let text = offer.clone();
+        button(("panel-offer", ix), format!("Answer “{offer}”"), true)
+            .debug_selector(move || format!("offer-{ix}"))
+            .on_click(cx.listener(move |this: &mut V, _e, window, cx| {
+                if let Some(bar) = this.message_box(cx) {
+                    bar.update(cx, |bar, cx| bar.write_answer(&text, window, cx));
+                }
+            }))
+    });
+    let offers: Vec<_> = offers.collect();
+    needs_you((count > 1).then(|| format!("{count} open")))
+        .children(earlier)
+        .children(rows)
+        .when(!offers.is_empty(), |ask| {
+            ask.child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(px(6.0))
+                    .children(offers),
+            )
+        })
+        .into_any_element()
+}
+
 fn render_question<V: PanelHost>(
     question: &Decision,
     cannot: Option<&str>,
@@ -761,4 +1051,195 @@ fn render_row<V: PanelHost>(ix: usize, row: Row, cx: &mut Context<V>) -> AnyElem
                 )
         })
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{
+        px, size, AppContext as _, Context, Entity, IntoElement, Modifiers, Render, TestAppContext,
+        VisualTestContext, Window,
+    };
+
+    use super::{
+        milestone_text, render_panel, ComposeBar, Opens, PanelHost, RichView, Shown, Ui, View, What,
+    };
+    use crate::rich::Conversation;
+    use crate::settings::AgentKind;
+    use crate::stream::{RichEvent, Said};
+
+    struct Host {
+        ui: Ui,
+        rich: Entity<RichView>,
+        cannot: Option<String>,
+    }
+
+    impl PanelHost for Host {
+        const TERMINAL: &'static str = "here";
+        const EDITS_PURPOSE: bool = false;
+        fn ui(&mut self) -> &mut Ui {
+            &mut self.ui
+        }
+        fn conversation(&self) -> Option<Entity<RichView>> {
+            Some(self.rich.clone())
+        }
+        fn message_box(&self, cx: &gpui::App) -> Option<Entity<ComposeBar>> {
+            Some(self.rich.read(cx).compose_bar().clone())
+        }
+        fn allow(&mut self, _: bool, _: &mut Context<Self>) {}
+        fn pick(&mut self, _: u64, _: usize, _: &mut Window, _: &mut Context<Self>) {}
+        fn answer_question(&mut self, _: &str, _: usize, _: &mut Context<Self>) {}
+        fn open_terminal(&mut self, _: &mut Window, _: &mut Context<Self>) {}
+        fn open_made(&mut self, _: &Opens, _: &mut Context<Self>) {}
+    }
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let shown = Shown {
+                facts: &Default::default(),
+                wants: &Default::default(),
+                conversation: Some(self.rich.clone()),
+                ui: self.ui,
+                cannot: self.cannot.clone(),
+                files: None,
+                typing: None,
+            };
+            render_panel(shown, cx)
+        }
+    }
+
+    fn host<'a>(
+        replies: &[String],
+        cannot: Option<&str>,
+        cx: &'a mut TestAppContext,
+    ) -> (Entity<Host>, &'a mut VisualTestContext) {
+        let cannot = cannot.map(str::to_string);
+        let (host, cx) = cx.add_window_view(|_, cx| Host {
+            ui: Ui::default(),
+            rich: cx.new(|cx| {
+                RichView::new(cx, "s".into(), 13.0, Default::default(), AgentKind::Claude)
+            }),
+            cannot,
+        });
+        let mut c = Conversation::new(Default::default());
+        c.push_user_prompt("bake".into());
+        for text in replies {
+            c.apply_event(RichEvent::TextBlock {
+                text: text.clone(),
+                said: Said::Reply,
+                parent_agent_id: None,
+            });
+            c.push_user_prompt(crate::stream::Prompt {
+                sender: crate::stream::Sender::Floor,
+                ..crate::stream::Prompt::from("news")
+            });
+        }
+        host.update(cx, |host, cx| {
+            host.rich.update(cx, |view, cx| view.replace(c, None, cx));
+            cx.notify();
+        });
+        cx.simulate_resize(size(px(300.0), px(900.0)));
+        cx.run_until_parked();
+        (host, cx)
+    }
+
+    fn click(what: &'static str, cx: &mut VisualTestContext) {
+        let at = cx.debug_bounds(what).unwrap_or_else(|| panic!("{what}"));
+        cx.simulate_click(at.center(), Modifiers::default());
+        cx.run_until_parked();
+    }
+
+    fn open(host: &Entity<Host>, cx: &mut VisualTestContext) -> usize {
+        cx.read(|cx| host.read(cx).rich.read(cx).asks().open().len())
+    }
+
+    #[gpui::test]
+    fn an_offered_answer_is_written_below_your_unsent_words(cx: &mut TestAppContext) {
+        let reply = "May I slice it? Shall I clean the oven? Just write \"yes to both\".";
+        let (host, cx) = host(&[reply.into()], None, cx);
+        let bar = cx.read(|cx| host.read(cx).rich.read(cx).compose_bar().clone());
+        bar.update(cx, |bar, cx| bar.restore("Thin slices.", cx));
+        click("offer-0", cx);
+        let written = cx.read(|cx| bar.read(cx).unsent().0);
+        assert_eq!(written, "Thin slices.\nyes to both");
+        assert_eq!(open(&host, cx), 2, "open until it is sent");
+    }
+
+    #[gpui::test]
+    fn a_question_leads_to_its_reply_and_can_be_dismissed(cx: &mut TestAppContext) {
+        let replies = [
+            "May I slice it?".to_string(),
+            "Shall I buy flour?".to_string(),
+        ];
+        let (host, cx) = host(&replies, None, cx);
+        click("asked-1", cx);
+        let went = cx.read(|cx| host.read(cx).rich.read(cx).last_jump());
+        assert_eq!(went, Some(3), "the second reply");
+        click("asked-dismiss-0", cx);
+        assert_eq!(open(&host, cx), 1);
+    }
+
+    #[gpui::test]
+    fn of_many_questions_the_older_ones_fold(cx: &mut TestAppContext) {
+        let ask = |n| format!("May I slice loaf {n}{n}{n}{n}?");
+        let replies: Vec<_> = (1..=8).map(ask).collect();
+        let (host, cx) = host(&replies, None, cx);
+        assert_eq!(open(&host, cx), 8);
+        assert!(cx.debug_bounds("asked-1").is_none() && cx.debug_bounds("asked-7").is_some());
+        click("asked-earlier", cx);
+        assert!(cx.debug_bounds("asked-0").is_some());
+    }
+
+    #[gpui::test]
+    fn what_cannot_be_answered_here_is_still_listed(cx: &mut TestAppContext) {
+        let reply = "May I slice it? Just write \"yes\".";
+        let (_host, cx) = host(&[reply.into()], Some("View only."), cx);
+        assert!(cx.debug_bounds("offer-0").is_none());
+        assert!(cx.debug_bounds("asked-0").is_some());
+    }
+
+    #[gpui::test]
+    fn a_click_on_a_milestone_goes_to_it(cx: &mut TestAppContext) {
+        let replies = ["May I slice it?".to_string(), "Sliced.".to_string()];
+        let (host, cx) = host(&replies, None, cx);
+        let went = |cx: &VisualTestContext| {
+            cx.read(|cx| {
+                let view = host.read(cx).rich.read(cx);
+                (view.last_jump(), view.top_block())
+            })
+        };
+        click("panel-tab-time", cx);
+        // Newest first: the question, then the prompt that started it.
+        click("milestone-0", cx);
+        assert_eq!(went(cx), (Some(1), Some(1)));
+        click("milestone-1", cx);
+        assert_eq!(went(cx), (Some(0), Some(0)));
+        assert!(cx.debug_bounds("milestone-2").is_none());
+    }
+
+    #[test]
+    fn it_never_opens_on_time() {
+        let mut ui = Ui::default();
+        assert_eq!(ui.view, View::Now);
+        ui.view = View::Time;
+        ui.unfolded.milestones = true;
+        ui.opened();
+        assert_eq!(ui, Ui::default());
+        ui.view = View::Floor;
+        ui.opened();
+        assert_eq!(ui.view, View::Floor, "stays, as before");
+    }
+
+    #[test]
+    fn milestones_say_what_happened() {
+        let said = |what| milestone_text(&what).0;
+        let tests = |passed, failed| said(What::Tests { passed, failed });
+        assert_eq!(tests(1, 0), "1 test passed");
+        assert_eq!(tests(20, 3), "3 of 23 tests failed");
+        let pull = What::PullRequest("pull request o/r#12".into());
+        assert_eq!(said(pull), "Pull request 12");
+        assert_eq!(said(What::Commit(None)), "Commit");
+        let notice = "[From the Floor]\n#7 bread: \"The oven is hot\"";
+        let notice = What::Floor(notice.into());
+        assert_eq!(said(notice), "From the Floor: The oven is hot");
+    }
 }

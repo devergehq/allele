@@ -21,7 +21,7 @@
 //! be unit-tested against representative sessions.
 
 use crate::rich::locus_status::{FrameOutcome, Stage, StatusFrame, StatusTracker};
-use crate::stream::RichEvent;
+use crate::stream::{RichEvent, Said};
 
 /// Where the stage shown for an event came from.
 ///
@@ -245,9 +245,13 @@ impl NarrativeProjector {
     pub fn on_event(&mut self, event: &RichEvent) -> Annotation {
         let agent = event_agent(event);
         let role = match event {
-            RichEvent::TextBlock { text, .. } | RichEvent::TextDelta { text, .. } => {
-                self.classify_text(text)
-            }
+            RichEvent::TextBlock { text, said, .. } => match self.classify_text(text) {
+                role @ NarrativeRole::PhaseHeader(_) => role,
+                // "I'll look at…" on the way to a command decides nothing.
+                _ if *said == Said::Note => NarrativeRole::Reasoning,
+                role => role,
+            },
+            RichEvent::TextDelta { text, .. } => self.classify_text(text),
             RichEvent::ThinkingBlock { .. } => NarrativeRole::Reasoning,
             RichEvent::ToolUse { .. }
             | RichEvent::ToolResult { .. }
@@ -465,6 +469,7 @@ mod tests {
     fn text(s: &str) -> RichEvent {
         RichEvent::TextBlock {
             text: s.to_string(),
+            said: Default::default(),
             parent_agent_id: None,
         }
     }
