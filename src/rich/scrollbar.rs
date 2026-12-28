@@ -126,9 +126,30 @@ impl Drag {
     }
 }
 
+/// How near a mark a click goes to it.
+const NEAR: Pixels = px(4.0);
+
+/// Where the block at `ix` is marked: the middle of the handle, once that
+/// block is at the top. Without how many blocks are shown, which changes all
+/// the time and would make the marks tremble.
+fn mark(track: Bounds<Pixels>, ix: usize, count: usize) -> Pixels {
+    let place = ix as f32 / count.max(1) as f32;
+    handle(track, place).center().y
+}
+
+/// The mark a click at `y` is meant for.
+fn marked(track: Bounds<Pixels>, y: Pixels, marks: &[usize], count: usize) -> Option<usize> {
+    let off = |ix: usize| (f32::from(mark(track, ix, count)) - f32::from(y)).abs();
+    let near = marks.iter().copied();
+    let near = near.filter(|ix| off(*ix) <= f32::from(NEAR));
+    near.min_by(|a, b| off(*a).total_cmp(&off(*b)))
+}
+
+/// `marks` are the blocks with a line on the track, in order.
 pub(super) fn render(
     bar: &ScrollBar,
     list: &ListState,
+    marks: Vec<usize>,
     cx: &mut Context<RichView>,
 ) -> impl IntoElement {
     let (bar, list) = (bar.0.clone(), list.clone());
@@ -143,6 +164,14 @@ pub(super) fn render(
                 (_, true) => 0.45,
                 _ => 0.25,
             };
+            for ix in &marks {
+                let y = mark(track, *ix, list.item_count());
+                let line = Bounds::new(
+                    point(track.left() + px(2.0), y - px(1.0)),
+                    size(px(11.0), px(2.0)),
+                );
+                window.paint_quad(fill(line, theme().accent));
+            }
             let mut drawn = handle(track, at);
             drawn.origin.x += px(4.0);
             drawn.size.width = px(7.0);
@@ -157,6 +186,18 @@ pub(super) fn render(
                         || event.button != MouseButton::Left
                         || !hitbox.is_hovered(window)
                     {
+                        return;
+                    }
+                    let y = event.position.y;
+                    let on_handle = handle(track, place(&list)).contains(&event.position);
+                    let at = marked(track, y, &marks, list.item_count());
+                    if let Some(item_ix) = at.filter(|_| !on_handle) {
+                        list.scroll_to(ListOffset {
+                            item_ix,
+                            offset_in_item: px(0.0),
+                        });
+                        cx.stop_propagation();
+                        let _ = view.update(cx, |_, cx| cx.notify());
                         return;
                     }
                     let drag = Drag::start(track, event.position, &list);
@@ -212,7 +253,7 @@ mod tests {
     };
 
     // Named: gpui's glob hides `#[test]`.
-    use super::{handle, is_at_end, is_needed, place, RichView, TRACK};
+    use super::{handle, is_at_end, is_needed, mark, marked, place, RichView, TRACK};
     use crate::rich::Conversation;
     use crate::settings::AgentKind;
     use crate::stream::RichEvent;
@@ -282,6 +323,23 @@ mod tests {
         cx.simulate_mouse_move(to(track.bottom()), None, Default::default());
         cx.simulate_mouse_move(to(track.top()), MouseButton::Left, Default::default());
         assert!(is_at_end(&list), "it was let go outside");
+    }
+
+    #[gpui::test]
+    fn a_click_on_a_mark_goes_to_that_message(cx: &mut TestAppContext) {
+        let bar = Bounds::new(point(px(0.0), px(0.0)), size(TRACK, px(600.0)));
+        let y = mark(bar, 40, 200);
+        assert_eq!(marked(bar, y + px(3.0), &[10, 40, 90], 200), Some(40));
+        assert_eq!(marked(bar, y + px(9.0), &[10, 40, 90], 200), None);
+
+        let (view, cx) = window(cx);
+        let list = list(&view, cx);
+        // Half of the 800 blocks are yours, so every place is near one.
+        let track = track(&list);
+        let at = point(track.center().x, mark(track, 200, 2 * COUNT));
+        cx.simulate_click(at, Default::default());
+        assert_eq!(top(&list), 200);
+        assert_eq!(list.logical_scroll_top().offset_in_item, px(0.0));
     }
 
     #[gpui::test]
