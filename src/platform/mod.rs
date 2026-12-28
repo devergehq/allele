@@ -243,13 +243,16 @@ impl Platform {
         }
     }
 
-    /// The bundle a test window gets: no sound, nothing opened, and nobody at
-    /// the Mac, so alerts go out (DEV-2064).
+    /// The bundle a test window gets: no sound, nothing opened, nobody at the
+    /// Mac, so alerts go out (DEV-2064), and an empty secret store. A test that
+    /// reached the real Keychain would read this Mac's own identity, and wait
+    /// for as long as macOS asks the person at it for permission.
     #[cfg(test)]
     pub(crate) fn for_tests() -> Self {
         Self {
             shell: Arc::new(stand_in::NotedShell::default()),
             presence: Arc::new(stand_in::Idle(None)),
+            secrets: Arc::new(stand_in::MemoryStore::default()),
             ..Self::detect()
         }
     }

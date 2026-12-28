@@ -16,6 +16,7 @@ use crate::actions::{
 use crate::app_state::{AppState, GroupRename};
 use crate::project::Project;
 use crate::session::{Session, SessionStatus};
+use crate::sidebar::row_order::{may_join, RowKey};
 use crate::terminal::{clamp_font_size, InitialFocus, TerminalView};
 use crate::{browser, git};
 
@@ -408,68 +409,69 @@ impl AppState {
                     Self::reveal_in_finder(path);
                 }
             }
-            SessionAction::ReorderSession {
+            SessionAction::ReorderRow {
                 project_idx,
                 from,
                 to,
             } => {
-                if from != to {
-                    if let Some(project) = self.projects.get_mut(project_idx) {
-                        if from < project.sessions.len() && to < project.sessions.len() {
-                            // A drop on a row in another group does both halves
-                            // of what the gesture says: put the session here,
-                            // and put it in the group "here" belongs to
-                            // (DEV-937). DEV-853 refused the whole drop instead,
-                            // because regrouping had no UI behind it yet; the
-                            // regroup is now the feature.
-                            //
-                            // Through `intern_group`, like every other
-                            // assignment path, so a spelling from a hand-edited
-                            // `state.json` is normalised to the project's own on
-                            // the way across and an unusable one cannot reach
-                            // the order. Rehydration already interns every
-                            // stored group, so the refusal is a backstop rather
-                            // than a path — but this was the one assignment
-                            // reaching the order without a check.
-                            let target = project.sessions[to].group.clone();
-                            let next = match target.as_deref().map(|raw| project.intern_group(raw))
-                            {
-                                Some(Ok(name)) => name,
-                                None => None,
-                                Some(Err(over)) => {
-                                    warn!(
-                                        "Refused a drop onto a row whose group is unusable: {}",
-                                        over.message()
-                                    );
-                                    return;
-                                }
-                            };
-                            project.sessions[from].group = next;
-                            let session = project.sessions.remove(from);
-                            project.sessions.insert(to, session);
-                            // Remap the active cursor through the move.
-                            if let Some(active) = &mut self.active {
-                                if active.project_idx == project_idx {
-                                    let a = active.session_idx;
-                                    active.session_idx = if a == from {
-                                        to
-                                    } else if from < a && to >= a {
-                                        a - 1
-                                    } else if from > a && to <= a {
-                                        a + 1
-                                    } else {
-                                        a
-                                    };
-                                }
-                            }
-                            // A reorder leaves every count untouched, so the
-                            // structural stamp cannot see it. Dismiss here.
-                            self.confirming.dismiss_armed();
-                            self.mark_state_dirty();
-                            cx.notify();
-                        }
+                let source = self.group_of_row(project_idx, &from);
+                let target = self.group_of_row(project_idx, &to);
+                if from == to || !may_join(&from, source.as_deref(), target.as_deref()) {
+                    return;
+                }
+                let active_id = self.active_session().map(|s| s.id.clone());
+                let Some(project) = self.projects.get_mut(project_idx) else {
+                    return;
+                };
+                // A drop on a row in another group does both halves of what the
+                // gesture says: put the session here, and put it in the group
+                // "here" belongs to (DEV-937).
+                //
+                // Through `intern_group`, like every other assignment path, so
+                // a spelling from a hand-edited `state.json` or another Mac is
+                // normalised to the project's own on the way across, and an
+                // unusable one cannot reach the order.
+                //
+                // A paired Mac's session is in that group already.
+                let interned = match (&from, target.as_deref()) {
+                    (RowKey::Local(_), Some(raw)) => project.intern_group(raw),
+                    _ => Ok(None),
+                };
+                let next = match interned {
+                    Ok(name) => name,
+                    Err(over) => {
+                        warn!(
+                            "Refused a drop onto a row whose group is unusable: {}",
+                            over.message()
+                        );
+                        return;
+                    }
+                };
+                if !project.move_row(&from, &to) {
+                    return;
+                }
+                if let RowKey::Local(id) = &from {
+                    if let Some(session) = project.sessions.iter_mut().find(|s| s.id == *id) {
+                        session.group = next;
                     }
                 }
+                // Keep the cursor on the session it was on.
+                if let Some(active) = self
+                    .active
+                    .as_mut()
+                    .filter(|a| a.project_idx == project_idx)
+                {
+                    let moved_to = project
+                        .sessions
+                        .iter()
+                        .position(|s| Some(&s.id) == active_id.as_ref());
+                    active.session_idx = moved_to.unwrap_or(active.session_idx);
+                }
+                // A reorder leaves every count untouched, so the structural
+                // stamp cannot see it. Dismiss here.
+                self.confirming.dismiss_armed();
+                self.mark_state_dirty();
+                cx.notify();
             }
             SessionAction::RegroupSession {
                 project_idx,
@@ -601,7 +603,7 @@ impl AppState {
                     // count untouched, so the structural stamp cannot see it and
                     // an armed discard prompt would silently relocate to
                     // whichever row moved into its index. Same reasoning as
-                    // `ReorderSession` — see `confirmation_is_stale`.
+                    // `ReorderRow` — see `confirmation_is_stale`.
                     if group_changed {
                         self.confirming.dismiss_armed();
                     }
@@ -1091,9 +1093,9 @@ impl AppState {
                 self.mark_settings_dirty();
                 cx.notify();
             }
-            SidebarAction::ToggleMachineCollapsed(peer) => {
+            SidebarAction::ToggleMachineExpanded(peer) => {
                 crate::settings::toggle_membership(
-                    &mut self.user_settings.sidebar_collapsed_machines,
+                    &mut self.user_settings.sidebar_expanded_machines,
                     &peer,
                 );
                 self.mark_settings_dirty();
@@ -1129,6 +1131,8 @@ impl AppState {
                 from,
                 to,
             } => {
+                self.adopt_remote_group(project_idx, &from);
+                self.adopt_remote_group(project_idx, &to);
                 let mut moved = false;
                 if let Some(project) = self.projects.get_mut(project_idx) {
                     let order = &mut project.group_order;
@@ -1152,6 +1156,7 @@ impl AppState {
                 name,
                 direction,
             } => {
+                self.adopt_remote_group(project_idx, &name);
                 let mut moved = false;
                 if let Some(project) = self.projects.get_mut(project_idx) {
                     moved = project.group_order.move_group(&name, direction);
@@ -1162,6 +1167,7 @@ impl AppState {
                 }
             }
             SidebarAction::ToggleGroupCollapsed { project_idx, name } => {
+                self.adopt_remote_group(project_idx, &name);
                 let mut toggled = false;
                 if let Some(project) = self.projects.get_mut(project_idx) {
                     if project.group_order.position(&name).is_some() {
@@ -1556,6 +1562,13 @@ impl AppState {
                     warn!("could not change {}'s permissions: {e}", peer.short());
                 }
             }
+            SettingsAction::SetPeerTag { peer, tag } => {
+                *skip_refocus = true;
+                if let Err(e) = self.remote.set_tag(peer, tag) {
+                    warn!("could not change {}'s tag: {e}", peer.short());
+                }
+                cx.notify();
+            }
             SettingsAction::RemovePeer(peer) => {
                 *skip_refocus = true;
                 if let Err(e) = self.remote.remove_peer(peer) {
@@ -1751,6 +1764,7 @@ mod tests {
     use crate::project::Project;
     use crate::session::Session;
     use crate::settings::Settings;
+    use crate::sidebar::row_order::RowKey;
     use crate::state::ArchivedSession;
     use gpui::TestAppContext;
     use std::path::PathBuf;
@@ -2424,10 +2438,10 @@ mod tests {
             Fixture::with_projects(vec![grouped_project(&[Some("review"), Some("review")])], cx);
 
         fx.dispatch(
-            SessionAction::ReorderSession {
+            SessionAction::ReorderRow {
                 project_idx: 0,
-                from: 1,
-                to: 0,
+                from: RowKey::Local("s1".into()),
+                to: RowKey::Local("s0".into()),
             },
             cx,
         );
@@ -2442,10 +2456,10 @@ mod tests {
         let fx = Fixture::with_projects(vec![grouped_project(&[None, None])], cx);
 
         fx.dispatch(
-            SessionAction::ReorderSession {
+            SessionAction::ReorderRow {
                 project_idx: 0,
-                from: 1,
-                to: 0,
+                from: RowKey::Local("s1".into()),
+                to: RowKey::Local("s0".into()),
             },
             cx,
         );
@@ -2468,10 +2482,10 @@ mod tests {
             Fixture::with_projects(vec![grouped_project(&[Some("review"), Some("linear")])], cx);
 
         fx.dispatch(
-            SessionAction::ReorderSession {
+            SessionAction::ReorderRow {
                 project_idx: 0,
-                from: 1,
-                to: 0,
+                from: RowKey::Local("s1".into()),
+                to: RowKey::Local("s0".into()),
             },
             cx,
         );
@@ -2499,10 +2513,10 @@ mod tests {
         let fx = Fixture::with_projects(vec![grouped_project(&[None, Some("review")])], cx);
 
         fx.dispatch(
-            SessionAction::ReorderSession {
+            SessionAction::ReorderRow {
                 project_idx: 0,
-                from: 1,
-                to: 0,
+                from: RowKey::Local("s1".into()),
+                to: RowKey::Local("s0".into()),
             },
             cx,
         );
@@ -2533,10 +2547,10 @@ mod tests {
 
         let fx = Fixture::with_projects(vec![project], cx);
         fx.dispatch(
-            SessionAction::ReorderSession {
+            SessionAction::ReorderRow {
                 project_idx: 0,
-                from: 1,
-                to: 0,
+                from: RowKey::Local("s1".into()),
+                to: RowKey::Local("s0".into()),
             },
             cx,
         );

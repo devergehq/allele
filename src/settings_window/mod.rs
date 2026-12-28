@@ -51,6 +51,8 @@ mod scope_ui;
 mod search;
 mod sessions;
 mod sync;
+// Test-only: the file gates itself with `#![cfg(test)]`.
+mod tag_tests;
 pub(crate) mod widgets;
 use agents::AgentsSection;
 use alerts::AlertsSection;

@@ -119,6 +119,16 @@ pub struct Theme {
     /// Decorative teal.
     pub teal: Hsla,
 
+    // ── Machine tags (DEV-2029) ──────────────────────────────────
+    // The colours a paired Mac's tag can have. Deeper than the pastel status
+    // colours, and none of them is one, so a tag never reads as a status.
+    pub tag_teal: Hsla,
+    pub tag_indigo: Hsla,
+    pub tag_pink: Hsla,
+    pub tag_brown: Hsla,
+    pub tag_slate: Hsla,
+    pub tag_cyan: Hsla,
+
     // ── Alpha layers ─────────────────────────────────────────────
     /// Modal backdrop scrim.
     pub backdrop: Hsla,
@@ -178,6 +188,13 @@ impl Theme {
             ready: c(0xcba6f7),
             lavender: c(0xb4befe),
             teal: c(0x94e2d5),
+
+            tag_teal: c(0x2ba896),
+            tag_indigo: c(0x7a80ee),
+            tag_pink: c(0xe06bb8),
+            tag_brown: c(0xb9835a),
+            tag_slate: c(0x8794ad),
+            tag_cyan: c(0x35a3d4),
 
             backdrop: ca(0x00000099),
             selection: ca(0x89b4fa55),

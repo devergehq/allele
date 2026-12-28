@@ -1,0 +1,329 @@
+{
+  "schema": "drafting-desk/package@1",
+  "tool": "drafting-desk 0.24.0",
+  "session": {
+    "slug": "dev-2029-one-list-of-projects-across-macs",
+    "title": "One list of projects across Macs",
+    "source_kind": "ticket",
+    "source_ref": "DEV-2029",
+    "tier": "full"
+  },
+  "exported_at": "2026-12-28T06:15:09Z",
+  "unconfirmed": false,
+  "coverage": {
+    "total": 14,
+    "covered": 14,
+    "gaps": [],
+    "proposed": 0,
+    "needs_reconfirm": 0
+  },
+  "items": [
+    {
+      "ref": "R-1",
+      "kind": "requirement",
+      "title": "A session on a paired Mac shows under the matching local project, with a short coloured tag for that Mac. The full name shows on hover and under Machines",
+      "status": "confirmed",
+      "content_hash": "22280b2f72c1d4d3b8f90b28da13868a8cd638f5f34f3bcde202688c633f8cfc",
+      "answers": [],
+      "file": "requirements.md"
+    },
+    {
+      "ref": "R-2",
+      "kind": "requirement",
+      "title": "A session on this Mac has no label",
+      "status": "confirmed",
+      "content_hash": "61169364839d2858a80f06d566998b50aefd60d17317597bce2672f6adc7eb3b",
+      "answers": [],
+      "file": "requirements.md"
+    },
+    {
+      "ref": "R-3",
+      "kind": "requirement",
+      "title": "When a Mac is unreachable, its sessions stay in place, greyed out, and say so",
+      "status": "confirmed",
+      "content_hash": "8e969367c47605bf38bfc37652880598334fb5208fb1293b060cfd08091af64e",
+      "answers": [],
+      "file": "requirements.md"
+    },
+    {
+      "ref": "R-4",
+      "kind": "requirement",
+      "title": "Unpairing a Mac removes its sessions from every project",
+      "status": "confirmed",
+      "content_hash": "cd0c458861bcf55f65cec6cc6962ba4d2adb47b99b93749e3bcbb5d82307f90c",
+      "answers": [],
+      "file": "requirements.md"
+    },
+    {
+      "ref": "R-5",
+      "kind": "requirement",
+      "title": "A remote project with no match here stays reachable under Machines",
+      "status": "confirmed",
+      "content_hash": "b3ac315e7cc43cfcbfaa0415f2606f35a7fe8327b9ff149d556ecc4a16cf6b48",
+      "answers": [],
+      "file": "requirements.md"
+    },
+    {
+      "ref": "R-6",
+      "kind": "requirement",
+      "title": "Open, interrupt and discard work as before from the new place",
+      "status": "confirmed",
+      "content_hash": "368df286b2c93af9a364c4cfffb0d0969b57b6d646fb60f22e365f6622c26333",
+      "answers": [],
+      "file": "requirements.md"
+    },
+    {
+      "ref": "R-7",
+      "kind": "requirement",
+      "title": "With no paired Mac, the sidebar looks as it did before",
+      "status": "confirmed",
+      "content_hash": "afe392e8a7eb32bf3854737ca315fb27d018eb65325b9ec8cc56ac52f6533d74",
+      "answers": [],
+      "file": "requirements.md"
+    },
+    {
+      "ref": "R-8",
+      "kind": "requirement",
+      "title": "Folding a project also folds its sessions on other Macs, and the count on the folded row includes them",
+      "status": "confirmed",
+      "content_hash": "f81b748e517d34c88d63fc07ac253a05296a818d0929d970ada72ce699041483",
+      "answers": [],
+      "file": "requirements.md"
+    },
+    {
+      "ref": "R-9",
+      "kind": "requirement",
+      "title": "The text filter finds a session by its Mac's name, and 'active only' applies to sessions on other Macs",
+      "status": "confirmed",
+      "content_hash": "d5101ce6c88ba694a3c59c58a091e6079c7ea5532993c1fbdbcc1fd8dd5d4e15",
+      "answers": [],
+      "file": "requirements.md"
+    },
+    {
+      "ref": "R-10",
+      "kind": "requirement",
+      "title": "A session waiting for you on another Mac is as visible in its project as a local one",
+      "status": "confirmed",
+      "content_hash": "95199b6cd66bb4e2a9cad04fbbf9c8e59875047bcd925df5dbf04091526971e2",
+      "answers": [],
+      "file": "requirements.md"
+    },
+    {
+      "ref": "R-11",
+      "kind": "requirement",
+      "title": "A session still starting on another Mac shows in its project at once",
+      "status": "confirmed",
+      "content_hash": "769e88cd81060731791d3fc1d8e9e31ae5f281a3e7a952c1f6d4502911601bc0",
+      "answers": [],
+      "file": "requirements.md"
+    },
+    {
+      "ref": "R-12",
+      "kind": "requirement",
+      "title": "Each workspace window shows remote sessions only for the projects in that workspace",
+      "status": "confirmed",
+      "content_hash": "2ece2220a80673a0d0c209075ae7f70d030bd3cd23be7c0a5f09693f946dc303",
+      "answers": [],
+      "file": "requirements.md"
+    },
+    {
+      "ref": "R-13",
+      "kind": "requirement",
+      "title": "R1: matching a remote project to a local one is decided in one place, the matching from DEV-2028",
+      "status": "confirmed",
+      "content_hash": "b14ed28f0325815de344d64a8baa21ff97022adc671825c56049dd37c819cf2e",
+      "answers": [],
+      "file": "requirements.md"
+    },
+    {
+      "ref": "R-14",
+      "kind": "requirement",
+      "title": "R4: when the other Mac sends no Git remote and the name does not settle it, the project stays under Machines. Allele does not guess",
+      "status": "confirmed",
+      "content_hash": "6b2db070f9eaca7168fb1387de4912a05df5f320c1c15ed6f4215258f428a6db",
+      "answers": [],
+      "file": "requirements.md"
+    },
+    {
+      "ref": "D-1",
+      "kind": "decision",
+      "title": "How a session names its Mac",
+      "status": "confirmed",
+      "content_hash": "8019d0622ccb6526099b31e6955207746ba29345054293e7c0d093fedfa8128e",
+      "answers": [
+        "R-1@2",
+        "R-2@1"
+      ],
+      "file": "decisions/D-1.md"
+    },
+    {
+      "ref": "D-2",
+      "kind": "decision",
+      "title": "Where remote sessions go in a project",
+      "status": "confirmed",
+      "content_hash": "4f631acda2b9732563d34926eec295725698a46e94af3ae3acfbd12078dbf0be",
+      "answers": [
+        "R-1@2",
+        "R-8@1"
+      ],
+      "file": "decisions/D-2.md"
+    },
+    {
+      "ref": "D-3",
+      "kind": "decision",
+      "title": "How a tagged row says its Mac is unreachable",
+      "status": "confirmed",
+      "content_hash": "97ddf355a5a4dc8d68dea1128d8132f63e4a7b94df16e0fac736cdfb12178ded",
+      "answers": [
+        "R-3@1"
+      ],
+      "file": "decisions/D-3.md"
+    },
+    {
+      "ref": "D-4",
+      "kind": "decision",
+      "title": "The order of a mixed list",
+      "status": "confirmed",
+      "content_hash": "e6a4e5c5cf2dfc33d46b663bfacae5a7370332c18d63f2a261d02e5677a1effc",
+      "answers": [
+        "R-1@2",
+        "R-3@1",
+        "R-4@1"
+      ],
+      "file": "decisions/D-4.md"
+    },
+    {
+      "ref": "D-5",
+      "kind": "decision",
+      "title": "Who picks a Mac's letters and colour",
+      "status": "confirmed",
+      "content_hash": "fd313755ae2b924d8dd0c2dcc171769b933bba8d6b61cccbc07b8c400c185729",
+      "answers": [
+        "R-1@2"
+      ],
+      "file": "decisions/D-5.md"
+    },
+    {
+      "ref": "D-6",
+      "kind": "decision",
+      "title": "What stays under Machines",
+      "status": "superseded",
+      "content_hash": "66de7f052c0f8e8797aafdb5e081e16f5b124dfecd4a6749347e896b411a8481",
+      "answers": [
+        "R-5@1",
+        "R-7@1",
+        "R-14@1"
+      ],
+      "file": "decisions/D-6.md"
+    },
+    {
+      "ref": "D-7",
+      "kind": "decision",
+      "title": "Remote rows follow the same rules as local rows",
+      "status": "confirmed",
+      "content_hash": "dd54d1d4e9a1d9122a5d169eb7e0efcb48e4637b387908b33f55da243c9a2dd5",
+      "answers": [
+        "R-6@1",
+        "R-8@1",
+        "R-9@1",
+        "R-10@1",
+        "R-11@1"
+      ],
+      "file": "decisions/D-7.md"
+    },
+    {
+      "ref": "D-8",
+      "kind": "decision",
+      "title": "Matching a remote project to a local one",
+      "status": "confirmed",
+      "content_hash": "7f55e81fc0167caefb703e8e9b11227bfa15299cd210693cda768c5e1aee8106",
+      "answers": [
+        "R-13@1",
+        "R-14@1"
+      ],
+      "file": "decisions/D-8.md"
+    },
+    {
+      "ref": "D-9",
+      "kind": "decision",
+      "title": "Groups with sessions from several Macs",
+      "status": "confirmed",
+      "content_hash": "8621b101e35f9be2a69f6c1baa45230b293065166b6fa61cdc84b2e10ad98773",
+      "answers": [
+        "R-1@2",
+        "R-8@1"
+      ],
+      "file": "decisions/D-9.md"
+    },
+    {
+      "ref": "D-10",
+      "kind": "decision",
+      "title": "What stays under Machines",
+      "status": "confirmed",
+      "content_hash": "ac5f0159653a44ce235e7c7ca89ead2c658ecb8d9184e7f825b8fe21a21aaf08",
+      "answers": [
+        "R-5@1",
+        "R-7@1",
+        "R-12@1",
+        "R-14@1"
+      ],
+      "file": "decisions/D-10.md"
+    }
+  ],
+  "digest": "6d1eccdbfd7a2e70f1e924d33f90c59b655778b2b8ebd98d385868c342a92b2e",
+  "package_digest": "36bdc64a4c9915c8435dcf0153b538895cebe25aa905eb160255d601b4845a2d",
+  "files": [
+    {
+      "path": "README.md",
+      "sha256": "1dff7b1d42213cf25b5a89a55164bf327c429066c36352296abf87cfb25f527f"
+    },
+    {
+      "path": "pr-section.md",
+      "sha256": "c7c3302597b348ad82fd9aa68dba005b2e5032b955cc215c583cf143fc732c62"
+    },
+    {
+      "path": "requirements.md",
+      "sha256": "ffa6f0b13ccea69aeed3cdcf3100780fdfe4c4f4e3f309cf5c932b63d3324d59"
+    },
+    {
+      "path": "decisions/D-1.md",
+      "sha256": "895320680239d2cb7923799c94ab686d284fde8898616bff4daf35c7a3a10630"
+    },
+    {
+      "path": "decisions/D-2.md",
+      "sha256": "75a2af4276cda92e1572b0c9eca53c78f95b8b0c0f6e95c469da73b7fbec3142"
+    },
+    {
+      "path": "decisions/D-3.md",
+      "sha256": "48db8dd0e2e8a442031980676cf0cc2b5d9a4bd30249b55b54aa22de0946f213"
+    },
+    {
+      "path": "decisions/D-4.md",
+      "sha256": "e5302d67823e0f29d8a6577c088e12bfe83e13817ae91965a7e7e8e828c91482"
+    },
+    {
+      "path": "decisions/D-5.md",
+      "sha256": "96d2d203cddd49b3be8ed4fd28f753e2aee381b94568f8e36fb1b3fb6c20d525"
+    },
+    {
+      "path": "decisions/D-6.md",
+      "sha256": "c304126af6f6d8b8ca9d7401b3f668a5e86b04b1bf5867232489474ffc0dc957"
+    },
+    {
+      "path": "decisions/D-7.md",
+      "sha256": "dcd38f8d1c9f7918170e572833c5c867176064b5df03ab7236f88d07fae7649c"
+    },
+    {
+      "path": "decisions/D-8.md",
+      "sha256": "67de7d4a95af9daf563e7711702422655f923cdfc54dae4c23c340477c267a13"
+    },
+    {
+      "path": "decisions/D-9.md",
+      "sha256": "4c6d62682b8e770c2c2da7346621faec1a3a18913688fb200f5eff0a787be59d"
+    },
+    {
+      "path": "decisions/D-10.md",
+      "sha256": "8d6fbc081c89802d99bd50bfd1108f10f25c70a556f6f67942f2407ce59fac27"
+    }
+  ]
+}

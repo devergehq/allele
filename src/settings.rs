@@ -418,9 +418,10 @@ pub struct Settings {
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub sidebar_collapsed_projects: BTreeSet<String>,
 
-    /// Paired hosts (by peer id) folded under their MACHINES row (DEV-1235).
+    /// Paired hosts (by peer id) whose sessions from projects that are not in
+    /// this window are listed under their MACHINES row (DEV-2029).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub sidebar_collapsed_machines: BTreeSet<String>,
+    pub sidebar_expanded_machines: BTreeSet<String>,
 
     /// Remote projects folded under their heading in the MACHINES section,
     /// keyed by [`crate::sidebar::machines::remote_project_key`] (DEV-1235).
@@ -825,7 +826,7 @@ impl Default for Settings {
             attention_bar_collapsed: false,
             session_panel_visible: true,
             sidebar_collapsed_projects: BTreeSet::new(),
-            sidebar_collapsed_machines: BTreeSet::new(),
+            sidebar_expanded_machines: BTreeSet::new(),
             sidebar_collapsed_remote_projects: BTreeSet::new(),
             sidebar_machines_on_top: false,
             naming: NamingConfig::default(),
@@ -1536,7 +1537,7 @@ mod tests {
     fn sidebar_fold_state_defaults_to_everything_expanded() {
         let s = Settings::default();
         assert!(s.sidebar_collapsed_projects.is_empty());
-        assert!(s.sidebar_collapsed_machines.is_empty());
+        assert!(s.sidebar_expanded_machines.is_empty());
         assert!(s.sidebar_collapsed_remote_projects.is_empty());
         assert!(!s.sidebar_machines_on_top);
         // An old settings file with none of the keys loads the same way.
@@ -1549,13 +1550,13 @@ mod tests {
     fn sidebar_fold_state_round_trips() {
         let mut s = Settings::default();
         s.sidebar_collapsed_projects.insert("p1".into());
-        s.sidebar_collapsed_machines.insert("peer".into());
+        s.sidebar_expanded_machines.insert("peer".into());
         s.sidebar_collapsed_remote_projects
             .insert("peer/allele".into());
         s.sidebar_machines_on_top = true;
         let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
         assert!(back.sidebar_collapsed_projects.contains("p1"));
-        assert!(back.sidebar_collapsed_machines.contains("peer"));
+        assert!(back.sidebar_expanded_machines.contains("peer"));
         assert!(back
             .sidebar_collapsed_remote_projects
             .contains("peer/allele"));

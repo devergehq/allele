@@ -339,6 +339,15 @@ fn open(cx: &mut App, seed: Seed) -> WindowHandle<AppState> {
                         }
                     }
 
+                    for stored in &loaded_state_for_window.project_row_order {
+                        if let Some(project) =
+                            projects.iter_mut().find(|p| p.id == stored.project_id)
+                        {
+                            project.row_order =
+                                crate::sidebar::row_order::RowOrder::from_saved(&stored.rows);
+                        }
+                    }
+
                     // Rehydrate archived sessions from state.json so the
                     // archive browser shows human-readable labels.
                     for archived in &loaded_state_for_window.archived_sessions {

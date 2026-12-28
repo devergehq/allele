@@ -100,7 +100,10 @@ src/
 │   ├── link.rs             # PeerLink: heartbeat-driven close-stale-then-redial
 │   └── iroh_transport.rs   # the iroh adapter — the only file naming `iroh`
 ├── reader.rs               # Reader tab (read-only file tree, preview, context menu)
-├── sidebar/render.rs       # build_sidebar_items (project tree + archives)
+├── sidebar/                # render.rs builds the list; sessions on paired Macs (DEV-2029):
+│   ├── placement.rs        #   which project here each one belongs to
+│   ├── row_order.rs        #   the saved order of a project's mixed rows
+│   └── remote_rows.rs      #   their rows and tags, and the MACHINES section
 ├── drawer/mod.rs           # render_drawer + drawer tab helpers
 │
 ├── agents/                 # AgentAdapter trait + Claude/Opencode/Generic impls

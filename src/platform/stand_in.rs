@@ -1,8 +1,9 @@
 //! Stand-ins for the services of the Mac a test runs on. The test window uses
-//! them, so a test makes no sound, opens nothing, and has the same result
-//! whether or not someone is at the Mac (DEV-2064).
+//! them, so a test makes no sound, opens nothing, reads no real secret, and has
+//! the same result whether or not someone is at the Mac (DEV-2064).
 #![cfg(test)]
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -48,5 +49,22 @@ pub(crate) struct Idle(pub(crate) Option<Duration>);
 impl super::Presence for Idle {
     fn idle_for(&self) -> Option<Duration> {
         self.0
+    }
+}
+
+/// An in-memory stand-in for the Keychain.
+#[derive(Default)]
+pub(crate) struct MemoryStore(pub(crate) Mutex<HashMap<(String, String), Vec<u8>>>);
+
+impl super::SecretStore for MemoryStore {
+    fn load(&self, service: &str, account: &str) -> crate::errors::Result<Option<Vec<u8>>> {
+        let map = self.0.lock().unwrap();
+        Ok(map.get(&(service.into(), account.into())).cloned())
+    }
+
+    fn store(&self, service: &str, account: &str, secret: &[u8]) -> crate::errors::Result<()> {
+        let mut map = self.0.lock().unwrap();
+        map.insert((service.into(), account.into()), secret.to_vec());
+        Ok(())
     }
 }

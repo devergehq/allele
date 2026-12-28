@@ -589,6 +589,18 @@ pub fn move_project_state(
         }
     }
 
+    for mut order in std::mem::take(&mut from.project_row_order) {
+        match ids.get(&order.project_id) {
+            Some(to) => {
+                if !into.project_row_order.iter().any(|o| &o.project_id == to) {
+                    order.project_id = to.clone();
+                    into.project_row_order.push(order);
+                }
+            }
+            None => from.project_row_order.push(order),
+        }
+    }
+
     // The session that was last in front, and what an orderly quit asked to
     // reopen, follow their sessions.
     let moved_ids: HashSet<String> = into.sessions.iter().map(|s| s.id.clone()).collect();

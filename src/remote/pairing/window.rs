@@ -69,6 +69,7 @@ pub enum Refusal {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
     Paired {
+        peer: PeerId,
         machine_name: String,
     },
     Declined,
@@ -267,6 +268,7 @@ mod tests {
         let req = w.present(id(), &bytes(&s), "Laptop", now).unwrap();
         w.decide(req.id, true).unwrap();
         w.close(Outcome::Paired {
+            peer: req.client,
             machine_name: "Laptop".into(),
         });
         assert_eq!(
