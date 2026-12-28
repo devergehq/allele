@@ -9,6 +9,7 @@ use crate::actions::SessionCursor;
 use crate::app_state::fixture::{Fixture, FixtureSpec};
 use crate::hooks::{HookEvent, HookPayload};
 use crate::open_workspace::OpenWorkspace;
+use crate::platform::stand_in::{Idle, NotedShell, COMPUTER_NAME};
 use crate::platform::{Notification, NotificationClick, NotificationPermission, Notifier};
 use crate::project::Project;
 use crate::session::{Orchestration, Session, SessionOrigin};
@@ -125,14 +126,6 @@ impl Recorder {
 
     fn take(&self) -> Vec<String> {
         std::mem::take(&mut self.lock())
-    }
-}
-
-struct Idle(Option<Duration>);
-
-impl Presence for Idle {
-    fn idle_for(&self) -> Option<Duration> {
-        self.0
     }
 }
 
@@ -307,4 +300,30 @@ fn only_a_session_someone_is_looking_at_is_skipped(cx: &mut TestAppContext) {
     assert!(at(None, true, MainTab::Claude), "not known");
     assert!(at(Some(2), false, MainTab::Claude), "another app in front");
     assert!(at(Some(2), true, MainTab::Browser), "another tab");
+}
+
+/// The window a test gets, with nothing replaced by the test itself, makes no
+/// sound on the Mac it runs on (DEV-2064).
+#[gpui::test]
+fn a_test_window_notes_its_sounds_and_plays_none(cx: &mut TestAppContext) {
+    let mut alpha = Project::new("alpha".into(), PathBuf::from("/tmp/alpha"));
+    alpha.sessions = vec![session("mine", false)];
+    let fx = Fixture::with_projects(vec![alpha], cx);
+    fx.update(cx, |state, _, _| {
+        assert_eq!(state.platform.presence.idle_for(), None, "nobody is there");
+        let name = state.platform.shell.computer_name();
+        assert_eq!(name.as_deref(), Some(COMPUTER_NAME), "not the real shell");
+    });
+
+    let shell = Arc::new(NotedShell::default());
+    let own = shell.clone();
+    fx.update(cx, |state, _, cx| {
+        state.platform.shell = own;
+        state.apply_hook_event(
+            hook("mine", "notification", Some("Claude needs your permission")),
+            cx,
+        );
+    });
+    let sound = AlertSettings::default().awaiting_input_sound().to_string();
+    assert_eq!(shell.all(), [format!("play {sound}")]);
 }

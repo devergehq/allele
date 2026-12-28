@@ -1278,7 +1278,7 @@ pub(crate) mod fixture {
                     // `detect()` is pure — it builds the adapter bundle without
                     // touching the process-wide `OnceLock`, so tests never
                     // depend on startup having installed the global.
-                    platform: crate::platform::Platform::detect(),
+                    platform: crate::platform::Platform::for_tests(),
                     remote: crate::remote::RemoteService::offline(&Default::default()),
                     remote_tabs: Default::default(),
                     capture_ui_requested: false,

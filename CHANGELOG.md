@@ -20,6 +20,12 @@ Changes on `master` awaiting the next tagged release.
   something. Click one to go to it in the conversation. It works for a session on another
   Mac too. The panel still opens on Now.
 
+### Fixed
+- **Many alerts at once play one sound** (DEV-2065). Allele started a sound player for every
+  alert, and enough of them can overload macOS's sound service and take the sound away from
+  the whole Mac. An alert that arrives while a sound still plays is now silent. Its
+  notification still appears.
+
 ## [0.27.0] - 2026-12-28
 
 ### Added

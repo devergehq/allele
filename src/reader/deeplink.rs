@@ -633,6 +633,7 @@ mod confinement_tests {
     use super::*;
     use crate::app_state::fixture::Fixture;
     use crate::app_state::MainTab;
+    use crate::platform::stand_in::NotedShell;
     use crate::project::Project;
     use crate::session::Session;
     use std::fs;
@@ -767,36 +768,8 @@ mod confinement_tests {
         (fx, tmp, clone1, clone2)
     }
 
-    /// Notes what would open, so a test opens nothing on the Mac it runs on.
-    #[derive(Default)]
-    struct Noted(std::sync::Mutex<Vec<String>>);
-
-    impl Noted {
-        fn note(&self, what: String) {
-            self.0.lock().unwrap().push(what);
-        }
-
-        fn all(&self) -> Vec<String> {
-            self.0.lock().unwrap().clone()
-        }
-    }
-
-    impl crate::platform::SystemShell for Noted {
-        fn open_url(&self, url: &str) {
-            self.note(format!("open {url}"));
-        }
-        fn reveal_in_files(&self, path: &Path) {
-            self.note(format!("show {}", path.display()));
-        }
-        fn play_sound(&self, _: &str) {}
-        fn show_fatal_dialog(&self, _: &str, _: &str) {}
-        fn computer_name(&self) -> Option<String> {
-            None
-        }
-    }
-
-    fn noted(fx: &Fixture, cx: &mut gpui::TestAppContext) -> std::sync::Arc<Noted> {
-        let shell = std::sync::Arc::new(Noted::default());
+    fn noted(fx: &Fixture, cx: &mut gpui::TestAppContext) -> std::sync::Arc<NotedShell> {
+        let shell = std::sync::Arc::new(NotedShell::default());
         let own = shell.clone();
         fx.update(cx, |state, _w, _cx| state.platform.shell = own);
         shell

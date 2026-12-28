@@ -440,7 +440,7 @@ impl AppState {
                 self.is_looking_at(&alerted_id),
             );
             if let Some(sound) = &response.sound {
-                hooks::play_sound(sound);
+                self.platform.shell.play_sound(sound);
             }
             if response.notify {
                 let body = match event {
