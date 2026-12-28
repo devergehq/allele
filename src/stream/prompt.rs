@@ -38,6 +38,8 @@ pub struct Prompt {
     pub mid_turn: bool,
     /// When, in Unix seconds, if the transcript says.
     pub at: Option<u64>,
+    /// The address of the session that sent it, if the transcript says.
+    pub from: Option<String>,
 }
 
 /// Something you typed.
@@ -49,6 +51,7 @@ impl From<&str> for Prompt {
             pictures: Vec::new(),
             mid_turn: false,
             at: None,
+            from: None,
         }
     }
 }
@@ -220,6 +223,7 @@ impl Prompt {
             pictures,
             mid_turn: false,
             at: None,
+            from: of("from").map(str::to_string),
         })
     }
 

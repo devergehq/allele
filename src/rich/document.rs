@@ -652,11 +652,15 @@ impl RichDocument {
             };
             self.floor_turns.insert(annotation.turn, came);
         }
+        // What others say is one line (DEV-2049). Not a picture, and not what
+        // the session was started for.
+        let collapsed =
+            prompt.sender != Sender::You && prompt.pictures.is_empty() && self.next_id > 0;
         let id = self.push_block(Block {
             id: self.next_id,
             kind: BlockKind::UserPrompt { prompt },
             parent_agent_id: None,
-            collapsed: false,
+            collapsed,
             cached_height: None,
         });
         self.annotations.insert(id, annotation);
@@ -1199,6 +1203,15 @@ impl RichDocument {
     /// The block that shows a tool call.
     pub fn call_block(&self, tool_use_id: &str) -> Option<BlockId> {
         self.tool_use_index.get(tool_use_id).copied()
+    }
+
+    /// Open a message that is one line.
+    pub fn open_message(&mut self, id: BlockId) {
+        if let Some(block) = self.block_mut_by_id(id) {
+            if matches!(block.kind, BlockKind::UserPrompt { .. }) {
+                block.collapsed = false;
+            }
+        }
     }
 
     /// Toggle collapsed state of a block.

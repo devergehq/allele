@@ -18,6 +18,7 @@
 //! `RichViewEvent::Submit` for the caller to route into the PTY using
 //! the same bracketed-paste path the Scratch Pad uses.
 
+pub mod agents;
 pub mod attachments;
 // Content column measures (DEV-571): the shared block frame and the narrower
 // running-text measure inside it.
