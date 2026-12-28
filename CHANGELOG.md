@@ -19,6 +19,10 @@ Changes on `master` awaiting the next tagged release.
   your answers, commits, pull requests, test runs, and notices from the Floor that led to
   something. Click one to go to it in the conversation. It works for a session on another
   Mac too. The panel still opens on Now.
+- **"Made so far" lists what it counts** (DEV-2063). A click on "Earlier pull requests"
+  lists them with title and state, and each opens on GitHub. "Rulebook" says how many
+  rules the session followed and how many got in its way, and lists them with what the
+  session wrote. It leads to the Rulebook's page, no longer to raw data.
 
 ### Fixed
 - **Many alerts at once play one sound** (DEV-2065). Allele started a sound player for every
