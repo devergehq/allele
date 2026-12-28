@@ -379,6 +379,36 @@ pub fn detect_phase_header(text: &str) -> Option<LocusPhase> {
     None
 }
 
+/// `text` without the line in which Locus has an agent rate the request. It is
+/// for Locus to check and tells a reader nothing (DEV-2044). A remark in
+/// brackets on that line goes with it, and anything else on it stays.
+pub fn without_classification(text: &str) -> &str {
+    let body = text.trim_start();
+    let (line, rest) = body.split_once('\n').unwrap_or((body, ""));
+    // Soft hyphens turn up inside the word.
+    let plain: String = line
+        .chars()
+        .filter(|c| !matches!(c, '*' | '_' | '#' | '\u{ad}'))
+        .collect();
+    let plain = plain.trim().to_ascii_lowercase();
+    let after = plain.strip_prefix("classification:").and_then(|rated| {
+        let rated = rated.trim_start();
+        let rated = rated.strip_prefix("non-").unwrap_or(rated);
+        rated.strip_prefix("trivial")
+    });
+    let Some(after) = after.map(str::trim) else {
+        return text;
+    };
+    if matches!(after, "" | ".") || (after.starts_with('(') && after.ends_with(')')) {
+        return rest.trim_start();
+    }
+    match line.to_ascii_lowercase().find("trivial") {
+        Some(at) => body[at + "trivial".len()..]
+            .trim_start_matches(|c: char| c.is_whitespace() || "*_.,:;-–—".contains(c)),
+        None => text,
+    }
+}
+
 fn is_classification_banner(text: &str) -> bool {
     let head = text.trim_start_matches(['*', '#', ' ']);
     head.to_ascii_lowercase().starts_with("classification:")
@@ -436,6 +466,31 @@ mod tests {
         RichEvent::TextBlock {
             text: s.to_string(),
             parent_agent_id: None,
+        }
+    }
+
+    #[test]
+    fn the_classification_line_goes_and_what_follows_stays() {
+        for (text, left) in [
+            ("**Classification: Trivial**\n\nDone.", "Done."),
+            ("**Classification: Trivial**", ""),
+            ("**Clas\u{ad}sification: Non-trivial**\n\nDone.", "Done."),
+            ("Classification: Non-trivial\n\nDone.", "Done."),
+            ("**Classification: Trivial** (same plan)\n\nDone.", "Done."),
+            (
+                "**Classification: Non-trivial**, phase 6\n\nDone.",
+                "phase 6\n\nDone.",
+            ),
+            ("**Classification: Trivial** Done.", "Done."),
+            // Not that line.
+            ("Classification: birds", "Classification: birds"),
+            (
+                "Done.\n\nClassification: Trivial",
+                "Done.\n\nClassification: Trivial",
+            ),
+            ("  Done.", "  Done."),
+        ] {
+            assert_eq!(without_classification(text), left, "{text}");
         }
     }
 

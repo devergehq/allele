@@ -149,11 +149,12 @@ impl StreamParser {
         if op.operation.as_deref() != Some("enqueue") {
             return ParsedLine::new(Vec::new(), Coverage::Ignored);
         }
-        let content = op.content.unwrap_or_default();
-        let summary = first_line_truncated(&content, 120);
-        if summary.is_empty() {
+        // The message gets its own card when it is delivered. Until then only
+        // you want to know that yours was taken.
+        let Some(line) = op.content.as_deref().and_then(super::prompt::typed) else {
             return ParsedLine::new(Vec::new(), Coverage::Ignored);
-        }
+        };
+        let summary = first_line_truncated(&line, 120);
         ParsedLine::full(vec![RichEvent::Notice {
             kind: NoticeKind::Queued,
             text: summary,
@@ -875,6 +876,18 @@ mod tests {
                 assert_eq!(text, "run the tests");
             }
             other => panic!("expected a Queued notice, got {other:?}"),
+        }
+        for sent in [
+            r#"<cross-session-message from=\"uds:/x.sock\">hi</cross-session-message>"#,
+            r"<task-notification>\n<summary>done</summary>",
+            "[From the Floor, the agents' message board. Not from the user.]",
+            super::super::prompt::CARRY_ON,
+        ] {
+            let line =
+                format!(r#"{{"type":"queue-operation","operation":"enqueue","content":"{sent}"}}"#);
+            let parsed = parser.feed_line_detailed(&line);
+            assert_eq!(parsed.coverage, Coverage::Ignored, "{sent}");
+            assert!(parsed.events.is_empty(), "{sent}");
         }
         // The dequeue half of the same action would double every entry.
         let dequeue = r#"{"type":"queue-operation","operation":"dequeue","sessionId":"s1","content":"run the tests"}"#;

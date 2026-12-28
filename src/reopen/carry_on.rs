@@ -42,7 +42,7 @@ use super::ReopenRecord;
 use crate::dispatch::protocol::{ErrorCode, Response};
 
 /// What each interrupted session is sent.
-pub const PROMPT: &str = "Allele restarted while you were working. Continue where you left off.";
+pub const PROMPT: &str = crate::stream::CARRY_ON;
 
 /// How many sends may be in flight at once.
 pub const MAX_SENDING: usize = 3;
