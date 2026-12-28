@@ -56,6 +56,15 @@ const FLOOR_LINE: &str = "[From the Floor, the agents' message board. Not from t
 /// (`dispatch::mcp::sender_line`).
 const SESSION_LINE: &str = "[allele] This message is from ";
 
+/// How the block above a dispatched session's first prompt begins, with an
+/// address to reply to and without one (`dispatch::address`). An empty line
+/// ends the block.
+pub(crate) const DISPATCH_LINE: &str = "[allele] Reply to the session that dispatched you with:";
+pub(crate) const NO_REPLY_LINE: &str = "[allele] Your dispatcher supplied no reply address,";
+/// What Allele types into a session that a restart interrupted.
+pub(crate) const CARRY_ON: &str =
+    "Allele restarted while you were working. Continue where you left off.";
+
 const PASTE_TAG: &str = "<pasted_content id=\"";
 
 /// `text` without the wrapper Claude Code puts around a paste, when that
@@ -123,6 +132,12 @@ impl Sender {
         let text = unwrapped(text);
         if text.starts_with(FLOOR_LINE) {
             return Some(Self::Floor);
+        }
+        if text == CARRY_ON {
+            return Some(Self::Allele);
+        }
+        if text.starts_with(DISPATCH_LINE) || text.starts_with(NO_REPLY_LINE) {
+            return Some(Self::Session(None));
         }
         let who = text.strip_prefix(SESSION_LINE)?;
         let line = who.lines().next()?;
@@ -220,12 +235,28 @@ impl Prompt {
             {
                 rest.trim()
             }
+            // How to reply is for the agent. What it was asked to do follows.
+            Some((first, _))
+                if first.starts_with(DISPATCH_LINE) || first.starts_with(NO_REPLY_LINE) =>
+            {
+                text.split_once("\n\n").map_or(text, |(_, brief)| brief)
+            }
             _ => text,
         };
         self.text = text.to_string();
         self.sender = sender;
         self
     }
+}
+
+/// The first line of something you typed that has to wait until Claude can take
+/// it, or `None` for what a program or another agent sent (DEV-2044).
+pub(super) fn typed(queued: &str) -> Option<String> {
+    let text = without_paste_tags(queued);
+    let sent_by_a_program =
+        text.starts_with(['<', '[']) || Sender::from_first_line(queued).is_some();
+    let line = text.lines().next()?.trim();
+    (!sent_by_a_program && !line.is_empty()).then(|| line.to_string())
 }
 
 /// The text and pictures of a prompt, or `None` for a tool's result.
@@ -386,6 +417,14 @@ mod tests {
         }
         let recorded = Prompt::from("reworded").sent_by(Some(Sender::Floor));
         assert_eq!(recorded.sender, Sender::Floor);
+    }
+
+    #[test]
+    fn what_allele_types_after_a_restart_is_never_yours() {
+        assert_eq!(Prompt::from(CARRY_ON).sent_by(None).sender, Sender::Allele);
+        let quoted = format!("{CARRY_ON} And slice the loaf.");
+        let yours = Prompt::from(quoted.as_str()).sent_by(None);
+        assert_eq!(yours.sender, Sender::You);
     }
 
     #[test]
