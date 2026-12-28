@@ -30,6 +30,8 @@ use crate::catch_up::{gather, parts};
 use crate::dispatch::protocol::{ErrorCode, Response};
 use crate::remote::conversation::Feed;
 use crate::remote::conversation_client::{ConversationPhase, RemoteConversation};
+use crate::remote::files::Outgoing;
+use crate::rich::attachments::Attachment;
 use crate::rich::column::framed;
 use crate::rich::compose_bar::{ComposeBar, ComposeBarEvent};
 use crate::rich::{Conversation, RichView, RichViewEvent};
@@ -145,6 +147,13 @@ pub enum ConversationEvent {
     ShowScreen,
 }
 
+struct Sending {
+    text: String,
+    attachments: Vec<Attachment>,
+    /// The stream it went on, which is the one that answers.
+    stream: u64,
+}
+
 pub struct ConversationPane {
     pub(super) conversation: RemoteConversation,
     pub(super) host_name: SharedString,
@@ -164,11 +173,19 @@ pub struct ConversationPane {
     /// the panel and there is room.
     pub(super) panel_shown: bool,
     pub(super) panel_ui: crate::session_panel::draw::Ui,
-    /// The text of a prompt on its way, put back if it does not go.
-    sending: Option<String>,
+    /// A prompt on its way, put back if it does not go.
+    sending: Option<Sending>,
     notice: Option<(SharedString, Instant)>,
     _redraw: Task<()>,
     _clock: Task<()>,
+}
+
+impl Sending {
+    /// The other Mac has its files now.
+    fn forget(self) {
+        let paths: Vec<_> = self.attachments.into_iter().map(|a| a.path).collect();
+        crate::remote::files::remove(&paths);
+    }
 }
 
 impl EventEmitter<ConversationEvent> for ConversationPane {}
@@ -181,17 +198,25 @@ impl ConversationPane {
         tool_visibility: std::collections::HashMap<String, bool>,
         cx: &mut Context<Self>,
     ) -> Self {
+        // Files wait in a folder of their own until they are sent. The
+        // session's id comes from the other Mac, so it names no folder.
+        let waiting = uuid::Uuid::new_v4().to_string();
+        let folder = waiting.clone();
+        cx.on_release(move |_, _| crate::rich::attachments::cleanup_session(&folder))
+            .detach();
         let compose = cx.new(|cx| {
-            // Attachment storage is keyed by session; nothing is ever stored
-            // under this one, attachments being off.
-            let mut bar = ComposeBar::new(cx, font_size, String::new()).without_attachments();
+            let mut bar = ComposeBar::new(cx, font_size, waiting)
+                .with_largest_file(crate::remote::files::MAX_FILE_BYTES);
+            bar.allow_attachments(false, cx);
             bar.set_placeholder(placeholder(&host_name, false));
             bar
         });
         cx.subscribe(
             &compose,
             |this: &mut Self, _bar, event: &ComposeBarEvent, cx| match event {
-                ComposeBarEvent::Submit { text, .. } => this.send_prompt(text.clone(), cx),
+                ComposeBarEvent::Submit { text, attachments } => {
+                    this.send_prompt(text.clone(), attachments.clone(), cx)
+                }
             },
         )
         .detach();
@@ -356,7 +381,7 @@ impl ConversationPane {
             }
         }
         for result in self.conversation.take_prompt_results() {
-            let text = self.sending.take();
+            let sent = self.sending.take();
             if let Some(complaint) = prompt_complaint(&self.host_name, &result) {
                 // Not typed there (or not seen to start): give the words back.
                 let unconfirmed = matches!(
@@ -366,12 +391,31 @@ impl ConversationPane {
                         ..
                     }
                 );
-                if let (Some(text), false) = (text, unconfirmed) {
-                    self.compose.update(cx, |bar, cx| bar.restore(&text, cx));
+                match sent {
+                    Some(sent) if !unconfirmed => self.give_back(sent, cx),
+                    Some(sent) => sent.forget(),
+                    None => {}
                 }
                 self.show_notice(complaint, cx);
+            } else if let Some(sent) = sent {
+                sent.forget();
             }
         }
+        let live = self.conversation.phase() == ConversationPhase::Live;
+        let stream = self.conversation.stream();
+        let lost = |s: &mut Sending| !live || s.stream != stream;
+        if let Some(sent) = self.sending.take_if(lost) {
+            self.give_back(sent, cx);
+            let host = &self.host_name;
+            let text = format!(
+                "The link to {host} was lost before it said your message arrived. \
+                 See if it is in the conversation before you send it again."
+            );
+            self.show_notice(text, cx);
+        }
+        let takes_files = self.conversation.offers_files();
+        self.compose
+            .update(cx, |bar, cx| bar.allow_attachments(takes_files, cx));
         cx.notify();
     }
 
@@ -511,16 +555,39 @@ impl ConversationPane {
         )
     }
 
-    fn send_prompt(&mut self, text: String, cx: &mut Context<Self>) {
+    fn give_back(&mut self, sent: Sending, cx: &mut Context<Self>) {
+        self.compose.update(cx, |bar, cx| {
+            bar.restore(&sent.text, cx);
+            bar.restore_attachments(sent.attachments, cx);
+        });
+    }
+
+    fn send_prompt(&mut self, text: String, attachments: Vec<Attachment>, cx: &mut Context<Self>) {
+        let sending = Sending {
+            text,
+            attachments,
+            stream: self.conversation.stream(),
+        };
         // The box refuses to submit while locked; this is the last word.
         if self.lock().is_some() {
-            self.compose.update(cx, |bar, cx| bar.restore(&text, cx));
+            self.give_back(sending, cx);
             return;
         }
-        match self.conversation.send_prompt(&text) {
-            Ok(()) => self.sending = Some(text),
+        let files = sending.attachments.iter().map(|a| Outgoing {
+            path: a.path.clone(),
+            number: a.number,
+        });
+        let files: Vec<_> = files.collect();
+        let went = if files.is_empty() {
+            self.conversation.send_prompt(&sending.text)
+        } else {
+            let text = sending.text.clone();
+            self.conversation.send_with_files(text, files)
+        };
+        match went {
+            Ok(()) => self.sending = Some(sending),
             Err(e) => {
-                self.compose.update(cx, |bar, cx| bar.restore(&text, cx));
+                self.give_back(sending, cx);
                 self.show_notice(format!("Not sent: {e}."), cx);
             }
         }

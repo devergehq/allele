@@ -161,6 +161,7 @@ mod tests {
             started_at_ms: 1,
             fresh: true,
             panel: false,
+            files: false,
             bytes,
         }
     }

@@ -277,6 +277,9 @@ pub enum Frame {
         /// of it has arrived. An older host doesn't say.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         bytes: Option<u64>,
+        /// This host takes files with a prompt, and understands `send_file`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        files: bool,
     },
     /// Host → client: what the session is doing and wants, on open and
     /// whenever it changes.
@@ -314,7 +317,16 @@ pub enum Frame {
     /// session and submit it. Needs `control`, read now. Refused, with
     /// nothing typed, while the session is blocked on a prompt. While it works
     /// the message is queued; an Allele before DEV-2016 refuses it as busy.
-    SendPrompt { text: String },
+    SendPrompt {
+        text: String,
+        /// The files that go with it, all sent before it (DEV-2018).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<super::files::SentFile>,
+    },
+    /// Client → host, on a conversation stream: a piece of a file for the next
+    /// prompt. Needs `control`, read for every piece. Only to a host that
+    /// offered it. Whatever is wrong with it is in the prompt's answer.
+    SendFile { piece: super::files::Piece },
     /// Host → client: how the prompt went — `prompted` once the session has
     /// visibly started on it or queued it, or an error saying why nothing was sent.
     PromptSent { result: Response },
