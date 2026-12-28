@@ -13,6 +13,7 @@ pub mod archive_trash;
 pub mod build_folders;
 pub mod launch;
 pub mod migrate;
+pub mod scratch;
 pub mod trash;
 
 /// Absolute path to the sessions root (`~/.allele/sessions`) — the parent

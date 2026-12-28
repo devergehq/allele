@@ -89,14 +89,17 @@ const PARK: SettingSpec = SettingSpec {
     key: Some("drawer_park_idle_mins"),
     keywords: &["park", "memory", "dev server"],
 };
-const BUILD_FOLDER: SettingSpec = SettingSpec {
-    id: "discard-build-folder",
+const LEFTOVERS: SettingSpec = SettingSpec {
+    id: "discard-cleans-up",
     group: "Archives",
-    label: "Delete the build folder on discard",
-    help: "Only the cargo build folder that no other checkout uses, when cargo \
-           keeps it outside the session's folder. It is not needed to restore.",
-    key: Some("discard_removes_build_folder"),
-    keywords: &["cargo", "rust", "target", "disk", "space", "clean"],
+    label: "Clean up after discarded sessions",
+    help: "Deletes a session's cargo build folder when you discard it, and its \
+           Claude Code scratch folder when its archive is deleted. What another \
+           checkout or a running program uses stays.",
+    key: Some("discard_cleans_up"),
+    keywords: &[
+        "cargo", "rust", "target", "disk", "space", "clean", "scratch",
+    ],
 };
 const RETENTION: SettingSpec = SettingSpec {
     id: "archive-retention",
@@ -111,16 +114,7 @@ const RETENTION: SettingSpec = SettingSpec {
 /// Every Sessions row, in pane order. The pane renders from this and search
 /// indexes it (DEV-1513).
 pub(super) const SETTINGS: &[SettingSpec] = &[
-    PULL,
-    CLEANUP,
-    CONTINUE,
-    PROMOTE,
-    REST,
-    AWAKE,
-    USAGE,
-    PARK,
-    RETENTION,
-    BUILD_FOLDER,
+    PULL, CLEANUP, CONTINUE, PROMOTE, REST, AWAKE, USAGE, PARK, RETENTION, LEFTOVERS,
 ];
 
 /// Mirrors the Sessions settings and pushes each edit back to the app.
@@ -138,7 +132,7 @@ pub(super) struct SessionsSection {
     continue_interrupted_sessions: bool,
     usage_counting_enabled: bool,
     archive_retention_days: u64,
-    discard_removes_build_folder: bool,
+    discard_cleans_up: bool,
     rest_after_hours: u64,
     drawer_park_idle_mins: u64,
     /// Allele's defaults, for the source chips and Reset.
@@ -167,7 +161,7 @@ impl SessionsSection {
             continue_interrupted_sessions: settings.continue_interrupted_sessions,
             usage_counting_enabled: settings.usage_counting_enabled,
             archive_retention_days: settings.archive_retention_days.max(1),
-            discard_removes_build_folder: settings.discard_removes_build_folder,
+            discard_cleans_up: settings.discard_cleans_up,
             rest_after_hours: settings.rest_after_hours,
             drawer_park_idle_mins: settings.drawer_park_idle_mins,
             defaults: Settings::default(),
@@ -213,10 +207,7 @@ impl SessionsSection {
                 &d.archive_retention_days,
                 |d| days(*d),
             ),
-            Source::of_bool(
-                self.discard_removes_build_folder,
-                d.discard_removes_build_folder,
-            ),
+            Source::of_bool(self.discard_cleans_up, d.discard_cleans_up),
         ]
     }
 
@@ -272,7 +263,7 @@ impl SessionsSection {
         id: &str,
         cx: &mut Context<SettingsWindowState>,
     ) -> Option<SettingRow> {
-        let [pull, cleanup, carry_on, promote, rest, awake, usage, park, retention, build_folder] =
+        let [pull, cleanup, carry_on, promote, rest, awake, usage, park, retention, leftovers] =
             self.sources();
         let d = &self.defaults;
         let row = match id {
@@ -355,13 +346,13 @@ impl SessionsSection {
                 SettingsAction::UpdateDrawerParkIdleMins,
                 cx,
             ),
-            id if id == BUILD_FOLDER.id => bool_row(
-                &BUILD_FOLDER,
-                self.discard_removes_build_folder,
-                d.discard_removes_build_folder,
-                build_folder,
-                |s| &mut s.discard_removes_build_folder,
-                SettingsAction::UpdateDiscardRemovesBuildFolder,
+            id if id == LEFTOVERS.id => bool_row(
+                &LEFTOVERS,
+                self.discard_cleans_up,
+                d.discard_cleans_up,
+                leftovers,
+                |s| &mut s.discard_cleans_up,
+                SettingsAction::UpdateDiscardCleansUp,
                 cx,
             ),
             id if id == RETENTION.id => self.retention_row(retention, cx),

@@ -1684,7 +1684,7 @@ impl AppState {
                 Some((cmd, env))
             });
 
-        let removes_build_folder = self.user_settings.discard_removes_build_folder;
+        let cleans_up = self.user_settings.discard_cleans_up;
 
         // Drop the Session — this frees the terminal_view entity (if any),
         // which fires cleanup hooks then kills the PTY process group via
@@ -1790,7 +1790,7 @@ impl AppState {
                         }
                         // Cargo can only say where the build folder is while
                         // the workspace is in its place (DEV-1903).
-                        let build_folders = if removes_build_folder {
+                        let build_folders = if cleans_up {
                             clone::build_folders::of_clone(
                                 &clone_path,
                                 &canonical_for_task,
@@ -1819,10 +1819,14 @@ impl AppState {
                                 // removes it, so two threads never strip
                                 // the same entry at once.
                                 let entry = clone::trash_clone(&clone_path, &[])?;
-                                clone::build_folders::spawn_removal(
-                                    build_folders,
-                                    vec![entry.clone(), canonical_for_task.clone()],
-                                );
+                                if cleans_up {
+                                    clone::build_folders::spawn_removal(
+                                        build_folders,
+                                        entry.clone(),
+                                        canonical_for_task.clone(),
+                                        session_id_for_task.clone(),
+                                    );
+                                }
                                 clone::archive_trash::spawn_strip_to_ignored(
                                     entry,
                                     canonical_for_task,

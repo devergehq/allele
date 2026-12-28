@@ -84,6 +84,18 @@ pub fn of_clone(
     source: &Path,
     ask: impl Fn(&Path) -> Option<Workspace>,
 ) -> Vec<PathBuf> {
+    let mut found = of_copy(clone, source, ask);
+    // What lies inside goes to the trash with the workspace.
+    found.retain(|f| !f.starts_with(clone));
+    found
+}
+
+/// [`of_clone`], with the folders inside `clone` too.
+pub fn of_copy(
+    clone: &Path,
+    source: &Path,
+    ask: impl Fn(&Path) -> Option<Workspace>,
+) -> Vec<PathBuf> {
     let mut known: Vec<PathBuf> = Vec::new();
     let mut found: Vec<PathBuf> = Vec::new();
     let mut asked = 0;
@@ -100,19 +112,19 @@ pub fn of_clone(
             continue;
         };
         known.extend(workspace.members);
-        let outside: Vec<PathBuf> = workspace
+        let own: Vec<PathBuf> = workspace
             .folders
             .into_iter()
-            .filter(|f| f.is_absolute() && !f.starts_with(clone) && !found.contains(f))
+            .filter(|f| f.is_absolute() && !found.contains(f))
             .collect();
-        if outside.is_empty() {
+        if own.is_empty() {
             continue;
         }
         // Without an answer for the checkout, nobody knows who else uses it.
         let Some(theirs) = ask(&source.join(&package)) else {
             continue;
         };
-        found.extend(outside.into_iter().filter(|f| !theirs.folders.contains(f)));
+        found.extend(own.into_iter().filter(|f| !theirs.folders.contains(f)));
     }
     found
 }
@@ -127,6 +139,10 @@ fn packages(clone: &Path) -> Vec<PathBuf> {
     else {
         return Vec::new();
     };
+    // A copy without git has its own `Cargo.toml` at most.
+    if !out.status.success() && clone.join("Cargo.toml").is_file() {
+        return vec![PathBuf::new()];
+    }
     let mut found: Vec<PathBuf> = String::from_utf8_lossy(&out.stdout)
         .split('\0')
         .filter(|p| !p.is_empty())
@@ -186,25 +202,38 @@ pub fn remove(
 /// What a stopped session started may take a moment to end.
 const TRIES: [u64; 3] = [2, 20, 120];
 
-/// [`remove`] each of `folders` on a thread of its own, and log what became of
-/// it. `workspace_and_source` are the folders that must not go with them; a
-/// program that still works in the first counts as using the build folder.
-pub fn spawn_removal(folders: Vec<PathBuf>, workspace_and_source: Vec<PathBuf>) {
-    if folders.is_empty() {
-        return;
-    }
+/// On a thread of its own: [`remove`] each of `folders`, which the discarded
+/// workspace used, and the build folders of the app copies in the scratch
+/// folder of `session_id`. What became of each is logged. `trashed` is where
+/// the workspace is now; a program that still works there counts as using them.
+pub fn spawn_removal(
+    mut folders: Vec<PathBuf>,
+    trashed: PathBuf,
+    source: PathBuf,
+    session_id: String,
+) {
     let work = move || {
-        let mut stay: Vec<&Path> = workspace_and_source.iter().map(PathBuf::as_path).collect();
+        let scratch = super::scratch::root().and_then(|r| super::scratch::folder(&r, &session_id));
+        if let Some(scratch) = &scratch {
+            folders.extend(super::scratch::build_folders_in(
+                scratch, &source, ask_cargo,
+            ));
+        }
         let home = crate::paths::root();
-        stay.extend(home.as_deref());
+        let stay: Vec<&Path> = [
+            Some(trashed.as_path()),
+            Some(source.as_path()),
+            home.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
         for folder in &folders {
             let mut result = Err(Kept::InUse);
             for wait in TRIES {
                 std::thread::sleep(std::time::Duration::from_secs(wait));
                 let mut busy = super::migrate::in_use_probe();
-                result = remove(folder, &stay, |f| {
-                    busy(f) || workspace_and_source.first().is_some_and(|w| busy(w))
-                });
+                result = remove(folder, &stay, |f| busy(f) || busy(&trashed));
                 if result != Err(Kept::InUse) {
                     break;
                 }

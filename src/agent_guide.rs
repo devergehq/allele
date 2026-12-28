@@ -146,9 +146,9 @@ pub(crate) const SETTINGS: &[SettingDoc] = &[
         "When a quit or crash cut sessions off mid-task, the next launch prompts each reopened one to carry on once its agent is up, three at a time; a session you type into first is skipped. The ⌘Q banner can turn it off for one quit; Quit and update always continues. Default true. Also in Settings → Sessions.",
     ),
     doc(
-        "discard_removes_build_folder",
+        "discard_cleans_up",
         "bool",
-        "When cargo keeps its build files outside the workspace (`build.build-dir`, `CARGO_TARGET_DIR`), discarding a session also deletes the build folder that only its workspace used. Kept: a folder the project's own checkout uses too, one without cargo's `CACHEDIR.TAG`, and one in use. Default true. Also in Settings → Sessions.",
+        "Clean up what a discarded session leaves outside its workspace. On discard: the cargo build folder that only its workspace used (`build.build-dir`, `CARGO_TARGET_DIR`), and the build folders of app copies in its Claude Code scratch folder. When its archive is deleted or expires: the scratch folder itself. Kept: a build folder the project's own checkout uses too, one without cargo's `CACHEDIR.TAG`, and anything in use. Default true. Also in Settings → Sessions.",
     ),
     doc(
         "archive_retention_days",
