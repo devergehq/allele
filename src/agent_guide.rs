@@ -146,6 +146,11 @@ pub(crate) const SETTINGS: &[SettingDoc] = &[
         "When a quit or crash cut sessions off mid-task, the next launch prompts each reopened one to carry on once its agent is up, three at a time; a session you type into first is skipped. The ⌘Q banner can turn it off for one quit; Quit and update always continues. Default true. Also in Settings → Sessions.",
     ),
     doc(
+        "discard_removes_build_folder",
+        "bool",
+        "When cargo keeps its build files outside the workspace (`build.build-dir`, `CARGO_TARGET_DIR`), discarding a session also deletes the build folder that only its workspace used. Kept: a folder the project's own checkout uses too, one without cargo's `CACHEDIR.TAG`, and one in use. Default true. Also in Settings → Sessions.",
+    ),
+    doc(
         "archive_retention_days",
         "integer",
         "Days an archived session is kept. After this its `refs/allele/archive/<id>` ref, its Archives row and its `~/.allele/trash` entry are deleted together; trash entries with no archive go at the same age. Checked at launch and hourly, and at once when changed. Default 14; values below 1 mean 1. Also in Settings → Sessions.",

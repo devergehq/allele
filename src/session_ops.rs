@@ -1684,6 +1684,8 @@ impl AppState {
                 Some((cmd, env))
             });
 
+        let removes_build_folder = self.user_settings.discard_removes_build_folder;
+
         // Drop the Session — this frees the terminal_view entity (if any),
         // which fires cleanup hooks then kills the PTY process group via
         // the Drop impl on PtyTerminal. Suspended sessions have
@@ -1786,6 +1788,17 @@ impl AppState {
                         if clone_path == canonical_for_task {
                             return clone::delete_clone(&clone_path);
                         }
+                        // Cargo can only say where the build folder is while
+                        // the workspace is in its place (DEV-1903).
+                        let build_folders = if removes_build_folder {
+                            clone::build_folders::of_clone(
+                                &clone_path,
+                                &canonical_for_task,
+                                clone::build_folders::ask_cargo,
+                            )
+                        } else {
+                            Vec::new()
+                        };
                         // Archive the session's work into canonical
                         // before the clone is trashed. Order is
                         // load-bearing — the archive must run while
@@ -1806,6 +1819,10 @@ impl AppState {
                                 // removes it, so two threads never strip
                                 // the same entry at once.
                                 let entry = clone::trash_clone(&clone_path, &[])?;
+                                clone::build_folders::spawn_removal(
+                                    build_folders,
+                                    vec![entry.clone(), canonical_for_task.clone()],
+                                );
                                 clone::archive_trash::spawn_strip_to_ignored(
                                     entry,
                                     canonical_for_task,

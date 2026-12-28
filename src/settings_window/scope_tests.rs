@@ -150,6 +150,7 @@ fn allele_only_settings_are_locked_below_allele() {
     for key in [
         "keep_awake_while_working",
         "usage_counting_enabled",
+        "discard_removes_build_folder",
         "agents",
         "remote.machine_name",
         "sync.bucket",

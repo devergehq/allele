@@ -506,6 +506,13 @@ reads these directories through symlinks and won't overwrite them.
    flagged `assume-unchanged` / `skip-worktree`. Otherwise the copy is kept
    whole apart from the cleanup paths.
 
+5. Off-thread: if the archive was complete, delete the cargo build folder that
+   only this workspace used (DEV-1903), when cargo keeps it outside the
+   workspace. Cargo is asked where it is before the workspace moves. A folder is
+   kept when the project's own checkout uses it too, when it has no
+   `CACHEDIR.TAG` from cargo, or when it is in use. Turn this off with
+   `discard_removes_build_folder` (Settings → Sessions).
+
 **Delete archive / Delete all archives** delete the archive ref, then remove
 that session's `~/.allele/trash/<project>-<id8>-*` entry off the UI thread.
 An entry that cannot be removed is logged and left for the retention sweep; an

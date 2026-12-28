@@ -390,6 +390,12 @@ pub struct Settings {
     #[serde(default = "default_archive_retention_days")]
     pub archive_retention_days: u64,
 
+    /// Discarding a session also removes the cargo build folder that only its
+    /// workspace used, when cargo keeps it outside the workspace (DEV-1903).
+    /// Default: ON.
+    #[serde(default = "default_true")]
+    pub discard_removes_build_folder: bool,
+
     /// When true, the sidebar shows only sessions with a live agent attached
     /// (see `SessionStatus::is_active`) and hides any project left with
     /// nothing to show. Suspended/Done sessions are hidden, not deleted —
@@ -822,6 +828,7 @@ impl Default for Settings {
             continue_interrupted_sessions: true,
             usage_counting_enabled: true,
             archive_retention_days: default_archive_retention_days(),
+            discard_removes_build_folder: true,
             sidebar_active_only: false,
             attention_bar_collapsed: false,
             session_panel_visible: true,

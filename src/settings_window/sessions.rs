@@ -89,6 +89,15 @@ const PARK: SettingSpec = SettingSpec {
     key: Some("drawer_park_idle_mins"),
     keywords: &["park", "memory", "dev server"],
 };
+const BUILD_FOLDER: SettingSpec = SettingSpec {
+    id: "discard-build-folder",
+    group: "Archives",
+    label: "Delete the build folder on discard",
+    help: "Only the cargo build folder that no other checkout uses, when cargo \
+           keeps it outside the session's folder. It is not needed to restore.",
+    key: Some("discard_removes_build_folder"),
+    keywords: &["cargo", "rust", "target", "disk", "space", "clean"],
+};
 const RETENTION: SettingSpec = SettingSpec {
     id: "archive-retention",
     group: "Archives",
@@ -102,7 +111,16 @@ const RETENTION: SettingSpec = SettingSpec {
 /// Every Sessions row, in pane order. The pane renders from this and search
 /// indexes it (DEV-1513).
 pub(super) const SETTINGS: &[SettingSpec] = &[
-    PULL, CLEANUP, CONTINUE, PROMOTE, REST, AWAKE, USAGE, PARK, RETENTION,
+    PULL,
+    CLEANUP,
+    CONTINUE,
+    PROMOTE,
+    REST,
+    AWAKE,
+    USAGE,
+    PARK,
+    RETENTION,
+    BUILD_FOLDER,
 ];
 
 /// Mirrors the Sessions settings and pushes each edit back to the app.
@@ -120,6 +138,7 @@ pub(super) struct SessionsSection {
     continue_interrupted_sessions: bool,
     usage_counting_enabled: bool,
     archive_retention_days: u64,
+    discard_removes_build_folder: bool,
     rest_after_hours: u64,
     drawer_park_idle_mins: u64,
     /// Allele's defaults, for the source chips and Reset.
@@ -148,6 +167,7 @@ impl SessionsSection {
             continue_interrupted_sessions: settings.continue_interrupted_sessions,
             usage_counting_enabled: settings.usage_counting_enabled,
             archive_retention_days: settings.archive_retention_days.max(1),
+            discard_removes_build_folder: settings.discard_removes_build_folder,
             rest_after_hours: settings.rest_after_hours,
             drawer_park_idle_mins: settings.drawer_park_idle_mins,
             defaults: Settings::default(),
@@ -166,7 +186,7 @@ impl SessionsSection {
         self.sources().iter().filter(|s| s.is_changed()).count()
     }
 
-    fn sources(&self) -> [Source; 9] {
+    fn sources(&self) -> [Source; 10] {
         let d = &self.defaults;
         [
             Source::of_bool(
@@ -192,6 +212,10 @@ impl SessionsSection {
                 &self.archive_retention_days,
                 &d.archive_retention_days,
                 |d| days(*d),
+            ),
+            Source::of_bool(
+                self.discard_removes_build_folder,
+                d.discard_removes_build_folder,
             ),
         ]
     }
@@ -248,7 +272,7 @@ impl SessionsSection {
         id: &str,
         cx: &mut Context<SettingsWindowState>,
     ) -> Option<SettingRow> {
-        let [pull, cleanup, carry_on, promote, rest, awake, usage, park, retention] =
+        let [pull, cleanup, carry_on, promote, rest, awake, usage, park, retention, build_folder] =
             self.sources();
         let d = &self.defaults;
         let row = match id {
@@ -329,6 +353,15 @@ impl SessionsSection {
                 |s| &mut s.drawer_park_idle_mins,
                 d.drawer_park_idle_mins,
                 SettingsAction::UpdateDrawerParkIdleMins,
+                cx,
+            ),
+            id if id == BUILD_FOLDER.id => bool_row(
+                &BUILD_FOLDER,
+                self.discard_removes_build_folder,
+                d.discard_removes_build_folder,
+                build_folder,
+                |s| &mut s.discard_removes_build_folder,
+                SettingsAction::UpdateDiscardRemovesBuildFolder,
                 cx,
             ),
             id if id == RETENTION.id => self.retention_row(retention, cx),

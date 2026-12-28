@@ -376,6 +376,9 @@ pub enum SettingsAction {
     /// Set `archive_retention_days` (DEV-1472) and sweep at once, so a
     /// shorter period applies now rather than at the next hourly sweep.
     UpdateArchiveRetentionDays(u64),
+    /// Toggle removing a discarded session's cargo build folder (DEV-1903).
+    /// Read at the next discard.
+    UpdateDiscardRemovesBuildFolder(bool),
     /// Set `rest_after_hours` (DEV-1511): hours before an idle session's row
     /// fades. `0` turns fading off. Read at every sidebar render.
     UpdateRestAfterHours(u64),

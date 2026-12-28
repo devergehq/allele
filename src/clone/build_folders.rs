@@ -13,6 +13,7 @@ use std::fs::{self, File};
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use tracing::{info, warn};
 
 /// First line of the `CACHEDIR.TAG` that cargo writes into a build folder.
 const MARK: &str = "Signature: 8a477f597d28d172789f06886806bc55";
@@ -180,6 +181,50 @@ pub fn remove(
         return Err(Kept::InUse);
     }
     super::remove_tree_paced(&folder).map_err(|e| Kept::Failed(e.to_string()))
+}
+
+/// What a stopped session started may take a moment to end.
+const TRIES: [u64; 3] = [2, 20, 120];
+
+/// [`remove`] each of `folders` on a thread of its own, and log what became of
+/// it. `workspace_and_source` are the folders that must not go with them; a
+/// program that still works in the first counts as using the build folder.
+pub fn spawn_removal(folders: Vec<PathBuf>, workspace_and_source: Vec<PathBuf>) {
+    if folders.is_empty() {
+        return;
+    }
+    let work = move || {
+        let mut stay: Vec<&Path> = workspace_and_source.iter().map(PathBuf::as_path).collect();
+        let home = crate::paths::root();
+        stay.extend(home.as_deref());
+        for folder in &folders {
+            let mut result = Err(Kept::InUse);
+            for wait in TRIES {
+                std::thread::sleep(std::time::Duration::from_secs(wait));
+                let mut busy = super::migrate::in_use_probe();
+                result = remove(folder, &stay, |f| {
+                    busy(f) || workspace_and_source.first().is_some_and(|w| busy(w))
+                });
+                if result != Err(Kept::InUse) {
+                    break;
+                }
+            }
+            match result {
+                Ok(()) => info!("Discard: removed the build folder {}", folder.display()),
+                Err(Kept::Missing) => {}
+                Err(why) => warn!(
+                    "Discard: kept the build folder {}: {why:?}",
+                    folder.display()
+                ),
+            }
+        }
+    };
+    if let Err(e) = std::thread::Builder::new()
+        .name("allele-build-folders".to_string())
+        .spawn(work)
+    {
+        warn!("Could not start removing build folders: {e}");
+    }
 }
 
 /// The locks of every profile in `folder` (`debug`, `<target>/release`, …), or

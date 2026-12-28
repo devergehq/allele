@@ -1423,6 +1423,11 @@ impl AppState {
                 self.mark_settings_dirty();
                 self.sample_usage();
             }
+            SettingsAction::UpdateDiscardRemovesBuildFolder(enabled) => {
+                *skip_refocus = true;
+                self.user_settings.discard_removes_build_folder = enabled;
+                self.mark_settings_dirty();
+            }
             SettingsAction::UpdateArchiveRetentionDays(days) => {
                 *skip_refocus = true;
                 let days = days.max(1);
