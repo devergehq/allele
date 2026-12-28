@@ -266,7 +266,7 @@ impl AppState {
             facts: &facts,
             wants: &wants,
             conversation,
-            ui: panel.ui,
+            ui: panel.ui.clone(),
             cannot: None,
             files,
             typing,
@@ -471,6 +471,7 @@ mod tests {
             value: value.into(),
             tone: Tone::Plain,
             opens: None,
+            items: Vec::new(),
         }
     }
 

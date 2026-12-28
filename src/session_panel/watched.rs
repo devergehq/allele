@@ -138,6 +138,11 @@ fn for_another_mac(mut found: Made) -> Made {
         if !row.opens.as_ref().is_some_and(opens_anywhere) {
             row.opens = None;
         }
+        for item in &mut row.items {
+            if !item.opens.as_ref().is_some_and(opens_anywhere) {
+                item.opens = None;
+            }
+        }
     }
     if let Posts::Known { newest, .. } = &mut found.posts {
         for post in newest {
@@ -157,7 +162,7 @@ pub(crate) fn opens_anywhere(opens: &Opens) -> bool {
 mod tests {
     use super::super::draw::PanelHost as _;
     use super::super::floor::{Post, Posts};
-    use super::super::made::{pull_requests_in, Opens, Row, Tone};
+    use super::super::made::{pull_requests_in, Item, Opens, Row, Tone};
     use super::*;
     use crate::app_state::fixture::Fixture;
     use crate::project::Project;
@@ -183,7 +188,14 @@ mod tests {
             label: "Desk".into(),
             value: "1 to confirm".into(),
             tone: Tone::Plain,
-            opens,
+            opens: opens.clone(),
+            items: vec![Item {
+                title: "1".into(),
+                value: "Open".into(),
+                tone: Tone::Plain,
+                note: None,
+                opens,
+            }],
         }
     }
 
@@ -208,6 +220,11 @@ mod tests {
             },
         };
         let sent = for_another_mac(made);
+        let of_items = sent.rows.iter().map(|r| r.items[0].opens.clone());
+        assert_eq!(
+            of_items.collect::<Vec<_>>(),
+            [pull.clone(), None, None, None]
+        );
         let opens: Vec<_> = sent.rows.into_iter().map(|r| r.opens).collect();
         assert_eq!(opens, [pull, None, None, None]);
         let Posts::Known { newest, .. } = sent.posts else {
