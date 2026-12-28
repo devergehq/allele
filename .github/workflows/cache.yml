@@ -11,7 +11,7 @@ name: Dependency cache
 
 on:
   push:
-    branches: [master]
+    branches: [master, trial/dev-2053-base]
     paths:
       - Cargo.toml
       - Cargo.lock
