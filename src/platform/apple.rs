@@ -13,7 +13,9 @@
 
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
+use super::one_at_a_time::OneAtATime;
 use crate::errors::{AlleleError, Result};
 
 /// APFS `clonefile(2)` backend.
@@ -85,7 +87,21 @@ impl super::BrowserIntegration for AppleBrowser {
 
 /// `open(1)` / `afplay` / `osascript display dialog` backend.
 /// Delegates to [`crate::hooks`] where logic is already implemented.
-pub(crate) struct AppleShell;
+pub(crate) struct AppleShell {
+    sounds: OneAtATime,
+}
+
+/// Alert sounds take a second or two. One still playing after this long is
+/// stopped.
+const LONGEST_SOUND: Duration = Duration::from_secs(30);
+
+impl Default for AppleShell {
+    fn default() -> Self {
+        Self {
+            sounds: OneAtATime::new(LONGEST_SOUND),
+        }
+    }
+}
 
 impl super::SystemShell for AppleShell {
     fn open_url(&self, url: &str) {
@@ -117,7 +133,17 @@ impl super::SystemShell for AppleShell {
     }
 
     fn play_sound(&self, sound: &str) {
-        crate::hooks::play_sound(sound);
+        let mut command = Command::new("afplay");
+        command
+            .arg(sound)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        match self.sounds.start(command) {
+            Ok(true) => {}
+            Ok(false) => tracing::debug!("{sound} not played: another sound still plays"),
+            Err(e) => tracing::warn!("AppleShell::play_sound({sound}): {e}"),
+        }
     }
 
     fn show_fatal_dialog(&self, title: &str, body: &str) {

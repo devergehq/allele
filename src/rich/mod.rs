@@ -18,6 +18,7 @@
 //! `RichViewEvent::Submit` for the caller to route into the PTY using
 //! the same bracketed-paste path the Scratch Pad uses.
 
+pub mod agents;
 pub mod attachments;
 // Content column measures (DEV-571): the shared block frame and the narrower
 // running-text measure inside it.
@@ -39,6 +40,8 @@ pub mod milestones;
 mod scrollbar;
 pub mod selection;
 mod sent_files;
+mod shell_writes;
+mod worked;
 mod your_messages;
 // The agent status contract (DEV-514): the versioned, credential-free channel
 // that replaced parsing Locus phase names out of assistant prose. Spec lives in

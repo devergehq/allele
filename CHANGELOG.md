@@ -20,6 +20,20 @@ Changes on `master` awaiting the next tagged release.
   something. Click one to go to it in the conversation. It works for a session on another
   Mac too. The panel still opens on Now.
 
+### Fixed
+- **Many alerts at once play one sound** (DEV-2065). Allele started a sound player for every
+  alert, and enough of them can overload macOS's sound service and take the sound away from
+  the whole Mac. An alert that arrives while a sound still plays is now silent. Its
+  notification still appears.
+
+### Changed
+- **What other agents say is one line** (DEV-2049): who sent it and how it begins. A click
+  opens it. The side panel has an Agents tab with each talk, both ways, newest first.
+- **Finished work is one line** (DEV-2048): "Worked 12m · 14 calls · 3 notes · 4 files
+  changed · 1 failed" stands between your message and the reply. A click opens it.
+  Work that is going on stays open, and so does what you are reading. Files that shell
+  commands change are counted too.
+
 ## [0.27.0] - 2026-12-28
 
 ### Added

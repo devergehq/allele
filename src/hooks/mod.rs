@@ -673,30 +673,6 @@ impl EventWatcher {
 
 // --- attention affordances ---------------------------------------------------
 
-/// Play a macOS system sound asynchronously via `afplay`. Spawns as a
-/// fully detached background process — never blocks the UI thread.
-/// Silently does nothing on non-macOS.
-pub fn play_sound(path: &str) {
-    #[cfg(target_os = "macos")]
-    {
-        use std::process::{Command, Stdio};
-        let mut command = Command::new("afplay");
-        command
-            .arg(path)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        if let Err(e) = crate::proc::spawn_and_reap(command) {
-            tracing::warn!("play_sound({path}): spawn failed: {e}");
-        }
-    }
-
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = path; // avoid unused warning
-    }
-}
-
 /// Make `s` safe to place between double quotes in an AppleScript string
 /// literal. Backslashes are escaped first, then quotes, so a trailing `\` in
 /// the input cannot swallow the closing quote. Callers pass text they do not

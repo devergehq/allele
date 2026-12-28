@@ -10,6 +10,7 @@ use super::made::{Opens, Row, Tone};
 use super::{floor, now, WIDTH};
 use crate::catch_up::facts::{clock_time, day_name, TerminalAsk, WantsNow};
 use crate::decisions::{ago, Decision};
+use crate::rich::agents::Talk;
 use crate::rich::asks::Asks;
 use crate::rich::compose_bar::ComposeBar;
 use crate::rich::document::{BlockId, FloorNotice};
@@ -31,6 +32,7 @@ const FEW_MILESTONES: usize = 40;
 pub(crate) enum View {
     #[default]
     Now,
+    Agents,
     Floor,
     Time,
 }
@@ -47,6 +49,8 @@ pub(super) struct Unfolded {
     asked: bool,
     /// Whether all milestones are listed.
     milestones: bool,
+    /// The talk shown whole, by its oldest message.
+    talk: Option<BlockId>,
 }
 
 /// What the user is looking at in the panel.
@@ -135,20 +139,34 @@ pub(crate) fn render_panel<V: PanelHost>(shown: Shown, cx: &mut Context<V>) -> A
     let line = made.and_then(|made| floor::line(&told.unwrap_or_default(), &made.posts));
     // Until the Floor has answered for this session, stay where the user is.
     let on_floor = shown.ui.view == View::Floor && (line.is_some() || made.is_none());
-    let on_time = shown.ui.view == View::Time && view.is_some();
-    let on = match (on_floor, on_time) {
-        (true, _) => View::Floor,
-        (_, true) => View::Time,
+    let talks = view.as_ref().map(|view| view.read(cx).talks());
+    let talks = talks.unwrap_or_default();
+    let on = match shown.ui.view {
+        View::Floor if on_floor => View::Floor,
+        View::Time if view.is_some() => View::Time,
+        View::Agents if !talks.is_empty() => View::Agents,
         _ => View::Now,
     };
-    let floor = on_floor || line.is_some();
-    let tabs = view.is_some().then(|| render_tabs(on, floor, cx));
-    if let Some(view) = view.as_ref().filter(|_| on_time) {
+    let has_floor = on_floor || line.is_some();
+    let tabs = view
+        .is_some()
+        .then(|| render_tabs(on, !talks.is_empty(), has_floor, cx));
+    if let Some(view) = view.as_ref().filter(|_| on == View::Time) {
         let milestones = view.read(cx).milestones();
         return panel()
             .children(tabs)
             .children(asks)
             .child(render_time(&milestones, shown.ui.unfolded.milestones, cx))
+            .into_any_element();
+    }
+    if on == View::Agents {
+        let talks = talks
+            .into_iter()
+            .map(|talk| render_talk(talk, shown.ui.unfolded.talk, cx));
+        return panel()
+            .children(tabs)
+            .children(asks)
+            .children(talks.collect::<Vec<_>>())
             .into_any_element();
     }
     if on_floor {
@@ -215,8 +233,13 @@ fn panel() -> Stateful<Div> {
         .text_size(px(12.0))
 }
 
-fn render_tabs<V: PanelHost>(on: View, floor: bool, cx: &mut Context<V>) -> AnyElement {
-    let tab = |id, label, view: View, cx: &mut Context<V>| {
+fn render_tabs<V: PanelHost>(
+    on: View,
+    agents: bool,
+    floor: bool,
+    cx: &mut Context<V>,
+) -> AnyElement {
+    let tab = |id: &'static str, label, view: View, cx: &mut Context<V>| {
         link(id, label, cx, move |this, _w, cx| {
             this.ui().view = view;
             cx.notify();
@@ -239,8 +262,65 @@ fn render_tabs<V: PanelHost>(on: View, floor: bool, cx: &mut Context<V>) -> AnyE
         .border_b_1()
         .border_color(theme().border_subtle)
         .child(tab("panel-tab-now", "Now", View::Now, cx))
+        .children(agents.then(|| tab("panel-tab-agents", "Agents", View::Agents, cx)))
         .children(floor.then(|| tab("panel-tab-floor", "Floor", View::Floor, cx)))
         .child(tab("panel-tab-time", "Time", View::Time, cx))
+        .into_any_element()
+}
+
+/// The talk with one other session. A click on a message goes to it.
+fn render_talk<V: PanelHost>(
+    talk: Talk,
+    whole: Option<BlockId>,
+    cx: &mut Context<V>,
+) -> AnyElement {
+    let oldest = talk.messages.last().map(|m| m.id);
+    let count = talk.messages.len();
+    let few = if whole == oldest { count } else { FEW_POSTS };
+    let hidden = count.saturating_sub(few);
+    let rows = talk.messages.into_iter().take(few).map(|message| {
+        let id = message.id;
+        let (who, colour) = match message.sent {
+            true => ("Sent", theme().text_secondary),
+            false => ("Got", theme().text_primary),
+        };
+        div()
+            .id(("panel-talk", id))
+            .debug_selector(move || format!("talk-{id}"))
+            .w_full()
+            .flex()
+            .gap(px(6.0))
+            .cursor_pointer()
+            .hover(|s| s.bg(theme().bg_hover))
+            .child(
+                div()
+                    .w(px(28.0))
+                    .flex_shrink_0()
+                    .text_color(theme().text_dim)
+                    .child(who),
+            )
+            .child(wrapped(floor::short(&message.text), colour))
+            .on_click(cx.listener(move |this: &mut V, _e, _w, cx| {
+                if let Some(view) = this.conversation() {
+                    view.update(cx, |view, cx| view.show_from_top(id, cx));
+                }
+            }))
+    });
+    let rows: Vec<_> = rows.collect();
+    let more = (hidden > 0).then(|| {
+        let label = format!("Show {hidden} more");
+        let id = SharedString::from(format!("panel-talk-more-{}", oldest.unwrap_or_default()));
+        link(id, label, cx, move |this: &mut V, _w, cx| {
+            this.ui().unfolded.talk = oldest;
+            cx.notify();
+        })
+        .text_color(theme().accent)
+    });
+    let count = div().text_color(theme().text_dim).child(count.to_string());
+    section()
+        .child(heading_row(talk.name, count))
+        .children(rows)
+        .children(more)
         .into_any_element()
 }
 
@@ -580,16 +660,16 @@ fn section() -> Div {
         .border_color(theme().border_subtle)
 }
 
-fn heading(text: &'static str, colour: Hsla) -> Div {
+fn heading(text: impl Into<SharedString>, colour: Hsla) -> Div {
     div()
         .text_size(px(11.0))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(colour)
-        .child(text)
+        .child(text.into())
 }
 
 /// A heading with something small at the other end of its line.
-fn heading_row(text: &'static str, end: impl IntoElement) -> Div {
+fn heading_row(text: impl Into<SharedString>, end: impl IntoElement) -> Div {
     div()
         .flex()
         .flex_row()
@@ -599,7 +679,7 @@ fn heading_row(text: &'static str, end: impl IntoElement) -> Div {
 }
 
 fn link<V: 'static>(
-    id: &'static str,
+    id: impl Into<ElementId>,
     label: impl IntoElement,
     cx: &mut Context<V>,
     act: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
@@ -1176,6 +1256,30 @@ mod tests {
         assert_eq!(went, Some(3), "the second reply");
         click("asked-dismiss-0", cx);
         assert_eq!(open(&host, cx), 1);
+    }
+
+    #[gpui::test]
+    fn the_talk_with_other_sessions_has_its_own_tab(cx: &mut TestAppContext) {
+        let (host, cx) = host(&["Fine.".into()], None, cx);
+        assert!(
+            cx.debug_bounds("panel-tab-agents").is_none(),
+            "nothing in it"
+        );
+        let rich = cx.read(|cx| host.read(cx).rich.clone());
+        rich.update(cx, |view, cx| {
+            let from = crate::stream::Sender::Session(Some("Baker".into()));
+            let prompt = crate::stream::Prompt {
+                sender: from,
+                ..crate::stream::Prompt::from("The oven is free.")
+            };
+            view.push_user_prompt(prompt, cx);
+        });
+        host.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        click("panel-tab-agents", cx);
+        click("talk-3", cx);
+        let went = cx.read(|cx| rich.read(cx).last_jump());
+        assert_eq!(went, Some(3));
     }
 
     #[gpui::test]
