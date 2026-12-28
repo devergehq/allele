@@ -36,6 +36,8 @@ pub struct Prompt {
     /// Delivered while Claude was working on something else, so what follows
     /// is not only an answer to it.
     pub mid_turn: bool,
+    /// When, in Unix seconds, if the transcript says.
+    pub at: Option<u64>,
 }
 
 /// Something you typed.
@@ -46,6 +48,7 @@ impl From<&str> for Prompt {
             text: text.to_string(),
             pictures: Vec::new(),
             mid_turn: false,
+            at: None,
         }
     }
 }
@@ -155,7 +158,9 @@ impl Prompt {
         }
         let record: Value = serde_json::from_str(line).ok()?;
         let is = |name: &str| record.get(name).and_then(Value::as_bool) == Some(true);
-        match record.get("type")?.as_str()? {
+        let at = record.get("timestamp").and_then(Value::as_str);
+        let at = at.and_then(crate::catch_up::gather::parse_rfc3339);
+        let prompt = match record.get("type")?.as_str()? {
             // The summary that replaces a long conversation.
             "user" if is("isCompactSummary") => None,
             "user" => Self::build(
@@ -179,7 +184,8 @@ impl Prompt {
                 })
             }
             _ => None,
-        }
+        };
+        prompt.map(|prompt| Self { at, ..prompt })
     }
 
     fn build(content: &Value, origin: Option<&Value>, is_meta: bool) -> Option<Self> {
@@ -213,6 +219,7 @@ impl Prompt {
             text,
             pictures,
             mid_turn: false,
+            at: None,
         })
     }
 
@@ -311,6 +318,13 @@ mod tests {
         assert_eq!(read(user(json!("hello"))), Some("hello".into()));
         let human = with(user(json!("hello")), "origin", json!({"kind": "human"}));
         assert_eq!(read(human), Some("hello".into()));
+    }
+
+    #[test]
+    fn a_prompt_knows_when_it_was_sent() {
+        let line =
+            r#"{"type":"user","message":{"content":"hi"},"timestamp":"2000-03-01T00:00:00.000Z"}"#;
+        assert_eq!(Prompt::read(line).unwrap().at, Some(951_868_800));
     }
 
     #[test]

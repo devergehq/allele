@@ -432,6 +432,13 @@ impl RichDocument {
         self.said.get(&id) == Some(&Said::Note)
     }
 
+    /// Whether a block shows a line Allele could not read.
+    pub fn is_unread_event(&self, id: BlockId) -> bool {
+        use crate::rich::narrative::NarrativeRole;
+        self.annotation(id)
+            .is_some_and(|a| a.role == NarrativeRole::Unsupported)
+    }
+
     /// Whether the text at `ix` has its speaker's name above it.
     ///
     /// Each reply does, and no note (DEV-2045). Where nothing says which it
