@@ -32,6 +32,11 @@ pub fn handle(
             code: ErrorCode::PermissionDenied,
             message: "only a person can add a project, in Allele's window".to_string(),
         },
+        Request::ProjectsCheck { .. } => Response::Error {
+            code: ErrorCode::PermissionDenied,
+            message: "only a person can run a project's ready check, in Allele's window"
+                .to_string(),
+        },
         Request::SessionsList => sessions_list(state, cx),
         Request::SessionsStatus { session_id } => sessions_status(state, &session_id, cx),
         Request::SessionsDiscard { session_id } => sessions_discard(state, &session_id, window, cx),
@@ -71,6 +76,7 @@ pub(crate) fn project_summary(p: &crate::project::Project) -> ProjectSummary {
         source_path: p.source_path.to_string_lossy().to_string(),
         session_count: p.sessions.len(),
         git_remote: p.git_remote.clone(),
+        readiness: p.readiness.clone(),
     }
 }
 

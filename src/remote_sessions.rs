@@ -490,6 +490,7 @@ mod tests {
             source_path: String::new(),
             session_count: 0,
             git_remote: None,
+            readiness: None,
         };
         let list = [project("web"), project("Allele"), project("api")];
         let local = |name: &str| ProjectIdentity {
@@ -508,6 +509,7 @@ mod tests {
             source_path: String::new(),
             session_count: 0,
             git_remote: Some(remote.into()),
+            readiness: None,
         };
         let list = [
             project("1", "web", "github.com/other/web"),

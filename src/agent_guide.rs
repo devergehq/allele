@@ -264,6 +264,11 @@ pub(crate) const SETTINGS: &[SettingDoc] = &[
         "One-shot command run when a session is discarded. Resolved like `startup`.",
     ),
     doc(
+        "projects[].settings.ready",
+        "string | null",
+        "Command that says whether this Mac can work on the project. Exit code 0 means ready; otherwise its last line of output is the reason, which paired Macs see too. Runs in the source checkout for at most 60 seconds. Resolved like `startup`.",
+    ),
+    doc(
         "projects[].settings.env",
         "object<string, string>",
         "Environment variables for every process a session spawns. Values support `{{unique_port}}` and `{{folder}}`.",
@@ -399,6 +404,11 @@ pub(crate) const PROJECT_CONFIG: &[SettingDoc] = &[
         "One-shot command run when a session is discarded.",
     ),
     doc(
+        "ready",
+        "string",
+        "Command that says whether a Mac can work on the project: exit code 0, or a last line of output with the reason. Runs in the source checkout, relative to it, for at most 60 seconds.",
+    ),
+    doc(
         "env",
         "object<string, string>",
         "Environment variables for every process a session spawns.",
@@ -525,9 +535,9 @@ pub(crate) fn render(paths: &GuidePaths) -> String {
         "\n## Project config (`allele.json`)\n\nAn optional `allele.json` at a project's root, \
          checked in so everyone who clones the repo gets it. When present it replaces the \
          project's orchestration in `settings.json` as a whole: `terminals`, `startup`, \
-         `shutdown` and `preview` left out of it are absent, not inherited. `env` and \
-         `path_prepend` fall back to `settings.json` when empty. A malformed file is ignored \
-         with a warning.\n\n",
+         `shutdown` and `preview` left out of it are absent, not inherited. `env`, \
+         `path_prepend` and `ready` fall back to `settings.json` when empty. A malformed file is ignored \
+         with a warning, and the project then counts as not ready.\n\n",
     );
     out.push_str("| Key | Type | What it does |\n|---|---|---|\n");
     for s in PROJECT_CONFIG {

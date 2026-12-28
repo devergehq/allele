@@ -55,6 +55,11 @@ pub struct ProjectConfig {
     /// clone is archived/trashed. Empty or whitespace-only is absent.
     #[serde(default)]
     pub shutdown: Option<String>,
+    /// Command that says whether this Mac can work on the project: exit code
+    /// 0, or a last line of output with the reason. Runs in the source copy,
+    /// not in a session. See [`crate::ready`].
+    #[serde(default)]
+    pub ready: Option<String>,
     /// Literal environment variables for every process the session spawns.
     /// See `ProjectSettings::env`.
     #[serde(default)]
@@ -73,17 +78,21 @@ impl ProjectConfig {
     /// This is the backwards-compatible path. The preferred source is
     /// `from_settings()` which reads from `~/.config/allele/settings.json`.
     pub fn load(project_root: &Path) -> Option<Self> {
-        let path = project_root.join("allele.json");
-        let contents = std::fs::read_to_string(&path).ok()?;
-        match serde_json::from_str::<Self>(&contents) {
-            Ok(cfg) => Some(cfg),
-            Err(e) => {
-                warn!(
-                    "allele.json at {} failed to parse ({e}) — ignoring",
-                    path.display()
-                );
-                None
-            }
+        Self::try_load(project_root).unwrap_or_else(|why| {
+            warn!("{}: {why} — ignoring", project_root.display());
+            None
+        })
+    }
+
+    /// [`Self::load`], for a caller that must tell "no file" (`Ok(None)`) from
+    /// "a file that can't be used" (`Err`, with why).
+    pub(crate) fn try_load(project_root: &Path) -> Result<Option<Self>, String> {
+        match std::fs::read_to_string(project_root.join("allele.json")) {
+            Ok(text) => serde_json::from_str(&text)
+                .map(Some)
+                .map_err(|e| format!("allele.json is not valid: {e}")),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("allele.json can't be read: {e}")),
         }
     }
 
@@ -106,6 +115,7 @@ impl ProjectConfig {
             agent: None,
             startup: settings.startup.clone(),
             shutdown: settings.shutdown.clone(),
+            ready: settings.ready.clone(),
             env: settings.env.clone(),
             path_prepend: settings.path_prepend.clone(),
         })
@@ -139,7 +149,7 @@ impl ProjectEnv {
     /// Consequence worth knowing: an empty declaration cannot *clear* an
     /// inherited value, because empty is how "undeclared" is spelled in JSON
     /// for a map and a list. `agent: null` behaves the same way.
-    fn pick(cfg: Option<&ProjectConfig>, settings: &ProjectSettings) -> Self {
+    pub(crate) fn pick(cfg: Option<&ProjectConfig>, settings: &ProjectSettings) -> Self {
         let declared_vars = cfg.map(|c| c.env.clone()).unwrap_or_default();
         let declared_paths = cfg.map(|c| c.path_prepend.clone()).unwrap_or_default();
         Self {

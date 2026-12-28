@@ -41,6 +41,16 @@ const SHUTDOWN: SettingSpec = SettingSpec {
     key: Some("shutdown"),
     keywords: &["shutdown", "teardown", "script"],
 };
+const READY: SettingSpec = SettingSpec {
+    id: "project-ready",
+    group: "Run commands",
+    label: "Ready check",
+    help: "Says whether this Mac can work on the project. Exit code 0 means ready; otherwise \
+           the last line it prints is the reason, which paired Macs see too. Runs in the \
+           project's own folder, for at most 60 seconds.",
+    key: Some("ready"),
+    keywords: &["ready", "check", "doctor", "runner"],
+};
 const TERMINALS: SettingSpec = SettingSpec {
     id: "project-terminals",
     group: "Run commands",
@@ -111,6 +121,7 @@ pub(super) const ROW_KEYS: &[&str] = &[
     "notifications_enabled",
     "startup",
     "shutdown",
+    "ready",
     "terminals",
     "env",
     "path_prepend",
@@ -120,6 +131,7 @@ pub(super) const ROW_KEYS: &[&str] = &[
 pub(super) struct ProjectScopeSection {
     startup_input: Entity<TextInput>,
     shutdown_input: Entity<TextInput>,
+    ready_input: Entity<TextInput>,
     terminal_label_input: Entity<TextInput>,
     terminal_command_input: Entity<TextInput>,
     env_key_input: Entity<TextInput>,
@@ -154,7 +166,13 @@ impl ProjectScopeSection {
             )
         });
         let shutdown_input = cx.new(|cx| TextInput::new(cx, shutdown.unwrap_or_default(), "None"));
-        for (input, key) in [(&startup_input, "startup"), (&shutdown_input, "shutdown")] {
+        let ready: Option<String> = typed(value("ready"));
+        let ready_input = cx.new(|cx| TextInput::new(cx, ready.unwrap_or_default(), "None"));
+        for (input, key) in [
+            (&startup_input, "startup"),
+            (&shutdown_input, "shutdown"),
+            (&ready_input, "ready"),
+        ] {
             cx.subscribe(input, move |this, input, event: &TextInputEvent, cx| {
                 if matches!(event, TextInputEvent::Changed | TextInputEvent::Submitted) {
                     let text = input.read(cx).text().trim().to_string();
@@ -166,6 +184,7 @@ impl ProjectScopeSection {
         Self {
             startup_input,
             shutdown_input,
+            ready_input,
             terminal_label_input: cx.new(|cx| TextInput::new(cx, "", "Label")),
             terminal_command_input: cx.new(|cx| TextInput::new(cx, "", "Command")),
             env_key_input: cx.new(|cx| TextInput::new(cx, "", "NAME")),
@@ -190,6 +209,7 @@ impl ProjectScopeSection {
             id if id == SHUTDOWN.id => {
                 SettingRow::of(&SHUTDOWN).control(field(self.shutdown_input.clone()))
             }
+            id if id == READY.id => SettingRow::of(&READY).control(field(self.ready_input.clone())),
             id if id == TERMINALS.id => SettingRow::of(&TERMINALS).body(self.terminals_body(cx)),
             id if id == ENV.id => SettingRow::of(&ENV).body(self.env_body(cx)),
             id if id == PATH.id => SettingRow::of(&PATH).body(self.path_body(cx)),
@@ -450,12 +470,19 @@ pub(super) fn render(
         }
     }
     for (heading, specs) in super::search::grouped(SETTINGS) {
-        let rows: Vec<AnyElement> = specs
-            .iter()
-            .filter_map(|spec| this.project_scope.setting(spec.id, cx))
-            .filter(SettingRow::shown)
-            .map(IntoElement::into_any_element)
-            .collect();
+        let mut rows: Vec<AnyElement> = Vec::new();
+        for spec in specs {
+            let Some(row) = this.project_scope.setting(spec.id, cx) else {
+                continue;
+            };
+            if !row.shown() {
+                continue;
+            }
+            rows.push(row.into_any_element());
+            if spec.id == READY.id {
+                rows.extend(last_check_row(&path, cx));
+            }
+        }
         if !rows.is_empty() {
             pane = pane.child(group(heading, rows));
         }
@@ -463,8 +490,49 @@ pub(super) fn render(
     pane.into_any_element()
 }
 
+/// What the ready check last found, and "Check Now".
+fn last_check_row(
+    path: &std::path::Path,
+    cx: &mut Context<SettingsWindowState>,
+) -> Option<AnyElement> {
+    let (id, found) = crate::ready::app::at_path(path, cx)?;
+    let mut help = match &found {
+        None => "Not checked since Allele started.".to_string(),
+        Some(found) => match found.problem() {
+            None => format!("Ready, checked {}.", found.when()),
+            Some(why) => format!("Not ready: {why} (checked {}).", found.when()),
+        },
+    };
+    if let Some(file) = crate::paths::ready_output_dir()
+        .and_then(|folder| crate::ready::output_file(&folder, &id))
+        .filter(|file| found.is_some() && file.exists())
+    {
+        let file = super::projects::tilde(&file);
+        help.push_str(&format!(" Its output stays on this Mac, in {file}."));
+    }
+    let check = super::row::button(
+        "project-check-now",
+        "Check Now",
+        cx.listener(move |_, _, _, cx| {
+            let Some(asked) = crate::ready::app::ask(&id, cx) else {
+                return;
+            };
+            cx.spawn(async move |this, cx| {
+                // The result is on the project, where this row reads it.
+                let _ = asked.answer().await;
+                let _ = this.update(cx, |_, cx| cx.notify());
+            })
+            .detach();
+        }),
+    );
+    let row = SettingRow::new("project-last-check", "Last check")
+        .help(help)
+        .control(div().child(check));
+    Some(row.into_any_element())
+}
+
 /// This page's own rows.
-pub(super) const SETTINGS: &[SettingSpec] = &[STARTUP, SHUTDOWN, TERMINALS, ENV, PATH];
+pub(super) const SETTINGS: &[SettingSpec] = &[STARTUP, SHUTDOWN, READY, TERMINALS, ENV, PATH];
 
 /// "This repo has an allele.json…", with Open allele.json.
 fn repo_banner(locked: usize, cx: &mut Context<SettingsWindowState>) -> Div {

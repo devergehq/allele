@@ -85,6 +85,13 @@ pub struct ProjectSettings {
     #[serde(default)]
     pub shutdown: Option<String>,
 
+    /// Command that says whether this Mac can work on the project (DEV-2031):
+    /// exit code 0, or a last line of output with the reason. Runs in the
+    /// source copy. Relative paths resolve the same way as `startup`; one set
+    /// in `allele.json` wins. See [`crate::ready`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ready: Option<String>,
+
     // --- session environment -------------------------------------------------
     /// Literal environment variables exported into every process this
     /// project's sessions spawn: the agent PTY, drawer terminals, and the

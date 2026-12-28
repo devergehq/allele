@@ -131,6 +131,9 @@ impl AppState {
         self.projects.push(project);
         self.mark_settings_dirty();
         cx.notify();
+        // Tells whoever is at this Mac when something is missing. The Mac that
+        // asked for the project joins this check, or runs it again (DEV-2031).
+        let _ = crate::ready::app::ask(&summary.id, cx);
         summary
     }
 }

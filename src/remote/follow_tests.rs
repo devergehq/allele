@@ -111,15 +111,17 @@ impl Mac {
         dispatch: Arc<dyn RemoteDispatch>,
     ) -> Self {
         let adds = crate::project_adds::ProjectAdds::unavailable();
-        Self::start_adding(net, name, allow, dispatch, adds).await
+        let checks = crate::ready::ReadyChecks::unavailable();
+        Self::start_hosting(net, name, allow, dispatch, adds, checks).await
     }
 
-    pub(super) async fn start_adding(
+    pub(super) async fn start_hosting(
         net: &Arc<MemNet>,
         name: &str,
         allow: bool,
         dispatch: Arc<dyn RemoteDispatch>,
         project_adds: crate::project_adds::ProjectAdds,
+        ready_checks: crate::ready::ReadyChecks,
     ) -> Self {
         let binder = Arc::new(MemBinder {
             net: Arc::clone(net),
@@ -133,6 +135,7 @@ impl Mac {
         };
         let control = ControlContext {
             project_adds,
+            ready_checks,
             dispatch,
             host_name: HostName::new(Some(name.into()), || None),
             status_feed: feed.clone(),
@@ -437,6 +440,7 @@ async fn raw_host(
         Arc::new(AtomicBool::new(true)),
         ControlContext {
             project_adds: crate::project_adds::ProjectAdds::unavailable(),
+            ready_checks: crate::ready::ReadyChecks::unavailable(),
             dispatch: Arc::new(Unavailable),
             host_name: HostName::new(Some("Desk".into()), || None),
             status_feed: feed.clone(),
@@ -618,6 +622,7 @@ impl RemoteDispatch for Script {
                     source_path: "/Users/someone/allele".into(),
                     session_count: 0,
                     git_remote: None,
+                    readiness: None,
                 }],
             },
             Request::SessionsCreate(req) => Response::Created {

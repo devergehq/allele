@@ -256,7 +256,8 @@ impl RemoteService {
     /// queue `control.sock` feeds. `screens` finds a session's terminal for
     /// a screen stream (DEV-1165); `conversations` answers a conversation
     /// stream (DEV-1272); `project_adds` adds projects a paired machine asks
-    /// for (DEV-2030). `computer_name` is this Mac's name, looked up only
+    /// for (DEV-2030), and `ready_checks` says whether they are ready
+    /// (DEV-2031). `computer_name` is this Mac's name, looked up only
     /// when a peer first needs it.
     pub(crate) fn production(
         secrets: Arc<dyn SecretStore>,
@@ -266,6 +267,7 @@ impl RemoteService {
         conversations: Arc<dyn super::conversation::ConversationSource>,
         status_feed: StatusFeed,
         project_adds: ProjectAdds,
+        ready_checks: crate::ready::ReadyChecks,
         computer_name: impl Fn() -> Option<String> + Send + Sync + 'static,
     ) -> Self {
         let control = ControlContext {
@@ -276,6 +278,7 @@ impl RemoteService {
             status_feed,
             viewers: Default::default(),
             project_adds,
+            ready_checks,
         };
         Self::new(
             crate::rt::handle(),
@@ -865,6 +868,8 @@ pub(crate) fn call_deadline(op: &Request) -> Duration {
         Request::SessionsDiscard { .. } => Duration::from_secs(120),
         // The host waits up to 30 s to see the session start on it.
         Request::SessionsPrompt { .. } => Duration::from_secs(60),
+        // The check itself is stopped after `ready::LIMIT`.
+        Request::ProjectsCheck { .. } => crate::ready::LIMIT + Duration::from_secs(30),
         // The host answers before it clones; the rest arrives as updates.
         Request::ProjectsAdd(_)
         | Request::ProjectsList

@@ -103,13 +103,18 @@ tab per terminal (each a real interactive `$SHELL`, so you can Ctrl+C and re-run
 freely). When a session is **discarded**, the shutdown hook runs before the
 clone is archived.
 
+A project can also have a **ready** check: a command that says whether a Mac can
+work on it, and if not, why. See
+[Ready check](docs/projects-and-sessions.md#ready-check-ready).
+
 There are **two configuration sources**, in precedence order:
 
 1. **`allele.json`** at the session clone root — if present, it wins. It also
    supports a `preview.url` and a per-project `agent` override.
 2. **Project settings** (Settings → project, persisted in
    `~/.config/allele/settings.json`) — the recommended place to configure
-   `terminals`, `startup`, and `shutdown`. Used whenever there's no `allele.json`.
+   `terminals`, `startup`, `shutdown`, and `ready`. Used whenever there's no
+   `allele.json`; `ready` also when the file doesn't set it.
 
 Quick `allele.json` example:
 

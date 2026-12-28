@@ -236,7 +236,7 @@ fn parse_progress(line: &str) -> Option<CloneProgress> {
 
 /// Drop `user:password@` from every URL in `text`. An `insteadOf` in the
 /// user's configuration can put a token in the address Git names.
-fn without_credentials(text: &str) -> String {
+pub(crate) fn without_credentials(text: &str) -> String {
     let mut parts = text.split("://");
     let mut clean = parts.next().unwrap_or_default().to_string();
     for part in parts {

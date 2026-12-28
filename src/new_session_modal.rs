@@ -8,9 +8,11 @@
 use crate::accessibility::DENSE_CONTROL_MIN_HEIGHT;
 use crate::dispatch::protocol::{CreateRequest, ProjectSummary, Request, Response};
 use crate::icon::{icon, name as icons};
+use crate::ready::Readiness;
 use crate::remote::follow::CallError;
 use crate::remote::RemoteService;
 use crate::remote_adds::RemoteAdd;
+use crate::remote_ready;
 use crate::remote_sessions::{failure_text, same_project, PickerHost, RemoteCreate};
 use crate::session::Orchestration;
 use crate::sidebar::groups::GroupNameTooLong;
@@ -211,6 +213,8 @@ pub struct NewSessionModal {
     target: Target,
     machine_selector_open: bool,
     project_selector_open: bool,
+    /// Ready checks asked for on the chosen host, by project id (DEV-2031).
+    ready_asked: std::collections::HashMap<String, remote_ready::Asked>,
     focus_handle: FocusHandle,
 }
 
@@ -289,6 +293,7 @@ impl NewSessionModal {
             target: Target::Local,
             machine_selector_open: false,
             project_selector_open: false,
+            ready_asked: Default::default(),
             focus_handle: cx.focus_handle(),
         }
     }
@@ -306,6 +311,7 @@ impl NewSessionModal {
     fn choose_machine(&mut self, choice: Option<usize>, cx: &mut Context<Self>) {
         self.machine_selector_open = false;
         self.project_selector_open = false;
+        self.ready_asked.clear();
         let Some(host) = choice.and_then(|i| self.machines.hosts.get(i).map(|h| (i, h.id))) else {
             self.target = Target::Local;
             cx.notify();
@@ -351,6 +357,111 @@ impl NewSessionModal {
             ),
         };
         cx.notify();
+    }
+
+    /// Have the chosen host check its project. The dialog stays usable.
+    fn check_ready(&mut self, project_id: String, cx: &mut Context<Self>) {
+        let Target::Remote { host: index, .. } = self.target else {
+            return;
+        };
+        let Some(host) = self.machines.hosts.get(index) else {
+            return;
+        };
+        let (peer, name, remote) = (host.id, host.name.clone(), self.machines.remote.clone());
+        self.ready_asked
+            .insert(project_id.clone(), remote_ready::Asked::Running);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let answer = remote_ready::check(&remote, peer, &name, project_id.clone()).await;
+            let _ = this.update(cx, |this, cx| {
+                this.ready_arrived(index, &project_id, answer);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn ready_arrived(
+        &mut self,
+        index: usize,
+        project_id: &str,
+        answer: Result<Option<Readiness>, String>,
+    ) {
+        // The user may have picked another machine while this one checked.
+        let Target::Remote {
+            host,
+            projects: HostProjects::Loaded { list, .. },
+        } = &mut self.target
+        else {
+            return;
+        };
+        if *host != index {
+            return;
+        }
+        let asked = match answer {
+            Ok(found) => {
+                let none = found.is_none();
+                if let Some(project) = list.iter_mut().find(|p| p.id == project_id) {
+                    project.readiness = found;
+                }
+                none.then_some(remote_ready::Asked::NoCheck)
+            }
+            Err(why) => Some(remote_ready::Asked::Failed(why)),
+        };
+        match asked {
+            Some(asked) => self.ready_asked.insert(project_id.to_string(), asked),
+            None => self.ready_asked.remove(project_id),
+        };
+    }
+
+    /// Whether the chosen project is ready there, with a way to ask.
+    fn ready_line(&self, project: &ProjectSummary, cx: &mut Context<Self>) -> Option<Div> {
+        // Running a check needs control, as starting a session does.
+        let host = self.remote_host()?;
+        let line = remote_ready::line(
+            &host.name,
+            project.readiness.as_ref(),
+            self.ready_asked.get(&project.id),
+        );
+        let button = line.button.filter(|_| host.can_create);
+        if line.text.is_empty() && button.is_none() {
+            return None;
+        }
+        let id = project.id.clone();
+        Some(
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .text_size(px(10.0))
+                .children((!line.text.is_empty()).then(|| {
+                    div()
+                        .text_color(if line.warn {
+                            theme().warning
+                        } else {
+                            theme().text_faint
+                        })
+                        .child(line.text)
+                }))
+                .children(button.map(|label| {
+                    div().flex().child(
+                        div()
+                            .id("new-session-check-ready")
+                            .cursor_pointer()
+                            .text_color(theme().accent)
+                            .hover(|s| s.underline())
+                            .child(label)
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this: &mut Self, _ev, _w, cx| {
+                                    cx.stop_propagation();
+                                    this.check_ready(id.clone(), cx);
+                                }),
+                            ),
+                    )
+                })),
+        )
     }
 
     /// Why Create is unavailable right now, if it is.
@@ -700,6 +811,9 @@ impl NewSessionModal {
                         );
                     }
                     body = body.child(options);
+                }
+                if let HostProject::There(at) = selected {
+                    body = body.children(list.get(*at).and_then(|p| self.ready_line(p, cx)));
                 }
                 if let (HostProject::AddThis, Some(host)) = (selected, self.remote_host()) {
                     let mut text = format!(
@@ -1926,6 +2040,7 @@ mod host_project_tests {
             source_path: String::new(),
             session_count: 0,
             git_remote: Some(git_remote.into()),
+            readiness: None,
         }
     }
 

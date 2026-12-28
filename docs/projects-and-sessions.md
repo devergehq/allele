@@ -50,6 +50,7 @@ Each project carries a `ProjectSettings` (`src/settings.rs`), persisted in
 | `terminals`           | Drawer terminals spawned for each session (see below).                    |
 | `startup`             | Session-start hook command (see below).                                   |
 | `shutdown`            | Session-end hook command (see below).                                     |
+| `ready`               | Command that says whether this Mac can work on the project (see [Ready check](#ready-check-ready)). |
 | `env`                 | Environment variables for every process a session spawns (see below).     |
 | `path_prepend`        | Directories pushed onto the front of `PATH` (see below).                  |
 | `session_cleanup_paths` | Extra paths, relative to the clone, stripped for this project on top of the global `session_cleanup_paths` (see [Discard](#end-to-end-flow)). |
@@ -95,6 +96,7 @@ one warning) and the project-settings values are used instead.
 | `terminals[]` (drawer tabs)      | ✅               | ✅            |
 | `startup` hook                   | ✅               | ✅            |
 | `shutdown` hook                  | ✅               | ✅            |
+| `ready` check                    | ✅               | ✅            |
 | `preview.url`                    | ❌               | ✅            |
 | `agent` override                 | ❌               | ✅            |
 
@@ -116,6 +118,7 @@ per-project agent, use `allele.json`.
   "agent":   "claude",
   "startup":  "bin/setup",
   "shutdown": "docker compose down",
+  "ready":    "bin/ready",
   "env":      { "APP_ENV": "local" },
   "path_prepend": ["/opt/homebrew/opt/php@8.3/bin"]
 }
@@ -336,6 +339,41 @@ A one-shot command that runs when a session is **discarded**
 
 Use it to tear down whatever `startup` brought up: stop containers, remove the
 session's Traefik route file, free external resources.
+
+---
+
+## Ready check (`ready`)
+
+Having the repository doesn't mean that a Mac can work on it: an `.env` file, a
+database or a tool can be missing. `ready` is an optional command that finds out
+(DEV-2031). Allele only runs it and shows its answer. It knows nothing about what
+the project needs.
+
+```sh
+#!/bin/sh
+# bin/ready
+test -e .env || { echo "no .env file"; exit 1; }
+pg_isready -q || { echo "the database is not running"; exit 1; }
+```
+
+- **Answer:** exit code 0 means ready. Otherwise the last line it prints, on either
+  output, is the reason.
+- **Where:** via `sh -c` in the project's **source folder**, not in a session, with the
+  project's `env` and `path_prepend`. `{{folder}}` is that folder. There is no
+  `{{unique_port}}`.
+- **When:** after a project is added from another Mac, and when you ask: "Check if Ready"
+  in the project's menu, "Check Now" in its settings, or New Session for a paired Mac.
+- **Limit:** after 60 seconds it is stopped with everything it started, and the project
+  counts as not ready. So does a check that can't be started, and an `allele.json` that
+  can't be read.
+- **Source:** a `ready` in `allele.json` wins; without one the project settings apply,
+  also when the file sets other things. In `allele.json` the command is relative to the
+  repository. In the project settings it is resolved as below.
+- **Paired Macs** see ready or not, the reason and the time. The output stays on the Mac
+  that ran it, in `~/.allele/ready/<project id>.log`, because it can hold secrets. Don't
+  print a secret on the last line.
+
+A project that isn't ready can still be used: you decide.
 
 ---
 

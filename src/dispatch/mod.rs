@@ -120,7 +120,7 @@ fn route_of(request: &protocol::Request) -> Route {
     match request {
         R::ProjectsList | R::SessionsList => Route::All,
         // Refused whichever window it reaches.
-        R::ProjectsAdd(_) => Route::Session(String::new()),
+        R::ProjectsAdd(_) | R::ProjectsCheck { .. } => Route::Session(String::new()),
         R::SessionsStatus { session_id }
         | R::SessionsDiscard { session_id }
         | R::SessionsInterrupt { session_id }
@@ -483,6 +483,7 @@ mod tests {
             source_path: format!("/tmp/{name}"),
             session_count: 0,
             git_remote: None,
+            readiness: None,
         };
         let joined = merge_list(
             R::Projects {

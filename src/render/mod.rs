@@ -869,6 +869,24 @@ impl AppState {
                         }),
                     ),
             )
+            .child(
+                menu_item(
+                    "project-ctx-check-ready",
+                    "Check if Ready",
+                    theme().text_primary,
+                )
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this: &mut Self, _event, _window, cx| {
+                        cx.stop_propagation();
+                        this.project_context_menu = None;
+                        if let Some(id) = this.projects.get(p_idx).map(|p| p.id.clone()) {
+                            this.check_ready(&id, cx);
+                        }
+                        cx.notify();
+                    }),
+                ),
+            )
             .children(self.add_to_mac_items(p_idx, cx))
             .child(separator())
             .child(

@@ -110,6 +110,7 @@ impl Host {
         let pairing = Arc::new(HostPairing::default());
         let control = ControlContext {
             project_adds: crate::project_adds::ProjectAdds::unavailable(),
+            ready_checks: crate::ready::ReadyChecks::unavailable(),
             dispatch,
             host_name: HostName::new(Some("Studio".into()), || None),
             status_feed: crate::status_feed::StatusFeed::new(),
