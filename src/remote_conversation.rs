@@ -105,6 +105,14 @@ impl AppState {
             .unwrap_or(crate::settings::AgentKind::Claude)
     }
 
+    /// Where Claude Code writes the session's transcript.
+    pub(crate) fn transcript_of(&self, session_id: &str) -> Option<std::path::PathBuf> {
+        let (cursor, session) = self.find_session(session_id)?;
+        let project = self.projects.get(cursor.project_idx)?;
+        let cwd = session.clone_path.as_ref().unwrap_or(&project.source_path);
+        crate::transcript::expected_session_jsonl(cwd, session.claude_session_id())
+    }
+
     /// What a paired Mac's conversation view needs about `session_id` now:
     /// where its transcript is, which format, and the catch-up facts.
     pub(crate) fn remote_conversation_look(
@@ -114,13 +122,7 @@ impl AppState {
     ) -> Option<SessionLook> {
         let now = Instant::now();
         let (cursor, session) = self.find_session(session_id)?;
-        let project = self.projects.get(cursor.project_idx)?;
-        let cwd = session
-            .clone_path
-            .clone()
-            .unwrap_or_else(|| project.source_path.clone());
-        let transcript =
-            crate::transcript::expected_session_jsonl(&cwd, session.claude_session_id());
+        let transcript = self.transcript_of(session_id);
         let agent = self.agent_kind_of(session);
         let mut facts = self.catch_up_facts_for(session);
         // The strip's away time is the host's arrival at the session, which

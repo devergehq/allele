@@ -299,10 +299,11 @@ pub enum Frame {
     },
     /// Client → host, on a conversation stream: type this prompt into the
     /// session and submit it. Needs `control`, read now. Refused, with
-    /// nothing typed, while the session is blocked on a prompt or working.
+    /// nothing typed, while the session is blocked on a prompt. While it works
+    /// the message is queued; an Allele before DEV-2016 refuses it as busy.
     SendPrompt { text: String },
     /// Host → client: how the prompt went — `prompted` once the session has
-    /// visibly started on it, or an error saying why nothing was sent.
+    /// visibly started on it or queued it, or an error saying why nothing was sent.
     PromptSent { result: Response },
     /// Client → host, on a conversation stream: its side panel is on screen,
     /// or no longer (DEV-1920). Only to a host that offered it.
