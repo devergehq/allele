@@ -166,7 +166,7 @@ pub struct ConversationPane {
     /// What arrived while the last of those were being read.
     after: Option<Vec<Feed>>,
     _shown: Task<()>,
-    compose: Entity<ComposeBar>,
+    pub(super) compose: Entity<ComposeBar>,
     /// The host said, in its hello, that this Mac holds `control`.
     pub(super) can_control: bool,
     /// Whether the side panel belongs on screen: this tab is, the user wants

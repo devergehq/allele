@@ -162,13 +162,12 @@ impl AppState {
             let can_control = self.remote_can_control(key.peer);
             view.update(cx, |v, cx| v.set_titles(&host, &label, can_control, cx));
         }
-        let (fits, label) = (
-            self.shows_session_panel(width),
-            self.session_panel_label(width),
-        );
+        let fits = self.shows_session_panel(width);
         let shown = self.remote_tabs.shown_key().cloned();
         for tab in self.remote_tabs.iter() {
             let on_screen = shown.as_ref() == Some(&tab.key);
+            let asks = tab.view.read(cx).asks_you(cx);
+            let label = self.session_panel_label(width, asks);
             tab.view
                 .update(cx, |v, cx| v.show_panel(on_screen && fits, label, cx));
         }
