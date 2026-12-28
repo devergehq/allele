@@ -89,6 +89,7 @@ fn allele_only_list_is_the_one_the_ticket_names() {
             "agents",
             "base_infra_enabled",
             "browser_integration_enabled",
+            "build_folder_places",
             "discard_cleans_up",
             "dispatch",
             "env_files",

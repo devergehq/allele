@@ -660,6 +660,8 @@ fn open(cx: &mut App, seed: Seed) -> WindowHandle<AppState> {
                     // ref, Archives row and trash entry — at launch, then
                     // hourly. Runs against this AppState once it exists.
                     archive_retention::spawn(cx);
+                    // Build folders whose workspace is gone (DEV-1903).
+                    crate::clone::leftovers::spawn(cx);
 
                     // This window's share of the process's status feed, seeded
                     // now so a client that subscribes before anything marks state

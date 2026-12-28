@@ -1428,6 +1428,11 @@ impl AppState {
                 self.user_settings.discard_cleans_up = enabled;
                 self.mark_settings_dirty();
             }
+            SettingsAction::UpdateBuildFolderPlaces(places) => {
+                *skip_refocus = true;
+                self.user_settings.build_folder_places = places;
+                self.mark_settings_dirty();
+            }
             SettingsAction::UpdateArchiveRetentionDays(days) => {
                 *skip_refocus = true;
                 let days = days.max(1);
@@ -2072,6 +2077,11 @@ mod tests {
                 "UpdateCleanupPaths",
                 SettingsAction::UpdateCleanupPaths(vec!["node_modules".into()]),
                 |s: &Settings| s.session_cleanup_paths == vec!["node_modules".to_string()],
+            ),
+            (
+                "UpdateBuildFolderPlaces",
+                SettingsAction::UpdateBuildFolderPlaces(vec!["/builds".into()]),
+                |s: &Settings| s.build_folder_places == vec!["/builds".to_string()],
             ),
             (
                 "UpdateBrowserIntegration",

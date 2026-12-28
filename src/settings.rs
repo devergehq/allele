@@ -162,10 +162,12 @@ impl ProjectSettings {
     /// How long this project's sessions idle before they fade and are judged
     /// for rest: its own `rest_after_hours`, else `allele`'s (DEV-1506).
     /// `allele` is the window's settings, its workspace's layer included.
+    ///
+    /// The sidebar asks several times per project on every redraw, so this
+    /// builds no `Resolution`: that was a third of each redraw (DEV-2081). A
+    /// test holds it to the same answer.
     pub fn rest_after(&self, allele: &Settings) -> std::time::Duration {
-        let hours = crate::workspace::resolve::Resolution::for_project(allele, self)
-            .get_as("rest_after_hours")
-            .map_or(allele.rest_after_hours, |r| r.value);
+        let hours = self.rest_after_hours.unwrap_or(allele.rest_after_hours);
         std::time::Duration::from_secs(hours.saturating_mul(60 * 60))
     }
 
@@ -395,6 +397,11 @@ pub struct Settings {
     /// archive. Default: ON.
     #[serde(default = "default_true")]
     pub discard_cleans_up: bool,
+
+    /// Further places with cargo build folders for the daily clean-up
+    /// (DEV-1903). Where cargo builds now is found without this.
+    #[serde(default)]
+    pub build_folder_places: Vec<String>,
 
     /// When true, the sidebar shows only sessions with a live agent attached
     /// (see `SessionStatus::is_active`) and hides any project left with
@@ -868,6 +875,7 @@ impl Default for Settings {
             usage_counting_enabled: true,
             archive_retention_days: default_archive_retention_days(),
             discard_cleans_up: true,
+            build_folder_places: Vec::new(),
             sidebar_active_only: false,
             attention_bar_collapsed: false,
             session_panel_visible: true,

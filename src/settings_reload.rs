@@ -227,6 +227,11 @@ pub(crate) fn side_effect_actions(old: &Settings, new: &Settings) -> Vec<Setting
     if old.discard_cleans_up != new.discard_cleans_up {
         actions.push(SettingsAction::UpdateDiscardCleansUp(new.discard_cleans_up));
     }
+    if old.build_folder_places != new.build_folder_places {
+        actions.push(SettingsAction::UpdateBuildFolderPlaces(
+            new.build_folder_places.clone(),
+        ));
+    }
     if old.archive_retention_days != new.archive_retention_days {
         actions.push(SettingsAction::UpdateArchiveRetentionDays(
             new.archive_retention_days,
@@ -357,6 +362,7 @@ impl AppState {
             usage_counting_enabled: old.usage_counting_enabled,
             archive_retention_days: old.archive_retention_days,
             discard_cleans_up: old.discard_cleans_up,
+            build_folder_places: old.build_folder_places.clone(),
             browser_integration_enabled: old.browser_integration_enabled,
             base_infra_enabled: old.base_infra_enabled,
             remote: old.remote.clone(),

@@ -1248,14 +1248,9 @@ pub(crate) fn build_sidebar_items(
                             .flex_row()
                             .gap(px(6.0))
                             .items_center()
-                            .child(icon(icons::LOADER, 12.0, theme().warning).with_animation(
-                                SharedString::from(format!("cloning-spin-{p_idx}")),
-                                Animation::new(std::time::Duration::from_millis(900)).repeat(),
-                                |ic, delta| {
-                                    ic.with_transformation(Transformation::rotate(percentage(
-                                        delta,
-                                    )))
-                                },
+                            .child(crate::motion::turning(
+                                icon(icons::LOADER, 12.0, theme().warning),
+                                std::time::Duration::from_millis(900),
                             ))
                             .child(
                                 div()
@@ -1651,15 +1646,7 @@ pub(crate) fn build_sidebar_items(
                                     )
                                     .into_any_element()
                             } else if session.status == SessionStatus::Running {
-                                status_dot
-                                    .with_animation(
-                                        SharedString::from(format!("status-pulse-{p_idx}-{s_idx}")),
-                                        Animation::new(std::time::Duration::from_millis(2200))
-                                            .repeat()
-                                            .with_easing(pulsating_between(0.35, 1.0)),
-                                        |dot, delta| dot.opacity(delta),
-                                    )
-                                    .into_any_element()
+                                crate::motion::breathing(status_dot).into_any_element()
                             } else {
                                 status_dot.into_any_element()
                             }

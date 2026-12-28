@@ -20,10 +20,20 @@ Changes on `master` awaiting the next tagged release.
   itself, over SSH or HTTPS, and the sidebar shows how far the clone is. Turn it on for each
   paired Mac with "Add projects" under Settings → Machines, on the Mac that gets the
   project. It is off until you do. The folder for these projects is a setting there too.
+- **Build folders left behind are removed once a day** (DEV-1903): those in cargo's
+  one-folder-per-workspace layout whose session or scratch copy is gone, and that did not
+  change for a day. Settings → Sessions shows how many went and how much space that gave
+  back. The same switch turns it off, and further places can be added there.
 
 ### Changed
 - New Session no longer picks an unrelated project when the chosen Mac doesn't have this one
   (DEV-2030).
+
+### Fixed
+- **A working session no longer uses most of a CPU core** (DEV-2081). The pulsing status
+  dots and the turning marks redrew the whole window on every display frame. They now move
+  eight times a second, and not at all while the window is covered or hidden. A redraw also
+  costs less, because the sidebar no longer resolves every project's settings each time.
 
 ## [0.29.0] - 2026-12-28
 

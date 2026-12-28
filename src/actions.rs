@@ -379,6 +379,9 @@ pub enum SettingsAction {
     /// Toggle cleaning up what a discarded session leaves outside its
     /// workspace (DEV-1903). Read at the next discard and sweep.
     UpdateDiscardCleansUp(bool),
+    /// Set `build_folder_places` (DEV-1903): further places the daily clean-up
+    /// looks in. Read at the next one.
+    UpdateBuildFolderPlaces(Vec<String>),
     /// Set `rest_after_hours` (DEV-1511): hours before an idle session's row
     /// fades. `0` turns fading off. Read at every sidebar render.
     UpdateRestAfterHours(u64),
