@@ -959,6 +959,8 @@ mod permission_card_tests {
     }
 
     fn on_screen(cx: &mut TestAppContext) -> Fixture {
+        // The transcript is read on a real thread, which may answer at any time.
+        cx.executor().allow_parking();
         let mut project = Project::new("alpha".into(), "/nowhere/alpha".into());
         let (now, age) = (SystemTime::now(), Duration::ZERO);
         let whole = Orchestration::Full;
