@@ -99,6 +99,8 @@ an isolated one. See `src/paths.rs`.
 
 CI (`.github/workflows/ci.yml` — `rustfmt`, `test`, `architecture`, `clippy`) runs only on a pull request that is **ready for review**: pushing to a draft starts a run whose jobs all skip, marking the pull request ready runs all four, and a merge to `master` runs none, because the run on the ready pull request already covered that tree.
 
+Compiled dependencies come from a cache that `.github/workflows/cache.yml` saves on `master` when they change. Pull requests only read it. `architecture` runs `tests/architecture.rs` on Linux through `ci/architecture`, without building Allele; `cargo test` runs the same file.
+
 So push as often as you like while your pull request is a draft — check it yourself with `cargo fmt`, `cargo test` and `cargo clippy` — then mark it ready when you want CI's verdict, or start any workflow by hand from the **Actions** tab on any branch.
 
 ## Code conventions
