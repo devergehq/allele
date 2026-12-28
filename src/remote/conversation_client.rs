@@ -23,7 +23,7 @@
 //! session.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use tokio::io::AsyncWriteExt;
 use tokio::sync::{mpsc, watch};
@@ -83,8 +83,22 @@ impl Shared {
     }
 }
 
+/// How much of the transcript has arrived.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Received {
+    pub bytes: u64,
+    /// How long it was when the stream opened, from a host that says.
+    pub of: Option<u64>,
+    /// When some of it last arrived, also part of a line.
+    pub at: Option<Instant>,
+}
+
 #[derive(Default)]
 struct Shared {
+    received: Received,
+    /// The end of a long transcript, while it arrives.
+    end: ViewerTranscript,
+    end_lines: Vec<Feed>,
     phase: Option<ConversationPhase>,
     transcript: ViewerTranscript,
     agent: Option<AgentKind>,
@@ -244,6 +258,20 @@ impl RemoteConversation {
         self.lock().live_until
     }
 
+    pub fn received(&self) -> Received {
+        let shared = self.lock();
+        Received {
+            bytes: shared.transcript.main_bytes(),
+            ..shared.received.clone()
+        }
+    }
+
+    /// As if the host had sent `frame`.
+    #[cfg(test)]
+    pub fn receive(&self, frame: Frame) {
+        apply(frame, &self.shared, &watch::channel(0).0);
+    }
+
     /// Ticks on everything received and every phase change.
     pub fn ticks(&self) -> watch::Receiver<u64> {
         self.ticks.clone()
@@ -358,7 +386,10 @@ async fn watch_once(
         Frame::WatchConversation {
             session_id: session_id.to_string(),
         },
-        Frame::ResumeFrom { cursor: resume },
+        Frame::ResumeFrom {
+            cursor: resume,
+            end_first: true,
+        },
     ];
     for frame in &hello {
         if write_frame(&mut send, frame).await.is_err() {
@@ -437,8 +468,12 @@ fn apply(frame: Frame, shared: &Mutex<Shared>, ticks: &watch::Sender<u64>) -> Op
             started_at_ms,
             fresh,
             panel,
+            bytes,
         } => update(shared, ticks, |s| {
             let feed = s.transcript.open(&transcript, started_at_ms, fresh);
+            s.received.of = bytes;
+            s.end.open(&transcript, started_at_ms, true);
+            s.end_lines.clear();
             s.feed.extend(feed);
             s.agent = Some(agent);
             s.enter(ConversationPhase::Live);
@@ -451,6 +486,16 @@ fn apply(frame: Frame, shared: &Mutex<Shared>, ticks: &watch::Sender<u64>) -> Op
         Frame::TranscriptLines { lines } => update(shared, ticks, |s| {
             let feed = s.transcript.lines(lines);
             s.feed.extend(feed);
+            s.received.at = Some(Instant::now());
+        }),
+        Frame::TranscriptEnd { lines, last } => update(shared, ticks, |s| {
+            let feed = s.end.lines(lines);
+            s.end_lines.extend(feed);
+            if last {
+                let lines = std::mem::take(&mut s.end_lines);
+                let read_to = s.end.main_bytes();
+                s.feed.push(Feed::End { lines, read_to });
+            }
         }),
         Frame::TranscriptReset {
             transcript,
@@ -458,6 +503,7 @@ fn apply(frame: Frame, shared: &Mutex<Shared>, ticks: &watch::Sender<u64>) -> Op
         } => update(shared, ticks, |s| {
             let feed = s.transcript.reset(&transcript, started_at_ms);
             s.feed.extend(feed);
+            s.received.of = None;
         }),
         Frame::PermissionAnswered { prompt_id, outcome } => {
             update(shared, ticks, |s| s.answers.push((prompt_id, outcome)))

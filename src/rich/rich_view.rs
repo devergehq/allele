@@ -269,6 +269,29 @@ impl RichView {
     }
 
     /// What an empty conversation says instead of "Send a message to start."
+    #[cfg(test)]
+    pub fn empty_message(&self) -> &str {
+        &self.empty_message
+    }
+
+    /// The block at the top, unless the view is at its end.
+    #[cfg(test)]
+    pub fn top_block(&self) -> Option<BlockId> {
+        let top = self.list_state.logical_scroll_top().item_ix;
+        let blocks = self.conversation.document.blocks();
+        blocks.get(top).map(|b| b.id)
+    }
+
+    #[cfg(test)]
+    pub fn said(&self) -> Vec<(BlockId, String)> {
+        self.conversation.said()
+    }
+
+    pub fn set_empty_message(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.empty_message = message.into();
+        cx.notify();
+    }
+
     pub fn with_empty_message(mut self, message: impl Into<SharedString>) -> Self {
         self.empty_message = message.into();
         self
