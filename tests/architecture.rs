@@ -124,8 +124,13 @@ const MAX_PANIC_SITES: usize = 13;
 // ---------------------------------------------------------------------------
 
 fn repo_root() -> PathBuf {
-    // CARGO_MANIFEST_DIR is the crate root regardless of where cargo is invoked.
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    // The crate root, or `ci/architecture` when CI runs this file on its own.
+    // Either way the root is the first folder up that holds ARCHITECTURE.md.
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .find(|dir| dir.join("ARCHITECTURE.md").is_file())
+        .expect("ARCHITECTURE.md is in the repository root")
+        .to_path_buf()
 }
 
 /// Every `.rs` file under `src/`, as repo-relative paths with `/` separators.
