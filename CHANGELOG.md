@@ -26,6 +26,12 @@ Changes on `master` awaiting the next tagged release.
   the whole Mac. An alert that arrives while a sound still plays is now silent. Its
   notification still appears.
 
+### Changed
+- **Finished work is one line** (DEV-2048): "Worked 12m · 14 calls · 3 notes · 4 files
+  changed · 1 failed" stands between your message and the reply. A click opens it.
+  Work that is going on stays open, and so does what you are reading. Files that shell
+  commands change are counted too.
+
 ## [0.27.0] - 2026-12-28
 
 ### Added

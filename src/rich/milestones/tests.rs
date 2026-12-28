@@ -332,14 +332,14 @@ fn they_are_looked_for_again_only_when_something_is_added() {
 }
 
 #[test]
-fn a_folded_call_is_drawn_where_its_line_is() {
+fn text_shown_as_one_piece_is_drawn_by_its_first_block() {
     let mut lines = vec![you(0, "Bake bread")];
     lines.extend(bash(1, "a", "ls", ""));
     lines.extend(bash(2, "b", "git commit -qm x", ""));
     lines.extend([says(3, "One."), says(4, "Two.")]);
     let document = read(&lines).document;
     let drawn: Vec<_> = (0..5).map(|ix| document.drawn_at(ix)).collect();
-    assert_eq!(drawn, [0, 1, 1, 3, 3]);
+    assert_eq!(drawn, [0, 1, 2, 3, 3]);
 }
 
 /// The real conversations on this Mac: `MILESTONES=<transcript> cargo test
