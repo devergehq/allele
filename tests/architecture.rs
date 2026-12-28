@@ -276,6 +276,36 @@ fn only_the_platform_module_starts_a_sound_player() {
     );
 }
 
+/// §7.14. GPUI draws the whole window again on every display frame while an endless
+/// animation is on screen, which used most of a core (DEV-2081).
+/// `crate::motion` moves all of them a few times a second instead.
+#[test]
+fn no_animation_runs_at_the_display_rate() {
+    #[derive(Default)]
+    struct Finder(bool);
+    impl<'ast> Visit<'ast> for Finder {
+        fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
+            // `str::repeat` takes a count; `Animation::repeat` takes nothing.
+            self.0 |= (call.method == "repeat" && call.args.is_empty())
+                || call.method == "request_animation_frame";
+            syn::visit::visit_expr_method_call(self, call);
+        }
+    }
+    let observed: Vec<String> = source_files()
+        .into_iter()
+        .filter(|(_, path)| {
+            let mut finder = Finder::default();
+            finder.visit_file(&parse(path, &read(path)));
+            finder.0
+        })
+        .map(|(rel, _)| rel)
+        .collect();
+    assert!(
+        observed.is_empty(),
+        "use `crate::motion` for an animation that never ends: {observed:?}"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // §7.11 / DEV-578 — feature modules must not depend on each other in a cycle
 // ---------------------------------------------------------------------------
@@ -976,6 +1006,7 @@ fn architecture_doc_still_documents_the_enforced_rules() {
         "### 7.9 Don't let the control socket raise UI",
         "### 7.11 Don't make two feature modules depend on each other",
         "### 7.13 Don't name `iroh` outside its adapter",
+        "### 7.14 Don't run an endless animation at the display rate",
     ] {
         assert!(
             doc.contains(anchor),

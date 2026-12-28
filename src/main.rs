@@ -38,6 +38,7 @@ mod live_text;
 mod log_file;
 mod mac_menu;
 mod memory_watchdog;
+mod motion;
 mod naming;
 mod new_session_modal;
 mod notifications;
