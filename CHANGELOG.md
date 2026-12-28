@@ -13,6 +13,13 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+### Added
+- **A Time view in the Session tab's side panel** (DEV-1919). It lists what is worth going
+  back to, newest first and with the time: your messages, the questions Claude asked and
+  your answers, commits, pull requests, test runs, and notices from the Floor that led to
+  something. Click one to go to it in the conversation. It works for a session on another
+  Mac too. The panel still opens on Now.
+
 ### Fixed
 - **Many alerts at once play one sound** (DEV-2065). Allele started a sound player for every
   alert, and enough of them can overload macOS's sound service and take the sound away from

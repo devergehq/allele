@@ -92,13 +92,7 @@ pub(crate) fn read_into(view: &Entity<RichView>, source: Source, cx: &mut App) -
                         let some = events.by_ref().take(EVENTS_AT_ONCE);
                         let added = view.update(cx, |view, cx| {
                             for event in some {
-                                match event {
-                                    TranscriptEvent::Rich(event) => view.apply_event(event, cx),
-                                    TranscriptEvent::Vitals(now) => view.set_vitals(now, cx),
-                                    TranscriptEvent::UserPrompt(prompt) => {
-                                        view.push_user_prompt(prompt, cx)
-                                    }
-                                }
+                                view.add(event, cx);
                             }
                         });
                         if added.is_err() {
@@ -452,7 +446,7 @@ mod tests {
                 panic!("expected new events");
             };
             waits.push(written.elapsed());
-            assert_eq!(events.len(), 2);
+            assert_eq!(events.len(), 4, "two, each with its time");
         }
         assert!(updates.recv_timeout(LOOK_ANYWAY * 2).is_err(), "twice");
         waits.sort();
@@ -480,7 +474,7 @@ mod tests {
         assert_eq!(text, "answer 1 xxxxxxxxxx");
 
         append(&path, &exchange(1, 10));
-        assert!(matches!(next(&updates), Update::Add(events) if events.len() == 2));
+        assert!(matches!(next(&updates), Update::Add(events) if events.len() == 4));
         assert!(updates.recv_timeout(LOOK_ANYWAY * 2).is_err(), "twice");
     }
 
@@ -511,7 +505,7 @@ mod tests {
         let Update::Add(events) = next(&updates) else {
             panic!("expected new events");
         };
-        assert_eq!(events.len(), 2);
+        assert_eq!(events.len(), 4, "two, each with its time");
     }
 
     #[test]

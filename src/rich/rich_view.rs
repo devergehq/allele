@@ -15,6 +15,7 @@
 //!   - Render walks the document blocks and produces styled GPUI elements
 
 use crate::theme::{theme, with_alpha};
+use crate::transcript::TranscriptEvent;
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use similar::{ChangeTag, TextDiff};
@@ -296,8 +297,9 @@ impl RichView {
 
     /// Scroll the virtual list to the block with the given stable seq (BlockId).
     fn scroll_to_seq(&self, seq: usize) {
-        if let Some(ix) = self.conversation.document.index_of(seq) {
-            self.list_state.scroll_to_reveal_item(ix);
+        let document = &self.conversation.document;
+        if let Some(ix) = document.index_of(seq) {
+            self.list_state.scroll_to_reveal_item(document.drawn_at(ix));
         }
     }
 
@@ -408,10 +410,11 @@ impl RichView {
 
     /// Put a block at the top.
     pub(super) fn go_to(&mut self, id: BlockId) {
-        if let Some(item_ix) = self.conversation.document.index_of(id) {
+        let document = &self.conversation.document;
+        if let Some(ix) = document.index_of(id) {
             self.last_jump_seq = Some(id);
             self.list_state.scroll_to(ListOffset {
-                item_ix,
+                item_ix: document.drawn_at(ix),
                 offset_in_item: px(0.0),
             });
         }
@@ -587,6 +590,21 @@ impl RichView {
     /// Every notice from the Floor with the reply to it, oldest first.
     pub fn floor_notices(&self) -> Vec<super::document::FloorNotice> {
         self.conversation.document.floor_notices()
+    }
+
+    /// What the next line of the transcript says.
+    pub fn add(&mut self, event: TranscriptEvent, cx: &mut Context<Self>) {
+        match event {
+            TranscriptEvent::Rich(event) => self.apply_event(event, cx),
+            TranscriptEvent::Vitals(now) => self.set_vitals(now, cx),
+            TranscriptEvent::At(at) => self.conversation.set_clock(at),
+            TranscriptEvent::UserPrompt(prompt) => self.push_user_prompt(prompt, cx),
+        }
+    }
+
+    /// The moments worth going back to, newest first.
+    pub fn milestones(&self) -> std::sync::Arc<[super::milestones::Milestone]> {
+        self.conversation.milestones()
     }
 
     /// Bring a block of the conversation into view.
