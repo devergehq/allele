@@ -13,6 +13,8 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+## [0.28.0] - 2026-12-28
+
 ### Added
 - **A Time view in the Session tab's side panel** (DEV-1919). It lists what is worth going
   back to, newest first and with the time: your messages, the questions Claude asked and
@@ -23,14 +25,6 @@ Changes on `master` awaiting the next tagged release.
   lists them with title and state, and each opens on GitHub. "Rulebook" says how many
   rules the session followed and how many got in its way, and lists them with what the
   session wrote. It leads to the Rulebook's page, no longer to raw data.
-
-### Fixed
-- **A sentence about "Needs you" is no longer listed in it** (DEV-2091), as if Claude asked
-  you something.
-- **Many alerts at once play one sound** (DEV-2065). Allele started a sound player for every
-  alert, and enough of them can overload macOS's sound service and take the sound away from
-  the whole Mac. An alert that arrives while a sound still plays is now silent. Its
-  notification still appears.
 
 ### Changed
 - **"Needs you" shows what the agent says it needs** (DEV-2050), instead of a guess, when
@@ -43,6 +37,14 @@ Changes on `master` awaiting the next tagged release.
   changed · 1 failed" stands between your message and the reply. A click opens it.
   Work that is going on stays open, and so does what you are reading. Files that shell
   commands change are counted too.
+
+### Fixed
+- **A sentence about "Needs you" is no longer listed in it** (DEV-2091), as if Claude asked
+  you something.
+- **Many alerts at once play one sound** (DEV-2065). Allele started a sound player for every
+  alert, and enough of them can overload macOS's sound service and take the sound away from
+  the whole Mac. An alert that arrives while a sound still plays is now silent. Its
+  notification still appears.
 
 ## [0.27.0] - 2026-12-28
 
@@ -1046,7 +1048,8 @@ merge batch. Core proof-of-concept complete and runnable.
   browser with merge/delete actions.
 - Per-session drawer terminal panel and auto-naming of sessions from the first prompt.
 
-[Unreleased]: https://github.com/devergehq/allele/compare/v0.27.0...HEAD
+[Unreleased]: https://github.com/devergehq/allele/compare/v0.28.0...HEAD
+[0.28.0]: https://github.com/devergehq/allele/compare/v0.27.0...v0.28.0
 [0.27.0]: https://github.com/devergehq/allele/compare/v0.26.0...v0.27.0
 [0.26.0]: https://github.com/devergehq/allele/compare/v0.25.0...v0.26.0
 [0.25.0]: https://github.com/devergehq/allele/compare/v0.24.0...v0.25.0
