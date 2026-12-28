@@ -21,6 +21,11 @@ Changes on `master` awaiting the next tagged release.
   are a count on the Mac's row under Machines; click it to list them.
 - **Each paired Mac has a tag** (DEV-2029): one or two letters and a colour. Pairing suggests
   one, and Settings → Machines changes it. It is kept on this Mac only.
+- **Discarding a session cleans up after it** (DEV-1903). Its cargo build folder goes too
+  when cargo keeps it outside the session's folder, and so do the build folders of app
+  copies in its Claude Code scratch folder. The rest of the scratch folder goes when the
+  archive expires or you delete it. What another checkout or a running program uses
+  stays. Turn it off under Settings → Sessions, "Clean up after discarded sessions".
 
 ## [0.28.0] - 2026-12-28
 

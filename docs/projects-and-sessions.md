@@ -506,6 +506,15 @@ reads these directories through symlinks and won't overwrite them.
    flagged `assume-unchanged` / `skip-worktree`. Otherwise the copy is kept
    whole apart from the cleanup paths.
 
+5. Off-thread, if the archive was complete: clean up what the session leaves
+   outside its workspace (DEV-1903). Deleted now: the cargo build folder that
+   only this workspace used, and the build folders of app copies in the
+   session's Claude Code scratch folder. Cargo is asked where they are, for the
+   workspace before it moves. A build folder is kept when the project's own
+   checkout uses it too, when it has no `CACHEDIR.TAG` from cargo, or when it is
+   in use. The rest of the scratch folder goes with the archive. Turn all of
+   this off with `discard_cleans_up` (Settings → Sessions).
+
 **Delete archive / Delete all archives** delete the archive ref, then remove
 that session's `~/.allele/trash/<project>-<id8>-*` entry off the UI thread.
 An entry that cannot be removed is logged and left for the retention sweep; an

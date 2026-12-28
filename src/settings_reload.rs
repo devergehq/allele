@@ -224,6 +224,9 @@ pub(crate) fn side_effect_actions(old: &Settings, new: &Settings) -> Vec<Setting
             new.usage_counting_enabled,
         ));
     }
+    if old.discard_cleans_up != new.discard_cleans_up {
+        actions.push(SettingsAction::UpdateDiscardCleansUp(new.discard_cleans_up));
+    }
     if old.archive_retention_days != new.archive_retention_days {
         actions.push(SettingsAction::UpdateArchiveRetentionDays(
             new.archive_retention_days,
@@ -348,6 +351,7 @@ impl AppState {
             keep_awake_while_working: old.keep_awake_while_working,
             usage_counting_enabled: old.usage_counting_enabled,
             archive_retention_days: old.archive_retention_days,
+            discard_cleans_up: old.discard_cleans_up,
             browser_integration_enabled: old.browser_integration_enabled,
             base_infra_enabled: old.base_infra_enabled,
             remote: old.remote.clone(),

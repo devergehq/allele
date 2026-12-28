@@ -1423,6 +1423,11 @@ impl AppState {
                 self.mark_settings_dirty();
                 self.sample_usage();
             }
+            SettingsAction::UpdateDiscardCleansUp(enabled) => {
+                *skip_refocus = true;
+                self.user_settings.discard_cleans_up = enabled;
+                self.mark_settings_dirty();
+            }
             SettingsAction::UpdateArchiveRetentionDays(days) => {
                 *skip_refocus = true;
                 let days = days.max(1);
@@ -1737,10 +1742,17 @@ fn remove_archive_trash(
     if session_ids.is_empty() {
         return;
     }
-    cx.spawn(async move |_this, cx| {
+    cx.spawn(async move |this, cx| {
+        let cleans_up = this
+            .update(cx, |state, _cx| state.user_settings.discard_cleans_up)
+            .unwrap_or(false);
         cx.background_executor()
             .spawn(async move {
-                crate::clone::archive_trash::remove_session_trash(&project_name, &session_ids)
+                crate::clone::archive_trash::remove_session_trash(&project_name, &session_ids);
+                if let Some(root) = cleans_up.then(crate::clone::scratch::root).flatten() {
+                    let in_use = crate::clone::migrate::in_use_probe();
+                    crate::clone::scratch::remove(&root, &session_ids, in_use);
+                }
             })
             .await;
     })

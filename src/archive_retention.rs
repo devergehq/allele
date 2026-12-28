@@ -38,7 +38,7 @@ use gpui::{AsyncApp, Context, WeakEntity};
 use tracing::{info, warn};
 
 use crate::app_state::AppState;
-use crate::clone::{archive_trash, trash};
+use crate::clone::{archive_trash, scratch, trash};
 use crate::git;
 use crate::project::Project;
 
@@ -149,8 +149,13 @@ pub struct SweepOutcome {
 
 /// Carry out `plan`: delete refs, then trash. Blocking git and paced file
 /// I/O — run it on the background executor. `trash_dir` is `None` when the
-/// trash cannot be located; refs are still deleted.
-pub fn execute(plan: &SweepPlan, trash_dir: Option<&Path>) -> SweepOutcome {
+/// trash cannot be located; refs are still deleted. `scratch_root` is `None`
+/// when scratch folders stay (DEV-1903).
+pub fn execute(
+    plan: &SweepPlan,
+    trash_dir: Option<&Path>,
+    scratch_root: Option<&Path>,
+) -> SweepOutcome {
     let mut outcome = SweepOutcome::default();
     for project in &plan.projects {
         let mut gone = Vec::new();
@@ -172,6 +177,9 @@ pub fn execute(plan: &SweepPlan, trash_dir: Option<&Path>) -> SweepOutcome {
         if let Some(dir) = trash_dir {
             outcome.archive_trash_removed +=
                 archive_trash::remove_session_trash_in(dir, &project.project_name, &gone);
+        }
+        if let Some(root) = scratch_root {
+            scratch::remove(root, &gone, crate::clone::migrate::in_use_probe());
         }
         outcome
             .deleted
@@ -267,6 +275,9 @@ async fn sweep(this: &WeakEntity<AppState>, cx: &mut AsyncApp) -> bool {
             |p| retention(p.settings.archive_retention_days(allele)),
         )
     });
+    let cleans_up = this
+        .update(cx, |state, _cx| state.user_settings.discard_cleans_up)
+        .unwrap_or(false);
     let Ok(planned) = planned else {
         SWEEPING.store(false, Ordering::Release);
         return false;
@@ -275,7 +286,8 @@ async fn sweep(this: &WeakEntity<AppState>, cx: &mut AsyncApp) -> bool {
         .background_executor()
         .spawn(async move {
             let trash_dir = crate::paths::trash_root();
-            execute(&planned, trash_dir.as_deref())
+            let scratch_root = cleans_up.then(scratch::root).flatten();
+            execute(&planned, trash_dir.as_deref(), scratch_root.as_deref())
         })
         .await;
     if !outcome.deleted.is_empty() || outcome.unowned_trash_removed > 0 {
@@ -477,9 +489,19 @@ mod tests {
             &[(old_id, NOW - 20 * DAY), (new_id, NOW - DAY)],
         )];
         let pid = projects[0].id.clone();
+        let scratches = unique_tmp("scratch");
+        let [old_scratch, new_scratch] =
+            [old_id, new_id].map(|id| scratches.join(scratch::name(id)));
+        for s in [&old_scratch, &new_scratch] {
+            fs::create_dir_all(s).unwrap();
+        }
 
-        let outcome = execute(&plan(&projects, at(NOW), retention(14)), Some(&trash));
+        let planned = plan(&projects, at(NOW), retention(14));
+        let outcome = execute(&planned, Some(&trash), Some(&scratches));
 
+        assert!(!old_scratch.exists(), "goes with its archive");
+        assert!(new_scratch.exists());
+        fs::remove_dir_all(&scratches).unwrap();
         assert_eq!(outcome.deleted, vec![(pid, old_id.to_string())]);
         assert_eq!(outcome.failed, 0);
         assert_eq!(outcome.archive_trash_removed, 1);
@@ -504,7 +526,7 @@ mod tests {
         fs::create_dir_all(&entry).unwrap();
         let projects = vec![project("proj", &repo, &[(id, NOW - 30 * DAY)])];
 
-        let outcome = execute(&plan(&projects, at(NOW), retention(14)), Some(&trash));
+        let outcome = execute(&plan(&projects, at(NOW), retention(14)), Some(&trash), None);
 
         assert_eq!(outcome.deleted.len(), 1);
         assert!(!entry.exists());
@@ -522,7 +544,7 @@ mod tests {
         fs::create_dir_all(&entry).unwrap();
         let projects = vec![project("proj", &not_repo, &[(id, NOW - 30 * DAY)])];
 
-        let outcome = execute(&plan(&projects, at(NOW), retention(14)), Some(&trash));
+        let outcome = execute(&plan(&projects, at(NOW), retention(14)), Some(&trash), None);
 
         assert!(outcome.deleted.is_empty());
         assert_eq!(outcome.failed, 1);
