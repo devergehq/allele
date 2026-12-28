@@ -29,7 +29,7 @@
 //! | an answer in the panel needs `control` | `an_answer_in_the_panel_needs_control` |
 //! | an older host's opening still reads | `an_older_hosts_messages_still_read` |
 //! | the client asks again on a new link | `the_viewer_asks_for_the_panel_on_every_link` |
-//! | the client sends an older host nothing new | `an_older_host_is_never_asked_for_a_panel` |
+//! | the client sends an older host nothing new | `an_older_host_is_never_asked_for_a_panel_or_sent_a_file` |
 //! | who sent a prompt crosses the link | `who_sent_a_prompt_crosses_the_link` |
 
 #![cfg(test)]
@@ -138,6 +138,7 @@ fn every_conversation_frame_round_trips_through_json() {
             started_at_ms: 42,
             fresh: true,
             panel: true,
+            files: true,
         },
         Frame::WatchPanel { on: true },
         Frame::ConversationPanel { panel: panel() },
@@ -187,6 +188,7 @@ fn every_conversation_frame_round_trips_through_json() {
         },
         Frame::SendPrompt {
             text: "go on".into(),
+            files: Vec::new(),
         },
         Frame::PromptSent {
             result: prompted("s-1"),
@@ -938,7 +940,10 @@ async fn allow_from_a_view_only_mac_is_refused() {
 }
 
 async fn send_prompt(stream: &mut PeerStream, text: &str) {
-    let frame = Frame::SendPrompt { text: text.into() };
+    let frame = Frame::SendPrompt {
+        text: text.into(),
+        files: Vec::new(),
+    };
     write_frame(&mut stream.send, &frame).await.unwrap();
 }
 
@@ -964,6 +969,63 @@ async fn a_prompt_with_control_arrives_once() {
         *host.sessions.prompted.lock().unwrap(),
         vec![("s-1".to_string(), "now the tests".to_string())]
     );
+}
+
+/// The real viewing side sends a file with a prompt, and what is asked of the
+/// session names a copy of it.
+#[tokio::test]
+async fn a_file_goes_with_a_prompt_only_with_control() {
+    let kept = crate::rich::attachments::attachments_dir("s-1").unwrap();
+    let count = || std::fs::read_dir(&kept).map_or(0, |d| d.count());
+    let before = count();
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("loaf.png");
+    std::fs::write(&path, vec![7; 900_000]).unwrap();
+    let file = crate::remote::files::Outgoing {
+        path,
+        number: Some(2),
+    };
+    let menu = WantsNow::TerminalOnly {
+        ask: TerminalAsk::Plan,
+    };
+    for (refused, permissions) in [
+        (Some(ErrorCode::PermissionDenied), VIEW),
+        (Some(ErrorCode::SessionAwaitingPerson), CONTROL),
+        (None, CONTROL),
+    ] {
+        let net = MemNet::new();
+        let host = Host::start(&net);
+        if refused == Some(ErrorCode::SessionAwaitingPerson) {
+            host.sessions.set_status("s-1", status(menu.clone(), None));
+        }
+        let (_laptop, conn, _control) = host.peer(&net, permissions).await;
+        let watching = Watching::start(conn);
+        let (text, files) = ("look".to_string(), vec![file.clone()]);
+        let early = watching.remote.send_with_files(text.clone(), files.clone());
+        assert!(early.is_err(), "the host has not said it takes them");
+        watching.until("the offer", |r| r.offers_files()).await;
+        watching.remote.send_with_files(text, files).unwrap();
+        let answered = std::cell::RefCell::new(Vec::new());
+        let answer = |r: &RemoteConversation| {
+            answered.borrow_mut().extend(r.take_prompt_results());
+            !answered.borrow().is_empty()
+        };
+        watching.until("the answer", answer).await;
+        let answer = answered.borrow()[0].clone();
+        let asked = host.sessions.prompted.lock().unwrap().clone();
+        if let Some(refused) = refused {
+            assert!(matches!(answer, Response::Error { code, .. } if code == refused));
+            assert!(asked.is_empty());
+            assert_eq!(count(), before, "nothing was kept");
+            continue;
+        }
+        assert!(matches!(answer, Response::Prompted { .. }), "{answer:?}");
+        let (name, text) = asked[0].1.split_once(": @").unwrap();
+        let (copy, text) = text.split_once('\n').unwrap();
+        assert_eq!((name, text), ("Image 2", "look"));
+        assert_eq!(std::fs::read(copy).unwrap(), vec![7; 900_000]);
+        std::fs::remove_file(copy).unwrap();
+    }
 }
 
 #[tokio::test]
@@ -1213,7 +1275,7 @@ async fn the_viewer_asks_for_the_panel_on_every_link() {
 }
 
 #[tokio::test]
-async fn an_older_host_is_never_asked_for_a_panel() {
+async fn an_older_host_is_never_asked_for_a_panel_or_sent_a_file() {
     let net = MemNet::new();
     let (host, laptop) = (net.endpoint(), net.endpoint());
     let dialled = laptop.dial_mem(host.local_id()).await;
@@ -1239,6 +1301,12 @@ async fn an_older_host_is_never_asked_for_a_panel() {
         option: 0,
     };
     assert!(watching.remote.answer_panel(answer).is_err());
+    let file = crate::remote::files::Outgoing {
+        path: file!().into(),
+        number: None,
+    };
+    let sent = watching.remote.send_with_files("x".into(), vec![file]);
+    assert!(sent.is_err());
     let sent = read_frame_within(&mut stream.recv, MAX_PEER_FRAME);
     let sent = timeout(Duration::from_millis(400), sent).await;
     assert!(sent.is_err(), "sent {sent:?}");

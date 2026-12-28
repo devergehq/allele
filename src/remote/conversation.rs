@@ -16,7 +16,8 @@
 //!                                       ◄───      transcript_reset {…}  (a /clear, a rewrite)
 //!   answer_permission {prompt_id, allow} ───►     control? (read now) still that prompt?
 //!                                       ◄───      permission_answered {prompt_id, outcome}
-//!   send_prompt {text}                  ───►      control? (read now) → type and confirm
+//!   send_file {piece} …                 ───►      only if the open offered it (DEV-2018)
+//!   send_prompt {text, files}           ───►      control? (read now) → type and confirm
 //!                                       ◄───      prompt_sent {result}
 //!   watch_panel {on}                    ───►      only if the open offered it (DEV-1920)
 //!                                       ◄───      conversation_panel {…} (while on, on change)
@@ -67,6 +68,7 @@ use tokio::sync::mpsc;
 use tokio::time::{interval, timeout, MissedTickBehavior};
 
 use super::control::{allows, Need};
+use super::files::Inbox;
 use super::registry::PeerRegistry;
 use super::screen::AbortOnDrop;
 use super::transport::{PeerConnection, PeerStream};
@@ -752,6 +754,7 @@ impl Watch {
             started_at_ms: reader.as_ref().map(|r| r.started_at_ms()).unwrap_or(0),
             fresh,
             panel: true,
+            files: true,
         };
         write_frame(&mut send, &open).await.ok()?;
         let mut status = look.status;
@@ -775,6 +778,7 @@ impl Watch {
                     frame,
                     Frame::AnswerPermission { .. }
                         | Frame::SendPrompt { .. }
+                        | Frame::SendFile { .. }
                         | Frame::WatchPanel { .. }
                         | Frame::AnswerPanel { .. }
                 ) && requests_tx.send(frame).await.is_err()
@@ -787,6 +791,7 @@ impl Watch {
         // flowing meanwhile, and its answer comes back through here.
         let (sent_tx, mut sent) = mpsc::channel::<Response>(1);
         let mut prompting: Option<AbortOnDrop> = None;
+        let mut inbox = Inbox::new(&self.session_id);
 
         let mut tick = interval(LINE_POLL);
         tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -806,15 +811,20 @@ impl Watch {
                         // Show the answer's effect at once rather than next poll.
                         polls = STATUS_EVERY - 1;
                     }
-                    Frame::SendPrompt { text } => {
+                    // Without control there is nothing to keep it for.
+                    Frame::SendFile { .. } if !self.permitted(Need::Control) => inbox.clear(),
+                    Frame::SendFile { piece } => inbox.take(piece),
+                    Frame::SendPrompt { text, files } => {
                         if prompting.as_ref().is_some_and(|t| !t.0.is_finished()) {
+                            inbox.clear();
                             let busy = Response::Error {
                                 code: ErrorCode::SessionBusy,
                                 message: "a prompt from this Mac is still being sent".into(),
                             };
                             write_frame(&mut send, &Frame::PromptSent { result: busy }).await.ok()?;
                         } else {
-                            prompting = Some(self.prompt(text, sent_tx.clone()));
+                            let message = inbox.message(text, &files);
+                            prompting = Some(self.prompt(message, sent_tx.clone()));
                         }
                     }
                     Frame::WatchPanel { on } => {
@@ -939,7 +949,11 @@ impl Watch {
 
     /// A prompt from the client: needs `control`, read now. Runs on a task
     /// of its own, answering on `done`.
-    fn prompt(&self, text: String, done: mpsc::Sender<Response>) -> AbortOnDrop {
+    fn prompt(
+        &self,
+        message: std::result::Result<(String, Vec<PathBuf>), String>,
+        done: mpsc::Sender<Response>,
+    ) -> AbortOnDrop {
         let permitted = self.permitted(Need::Control);
         tracing::info!(
             "remote: {} prompt for {} {}",
@@ -954,18 +968,28 @@ impl Watch {
         let source = Arc::clone(&self.source);
         let session_id = self.session_id.clone();
         AbortOnDrop(tokio::spawn(async move {
-            let result = if permitted {
-                source
-                    .prompt(&session_id, text)
-                    .await
-                    .unwrap_or_else(|e| Response::Error {
-                        code: ErrorCode::Internal,
-                        message: e.to_string(),
-                    })
-            } else {
-                Response::Error {
-                    code: ErrorCode::PermissionDenied,
-                    message: "sending a prompt needs control permission".into(),
+            let error = |code, message| Response::Error { code, message };
+            let result = match message {
+                _ if !permitted => {
+                    let why = "sending a prompt needs control permission";
+                    error(ErrorCode::PermissionDenied, why.into())
+                }
+                Err(why) => error(ErrorCode::BadRequest, why),
+                Ok((text, files)) => {
+                    let result = source.prompt(&session_id, text).await;
+                    let result =
+                        result.unwrap_or_else(|e| error(ErrorCode::Internal, e.to_string()));
+                    // Refused, it was not typed, and is sent anew if it is
+                    // tried again. With the others the session may have it.
+                    let refused = matches!(
+                        &result,
+                        Response::Error { code, .. }
+                            if !matches!(code, ErrorCode::PromptDeliveryUnconfirmed | ErrorCode::Internal)
+                    );
+                    if refused {
+                        super::files::remove(&files);
+                    }
+                    result
                 }
             };
             let _ = done.send(result).await;

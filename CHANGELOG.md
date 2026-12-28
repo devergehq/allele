@@ -13,6 +13,11 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+### Added
+- **Pictures and files can go with a message to a session on another Mac** (DEV-2018).
+  Attach, paste or drop them as you do for a session here, up to 32 MB each. They are
+  copied to that Mac for the session to read. Needs this version on both Macs.
+
 ## [0.25.0] - 2026-12-28
 
 ### Added

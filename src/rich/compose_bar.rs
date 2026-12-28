@@ -155,9 +155,10 @@ pub struct ComposeBar {
     /// Monotonic counter for new paste chunk ids.
     next_paste_id: u32,
     /// Files and images can be attached. Off for a session on another Mac
-    /// (DEV-1272): the files would be on this Mac, where the session can't
-    /// read them.
+    /// until that Mac has said it takes them (DEV-2018).
     attachments_enabled: bool,
+    /// The largest file that can go, if there is a limit.
+    largest: Option<u64>,
     /// Why nothing can be sent right now, shown above the input in place of
     /// sending (DEV-1272): view only, the session is blocked, not connected.
     lock: Option<SharedString>,
@@ -211,14 +212,36 @@ impl ComposeBar {
             pasted_chunks: Vec::new(),
             next_paste_id: 0,
             attachments_enabled: true,
+            largest: None,
             lock: None,
         }
     }
 
-    /// No attaching: no 📎 button, dropped files and pasted images ignored.
-    pub fn without_attachments(mut self) -> Self {
-        self.attachments_enabled = false;
+    /// Files over `largest` bytes are refused.
+    pub fn with_largest_file(mut self, largest: u64) -> Self {
+        self.largest = Some(largest);
         self
+    }
+
+    /// Without: no 📎 button, dropped files and pasted images ignored.
+    pub fn allow_attachments(&mut self, allow: bool, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.attachments_enabled, allow) != allow {
+            cx.notify();
+        }
+    }
+
+    /// Put attachments back that did not go.
+    pub fn restore_attachments(&mut self, back: Vec<Attachment>, cx: &mut Context<Self>) {
+        let numbers = back.iter().filter_map(|a| a.number);
+        self.pasted_images = numbers.fold(self.pasted_images, u32::max);
+        self.attachments.splice(0..0, back);
+        cx.notify();
+    }
+
+    /// Why a file of `bytes` can't go.
+    fn too_large(&self, bytes: u64) -> Option<String> {
+        let largest = self.largest.filter(|most| bytes > *most)?;
+        Some(format!("over {} MB", largest >> 20))
     }
 
     /// For a parent that draws a line of its own below: that line is what
@@ -782,7 +805,11 @@ impl ComposeBar {
                     self.pasted_images = 0;
                 }
                 let number = self.pasted_images + 1;
-                match attachments::save_image(image, &self.session_id, number) {
+                let saved = match self.too_large(image.bytes.len() as u64) {
+                    Some(why) => Err(std::io::Error::other(why)),
+                    None => attachments::save_image(image, &self.session_id, number),
+                };
+                match saved {
                     Ok(attachment) => {
                         self.pasted_images = number;
                         self.attachments.push(attachment);
@@ -913,7 +940,12 @@ impl ComposeBar {
         }
         let mut changed = false;
         for src in paths {
-            match attachments::copy_file(src, &self.session_id) {
+            let size = std::fs::metadata(src).map_or(0, |m| m.len());
+            let copied = match self.too_large(size) {
+                Some(why) => Err(std::io::Error::other(why)),
+                None => attachments::copy_file(src, &self.session_id),
+            };
+            match copied {
                 Ok(a) => {
                     self.attachments.push(a);
                     changed = true;
