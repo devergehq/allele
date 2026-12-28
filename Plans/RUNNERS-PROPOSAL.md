@@ -1,6 +1,7 @@
 # Allele Runners — One List of Work Across Your Macs
 
-**Status:** Proposal (2026-12-28). No code changes yet.
+**Status:** Proposal (2026-12-28). Step 1, one list, is built and released in 0.29.0
+(DEV-2028, DEV-2029). Part 2 describes the code before it.
 **Problem:** Allele can start a session on another paired Mac, but you have to
 choose the Mac, the project has to be there already, and the result shows in a
 separate part of the sidebar. A second Mac adds capacity only when someone
