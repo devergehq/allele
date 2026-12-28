@@ -309,6 +309,7 @@ impl RichView {
             .and_then(|ix| document.rail_run_at(ix));
         let rail = rail.and_then(|(start, _)| document.blocks().get(start));
         self.expanded_rails.extend(rail.map(|b| b.id));
+        self.conversation.document.open_message(id);
     }
 
     /// The finished work that `id` is in and that is closed, by its first
@@ -607,6 +608,11 @@ impl RichView {
     }
 
     /// What came of each notice from the Floor, oldest first.
+    /// What this session and others said to each other.
+    pub fn talks(&self) -> Vec<super::agents::Talk> {
+        super::agents::talks(&self.conversation.document)
+    }
+
     pub fn floor_came(&self) -> Vec<super::document::Came> {
         self.conversation.document.floor_came()
     }
@@ -1279,7 +1285,14 @@ fn render_block(
             ));
         }
         BlockKind::UserPrompt { prompt } => {
-            wrapper = wrapper.child(render_prompt(block_id, prompt, opened, font_size, cx));
+            wrapper = wrapper.child(render_prompt(
+                block_id,
+                prompt,
+                block.collapsed,
+                opened,
+                font_size,
+                cx,
+            ));
         }
         BlockKind::Notice {
             kind,
@@ -2713,15 +2726,54 @@ fn sender_name(sender: &Sender) -> String {
 }
 
 /// A prompt, headed by who sent it. Yours stands out and is shown whole; the
-/// others are quieter, and fold when they are long.
+/// others are one line until you open them.
 fn render_prompt(
     block_id: BlockId,
     prompt: &Prompt,
+    collapsed: bool,
     opened: &Opened,
     font_size: f32,
     cx: &mut Context<RichView>,
-) -> Div {
+) -> AnyElement {
     let yours = prompt.sender == Sender::You;
+    let name = div()
+        .id(("prompt", block_id))
+        .debug_selector(move || format!("prompt-{block_id}"))
+        .child(selection::text(sender_name(&prompt.sender)));
+    let toggle = cx.listener(move |this: &mut RichView, _: &ClickEvent, _, cx| {
+        this.toggle_block(block_id, cx);
+    });
+    if collapsed {
+        let begins = prompt.text.split_whitespace().take(40);
+        let begins = begins.collect::<Vec<_>>().join(" ");
+        return div()
+            .w_full()
+            .min_w_0()
+            .px(px(10.0))
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .text_size(px(font_size - 1.0))
+            .text_color(theme().text_secondary)
+            .child(chevron(true))
+            .child(name.flex_shrink_0().font_weight(FontWeight::BOLD))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(selection::text(begins)),
+            )
+            .id(("prompt-line", block_id))
+            .cursor_pointer()
+            .hover(|s| s.text_color(theme().text_primary))
+            .on_click(toggle)
+            .into_any_element();
+    }
+    let name = match yours {
+        true => name,
+        false => name.cursor_pointer().on_click(toggle),
+    };
     let colour = if yours {
         theme().accent
     } else {
@@ -2749,7 +2801,7 @@ fn render_prompt(
                 .font_weight(FontWeight::BOLD)
                 .flex()
                 .justify_between()
-                .child(selection::text(sender_name(&prompt.sender)))
+                .child(name)
                 .children(prompt.at.filter(|_| yours).map(|at| {
                     div()
                         .font_weight(FontWeight::NORMAL)
@@ -2792,7 +2844,7 @@ fn render_prompt(
             cx,
         ));
     }
-    card
+    card.into_any_element()
 }
 
 // ── Notice (DEV-321) ──────────────────────────────────────────────
