@@ -10,7 +10,10 @@ use super::search::SettingSpec;
 use super::widgets::input_frame;
 use super::{push, SettingsWindowState};
 use crate::archive_retention::MAX_RETENTION_DAYS_IN_UI;
+use crate::clone::leftovers::Report;
+use crate::conversations::relative_time;
 use crate::icon::{icon, name as icons};
+use crate::reader::human_size;
 use crate::settings::Settings;
 use crate::text_input::{TextInput, TextInputEvent};
 use crate::theme::{theme, FONT_MONO};
@@ -94,8 +97,9 @@ const LEFTOVERS: SettingSpec = SettingSpec {
     group: "Archives",
     label: "Clean up after discarded sessions",
     help: "Deletes a session's cargo build folder when you discard it, and its \
-           Claude Code scratch folder when its archive is deleted. What another \
-           checkout or a running program uses stays.",
+           Claude Code scratch folder when its archive is deleted. Once a day, \
+           also build folders whose workspace is gone. What another checkout or \
+           a running program uses stays.",
     key: Some("discard_cleans_up"),
     keywords: &[
         "cargo", "rust", "target", "disk", "space", "clean", "scratch",
@@ -111,10 +115,29 @@ const RETENTION: SettingSpec = SettingSpec {
     keywords: &["retention", "days", "restore", "discard", "delete"],
 };
 
+const BUILD_PLACES: SettingSpec = SettingSpec {
+    id: "build-folder-places",
+    group: "Archives",
+    label: "Further places with build folders",
+    help: "The daily clean-up looks where cargo keeps its build folders now. Add a \
+           place it used before, or another drive.",
+    key: Some("build_folder_places"),
+    keywords: &["cargo", "rust", "target", "disk", "drive", "clean"],
+};
 /// Every Sessions row, in pane order. The pane renders from this and search
 /// indexes it (DEV-1513).
 pub(super) const SETTINGS: &[SettingSpec] = &[
-    PULL, CLEANUP, CONTINUE, PROMOTE, REST, AWAKE, USAGE, PARK, RETENTION, LEFTOVERS,
+    PULL,
+    CLEANUP,
+    CONTINUE,
+    PROMOTE,
+    REST,
+    AWAKE,
+    USAGE,
+    PARK,
+    RETENTION,
+    LEFTOVERS,
+    BUILD_PLACES,
 ];
 
 /// Mirrors the Sessions settings and pushes each edit back to the app.
@@ -133,6 +156,10 @@ pub(super) struct SessionsSection {
     usage_counting_enabled: bool,
     archive_retention_days: u64,
     discard_cleans_up: bool,
+    build_folder_places: Vec<String>,
+    place_input: Entity<TextInput>,
+    /// What the daily clean-up removed last.
+    last_clean_up: Option<String>,
     rest_after_hours: u64,
     drawer_park_idle_mins: u64,
     /// Allele's defaults, for the source chips and Reset.
@@ -150,7 +177,13 @@ impl SessionsSection {
             }
         })
         .detach();
-
+        let place_input = cx.new(|cx| TextInput::new(cx, "", "Add folder"));
+        cx.subscribe(&place_input, |this, _, event: &TextInputEvent, cx| {
+            if matches!(event, TextInputEvent::Submitted) {
+                this.sessions.commit_place(&this.app, cx);
+            }
+        })
+        .detach();
         Self {
             cleanup_paths: settings.session_cleanup_paths.clone(),
             cleanup_inherited: Vec::new(),
@@ -162,6 +195,9 @@ impl SessionsSection {
             usage_counting_enabled: settings.usage_counting_enabled,
             archive_retention_days: settings.archive_retention_days.max(1),
             discard_cleans_up: settings.discard_cleans_up,
+            build_folder_places: settings.build_folder_places.clone(),
+            place_input,
+            last_clean_up: Report::file().and_then(|f| last_clean_up(&Report::read(&f))),
             rest_after_hours: settings.rest_after_hours,
             drawer_park_idle_mins: settings.drawer_park_idle_mins,
             defaults: Settings::default(),
@@ -180,7 +216,7 @@ impl SessionsSection {
         self.sources().iter().filter(|s| s.is_changed()).count()
     }
 
-    fn sources(&self) -> [Source; 10] {
+    fn sources(&self) -> [Source; 11] {
         let d = &self.defaults;
         [
             Source::of_bool(
@@ -208,6 +244,9 @@ impl SessionsSection {
                 |d| days(*d),
             ),
             Source::of_bool(self.discard_cleans_up, d.discard_cleans_up),
+            Source::of(&self.build_folder_places, &d.build_folder_places, |d| {
+                format!("{} places", d.len())
+            }),
         ]
     }
 
@@ -263,7 +302,7 @@ impl SessionsSection {
         id: &str,
         cx: &mut Context<SettingsWindowState>,
     ) -> Option<SettingRow> {
-        let [pull, cleanup, carry_on, promote, rest, awake, usage, park, retention, leftovers] =
+        let [pull, cleanup, carry_on, promote, rest, awake, usage, park, retention, leftovers, places] =
             self.sources();
         let d = &self.defaults;
         let row = match id {
@@ -346,15 +385,32 @@ impl SessionsSection {
                 SettingsAction::UpdateDrawerParkIdleMins,
                 cx,
             ),
-            id if id == LEFTOVERS.id => bool_row(
-                &LEFTOVERS,
-                self.discard_cleans_up,
-                d.discard_cleans_up,
-                leftovers,
-                |s| &mut s.discard_cleans_up,
-                SettingsAction::UpdateDiscardCleansUp,
-                cx,
-            ),
+            id if id == LEFTOVERS.id => {
+                let row = bool_row(
+                    &LEFTOVERS,
+                    self.discard_cleans_up,
+                    d.discard_cleans_up,
+                    leftovers,
+                    |s| &mut s.discard_cleans_up,
+                    SettingsAction::UpdateDiscardCleansUp,
+                    cx,
+                );
+                match &self.last_clean_up {
+                    Some(last) => row.body(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(theme().text_faint)
+                            .child(last.clone()),
+                    ),
+                    None => row,
+                }
+            }
+            id if id == BUILD_PLACES.id => SettingRow::of(&BUILD_PLACES)
+                .body(self.render_build_places(cx))
+                .source(places)
+                .on_reset(cx.listener(|this, _, _, cx| {
+                    this.sessions.set_build_places(Vec::new(), &this.app, cx);
+                })),
             id if id == RETENTION.id => self.retention_row(retention, cx),
             _ => return None,
         };
@@ -415,12 +471,7 @@ impl SessionsSection {
 
     /// The paths as removable chips, then the field that adds one.
     fn render_cleanup_paths(&self, cx: &mut Context<SettingsWindowState>) -> Div {
-        let mut chips = div()
-            .flex()
-            .flex_row()
-            .flex_wrap()
-            .items_center()
-            .gap(px(6.0));
+        let mut chips = chip_row();
         for (from, n) in &self.cleanup_inherited {
             chips = chips.child(
                 div()
@@ -437,74 +488,159 @@ impl SessionsSection {
         }
         let own_tint = !self.cleanup_inherited.is_empty();
         for (idx, path) in self.cleanup_paths.iter().enumerate() {
-            chips = chips.child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(4.0))
-                    .pl(px(8.0))
-                    .pr(px(4.0))
-                    .py(px(2.0))
-                    .rounded(px(5.0))
-                    .bg(if own_tint {
-                        crate::theme::with_alpha(theme().accent, 0.12)
-                    } else {
-                        theme().bg_surface
-                    })
-                    .border_1()
-                    .border_color(theme().border_subtle)
-                    .child(
-                        div()
-                            .text_size(px(11.0))
-                            .font_family(FONT_MONO)
-                            .text_color(theme().text_primary)
-                            .child(path.clone()),
-                    )
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("cleanup-remove-{idx}")))
-                            .cursor_pointer()
-                            .rounded(px(4.0))
-                            .p(px(2.0))
-                            .hover(|s| s.bg(theme().bg_raised))
-                            .child(icon(icons::X, 10.0, theme().text_faint))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.sessions.remove_path(idx, &this.app, cx);
-                                }),
-                            ),
-                    ),
-            );
-        }
-        let add = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(6.0))
-            .child(
-                // `input_frame` grows from a zero basis; give it a width of
-                // its own inside the wrapping chip row.
-                div()
-                    .flex()
-                    .w(px(180.0))
-                    .child(input_frame(self.draft_input.clone())),
-            )
-            .child(super::row::button(
-                "cleanup-add",
-                "Add",
-                cx.listener(|this, _, _, cx| {
-                    let value = this.sessions.draft_input.read(cx).text().to_string();
-                    this.sessions.commit_draft(value, &this.app, cx);
-                    this.sessions
-                        .draft_input
-                        .update(cx, |i, cx| i.set_text_silent("", cx));
+            chips = chips.child(path_chip(
+                format!("cleanup-remove-{idx}"),
+                path,
+                own_tint,
+                cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.sessions.remove_path(idx, &this.app, cx);
                 }),
             ));
-        chips.child(add)
+        }
+        chips.child(add_box(
+            "cleanup-add",
+            &self.draft_input,
+            cx.listener(|this, _, _, cx| {
+                let value = this.sessions.draft_input.read(cx).text().to_string();
+                this.sessions.commit_draft(value, &this.app, cx);
+                this.sessions
+                    .draft_input
+                    .update(cx, |i, cx| i.set_text_silent("", cx));
+            }),
+        ))
     }
+
+    fn render_build_places(&self, cx: &mut Context<SettingsWindowState>) -> Div {
+        let mut chips = chip_row();
+        for (idx, place) in self.build_folder_places.iter().enumerate() {
+            chips = chips.child(path_chip(
+                format!("build-place-remove-{idx}"),
+                place,
+                false,
+                cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    let mut places = this.sessions.build_folder_places.clone();
+                    if idx < places.len() {
+                        places.remove(idx);
+                    }
+                    this.sessions.set_build_places(places, &this.app, cx);
+                }),
+            ));
+        }
+        chips.child(add_box(
+            "build-place-add",
+            &self.place_input,
+            cx.listener(|this, _, _, cx| this.sessions.commit_place(&this.app, cx)),
+        ))
+    }
+
+    fn set_build_places(
+        &mut self,
+        places: Vec<String>,
+        app: &WeakEntity<AppState>,
+        cx: &mut Context<SettingsWindowState>,
+    ) {
+        self.build_folder_places = places.clone();
+        push(SettingsAction::UpdateBuildFolderPlaces(places), app, cx);
+        cx.notify();
+    }
+
+    fn commit_place(&mut self, app: &WeakEntity<AppState>, cx: &mut Context<SettingsWindowState>) {
+        let place = self.place_input.read(cx).text().trim().to_string();
+        self.place_input
+            .update(cx, |i, cx| i.set_text_silent("", cx));
+        if !place.is_empty() && !self.build_folder_places.contains(&place) {
+            let mut places = self.build_folder_places.clone();
+            places.push(place);
+            self.set_build_places(places, app, cx);
+        }
+    }
+}
+
+/// What the last daily clean-up that found something removed. `None` before
+/// the first.
+fn last_clean_up(report: &Report) -> Option<String> {
+    let n = report.removed.len();
+    let when = std::time::UNIX_EPOCH + std::time::Duration::from_secs(report.removed_at);
+    (n > 0).then(|| {
+        format!(
+            "Last clean-up, {}: {n} build folder{}, {} given back",
+            relative_time(when),
+            if n == 1 { "" } else { "s" },
+            human_size(report.bytes()),
+        )
+    })
+}
+
+fn chip_row() -> Div {
+    div()
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap(px(6.0))
+}
+
+/// A path with an ✕ that takes it off the list.
+fn path_chip(
+    remove_id: String,
+    path: &str,
+    own_tint: bool,
+    on_remove: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+) -> Div {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(4.0))
+        .pl(px(8.0))
+        .pr(px(4.0))
+        .py(px(2.0))
+        .rounded(px(5.0))
+        .bg(if own_tint {
+            crate::theme::with_alpha(theme().accent, 0.12)
+        } else {
+            theme().bg_surface
+        })
+        .border_1()
+        .border_color(theme().border_subtle)
+        .child(
+            div()
+                .text_size(px(11.0))
+                .font_family(FONT_MONO)
+                .text_color(theme().text_primary)
+                .child(path.to_string()),
+        )
+        .child(
+            div()
+                .id(SharedString::from(remove_id))
+                .cursor_pointer()
+                .rounded(px(4.0))
+                .p(px(2.0))
+                .hover(|s| s.bg(theme().bg_raised))
+                .child(icon(icons::X, 10.0, theme().text_faint))
+                .on_mouse_down(MouseButton::Left, on_remove),
+        )
+}
+
+/// A field for a path, with an Add button.
+fn add_box(
+    id: &'static str,
+    input: &Entity<TextInput>,
+    on_add: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+) -> Div {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(6.0))
+        .child(
+            // `input_frame` grows from a zero basis; give it a width of
+            // its own inside the wrapping chip row.
+            div().flex().w(px(180.0)).child(input_frame(input.clone())),
+        )
+        .child(super::row::button(id, "Add", on_add))
 }
 
 /// An on/off row whose switch flips the field `field` picks out and pushes
@@ -618,7 +754,10 @@ pub(super) fn days(d: u64) -> String {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: that brings in `gpui::test`, which shadows `#[test]`.
-    use super::{hours, minutes, Settings, PARK_IDLE_MINS, REST_AFTER_HOURS};
+    use super::{
+        hours, last_clean_up, minutes, relative_time, Report, Settings, PARK_IDLE_MINS,
+        REST_AFTER_HOURS,
+    };
 
     #[test]
     fn hours_read_as_people_say_them() {
@@ -646,5 +785,41 @@ mod tests {
         assert_eq!(PARK_IDLE_MINS[0], 0);
         assert!(REST_AFTER_HOURS.contains(&defaults.rest_after_hours));
         assert!(PARK_IDLE_MINS.contains(&defaults.drawer_park_idle_mins));
+    }
+
+    #[test]
+    fn the_last_clean_up_says_how_many_and_how_much() {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let one = crate::clone::leftovers::Leftover {
+            folder: "/b/00/1".into(),
+            workspace: "/s/bakery/aaaa".into(),
+            bytes: 3 * 1024 * 1024 * 1024,
+        };
+        let mut report = Report {
+            looked_at: now,
+            ..Report::default()
+        };
+        assert_eq!(last_clean_up(&report), None);
+        report.removed_at = now - 3 * 24 * 60 * 60 - 60;
+        report.removed = vec![one.clone()];
+        let ago = relative_time(
+            std::time::UNIX_EPOCH + std::time::Duration::from_secs(report.removed_at),
+        );
+        assert_eq!(
+            last_clean_up(&report),
+            Some(format!(
+                "Last clean-up, {ago}: 1 build folder, 3.0 GB given back"
+            ))
+        );
+        report.removed.push(one);
+        assert_eq!(
+            last_clean_up(&report),
+            Some(format!(
+                "Last clean-up, {ago}: 2 build folders, 6.0 GB given back"
+            ))
+        );
     }
 }

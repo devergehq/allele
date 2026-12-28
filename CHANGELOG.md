@@ -13,6 +13,12 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+### Added
+- **Build folders left behind are removed once a day** (DEV-1903): those in cargo's
+  one-folder-per-workspace layout whose session or scratch copy is gone, and that did not
+  change for a day. Settings → Sessions shows how many went and how much space that gave
+  back. The same switch turns it off, and further places can be added there.
+
 ### Fixed
 - **A working session no longer uses most of a CPU core** (DEV-2081). The pulsing status
   dots and the turning marks redrew the whole window on every display frame. They now move

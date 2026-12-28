@@ -515,6 +515,17 @@ reads these directories through symlinks and won't overwrite them.
    in use. The rest of the scratch folder goes with the archive. Turn all of
    this off with `discard_cleans_up` (Settings → Sessions).
 
+**Once a day** a clean-up looks for build folders that stayed behind
+(DEV-1903): of sessions discarded before Allele did the above, and of app
+copies an agent deleted from its scratch folder. It looks only where cargo
+keeps one folder for each workspace (`{workspace-path-hash}`), plus the places
+in `build_folder_places`. A folder goes when what was built in it names a
+workspace in `~/.allele/sessions` or in Claude Code's scratch folders, that
+workspace is gone, and nothing in it changed for a day. It stays when it names
+nobody, when the place can't be reached (a drive that isn't connected), and for
+every reason that keeps one on discard. `~/.allele/clean-up.json` lists what
+the last clean-up removed and how much space that gave back.
+
 **Delete archive / Delete all archives** delete the archive ref, then remove
 that session's `~/.allele/trash/<project>-<id8>-*` entry off the UI thread.
 An entry that cannot be removed is logged and left for the retention sweep; an

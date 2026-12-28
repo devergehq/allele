@@ -12,6 +12,7 @@ use crate::git;
 pub mod archive_trash;
 pub mod build_folders;
 pub mod launch;
+pub mod leftovers;
 pub mod migrate;
 pub mod scratch;
 pub mod trash;
