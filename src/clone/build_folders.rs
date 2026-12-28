@@ -263,30 +263,30 @@ fn take_locks(folder: &Path) -> Option<Vec<File>> {
     let mut locks = Vec::new();
     let mut look_in = vec![(folder.to_path_buf(), 0)];
     while let Some((dir, depth)) = look_in.pop() {
-        for entry in fs::read_dir(&dir).ok()?.flatten() {
-            if !entry.file_type().is_ok_and(|t| t.is_dir()) {
-                continue;
-            }
-            match File::open(entry.path().join(".cargo-lock")) {
-                Ok(lock) => {
-                    // SAFETY: the descriptor is open for as long as `lock`.
-                    let got =
-                        unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-                    if got != 0 {
-                        return None;
-                    }
-                    locks.push(lock);
+        for entry in fs::read_dir(&dir).ok()? {
+            let entry = entry.ok()?;
+            if depth > 0 && is_lock(&entry.file_name()) {
+                let lock = File::open(entry.path()).ok()?;
+                // SAFETY: the descriptor is open for as long as `lock`.
+                let got = unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+                if got != 0 {
+                    return None;
                 }
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    if depth == 0 {
-                        look_in.push((entry.path(), 1));
-                    }
-                }
-                Err(_) => return None,
+                locks.push(lock);
+            } else if depth < 2 && entry.file_type().ok()?.is_dir() {
+                look_in.push((entry.path(), depth + 1));
             }
         }
     }
     Some(locks)
+}
+
+/// Which file a build locks depends on cargo's version: `.cargo-lock` up to
+/// 1.94, `.cargo-build-lock` and `.cargo-artifact-lock` in 1.100. Any name of
+/// that kind counts, so that a new one does too.
+fn is_lock(name: &std::ffi::OsStr) -> bool {
+    let name = name.to_string_lossy();
+    name.starts_with(".cargo") && name.ends_with("lock")
 }
 
 #[cfg(test)]
@@ -429,16 +429,29 @@ mod tests {
         let folder = build_folder(&tmp.path().join("1"));
         assert_eq!(remove(&folder, &[], |_| true), Err(Kept::InUse));
 
-        // A build for another kind of computer, one level further down.
-        let profile = folder.join("aarch64-apple-darwin/release");
-        fs::create_dir_all(&profile).unwrap();
-        let build = File::create(profile.join(".cargo-lock")).unwrap();
-        // SAFETY: the descriptor is open for as long as `build`.
-        assert_eq!(unsafe { libc::flock(build.as_raw_fd(), libc::LOCK_EX) }, 0);
-        assert_eq!(remove(&folder, &[], |_| false), Err(Kept::InUse));
+        // Every name cargo has had, also for another kind of computer, one
+        // level further down.
+        for lock in [
+            "debug/.cargo-lock",
+            "debug/.cargo-build-lock",
+            "release/.cargo-artifact-lock",
+            "aarch64-apple-darwin/release/.cargo-build-lock",
+        ] {
+            let lock = folder.join(lock);
+            fs::create_dir_all(lock.parent().unwrap()).unwrap();
+            let build = File::create(&lock).unwrap();
+            // SAFETY: the descriptor is open for as long as `build`.
+            assert_eq!(unsafe { libc::flock(build.as_raw_fd(), libc::LOCK_EX) }, 0);
+            assert_eq!(
+                remove(&folder, &[], |_| false),
+                Err(Kept::InUse),
+                "{lock:?}"
+            );
+            drop(build);
+            fs::remove_file(&lock).unwrap();
+        }
         assert!(folder.join("debug/deps/bread").exists());
-        drop(build);
-        // A program that another test starts holds a copy of the lock for a
+        // A program that another test starts holds a copy of a lock for a
         // moment, until it runs.
         let removed = (0..100).any(|_| {
             std::thread::sleep(std::time::Duration::from_millis(20));
