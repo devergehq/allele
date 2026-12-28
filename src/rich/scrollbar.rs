@@ -230,6 +230,7 @@ mod tests {
                 c.push_user_prompt(crate::stream::Prompt::from(format!("loaf {n}").as_str()));
                 c.apply_event(RichEvent::TextBlock {
                     text: "baked\n\n".repeat(1 + n % 7),
+                    said: Default::default(),
                     parent_agent_id: None,
                 });
             }

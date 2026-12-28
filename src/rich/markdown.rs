@@ -496,7 +496,7 @@ fn flush_inline(
 /// destination on hover. Without it links are styled but inert.
 pub fn render(
     content: &str,
-    streaming: bool,
+    base_color: Hsla,
     type_style: TypeStyle,
     id_seed: u64,
     link_sink: Option<LinkSink>,
@@ -507,11 +507,6 @@ pub fn render(
         serial: Cell::new(0),
     };
     let font_size = type_style.size();
-    let base_color = if streaming {
-        theme().text_body
-    } else {
-        theme().text_primary
-    };
 
     let mut opts = Options::empty();
     opts.insert(Options::ENABLE_STRIKETHROUGH);
@@ -1405,8 +1400,8 @@ fn main() {
 Mid-stream **unterminated
 "#;
         // Streaming = true, then false. Both paths must not panic.
-        let _ = render(sample, true, DOC, 0, None);
-        let _ = render(sample, false, DOC, 0, None);
+        let _ = render(sample, theme().text_body, DOC, 0, None);
+        let _ = render(sample, theme().text_body, DOC, 0, None);
     }
 
     #[test]
@@ -1488,8 +1483,8 @@ Mid-stream **unterminated
         let plain = "```brainfuck\n+++++[->+++<]\n```\n";
         let untagged = "```\nno language tag\n```\n";
         for sample in [highlighted, plain, untagged] {
-            let _ = render(sample, false, DOC, 0, None);
-            let _ = render(sample, true, DOC, 0, None);
+            let _ = render(sample, theme().text_body, DOC, 0, None);
+            let _ = render(sample, theme().text_body, DOC, 0, None);
         }
     }
 
@@ -1584,8 +1579,8 @@ Mid-stream **unterminated
 prose measure and must hang under its own text\n  - nested\n    - deeper\n\n\
 1. one\n2. two\n\n- [ ] open\n- [x] done\n\n\
 - loose item\n\n  second paragraph of the same item\n";
-        let _ = render(sample, false, DOC, 0, None);
-        let _ = render(sample, true, DOC, 0, None);
+        let _ = render(sample, theme().text_body, DOC, 0, None);
+        let _ = render(sample, theme().text_body, DOC, 0, None);
     }
 
     #[test]
@@ -1681,15 +1676,15 @@ prose measure and must hang under its own text\n  - nested\n    - deeper\n\n\
 
     #[test]
     fn empty_input_does_not_panic() {
-        let _ = render("", false, DOC, 0, None);
-        let _ = render("", true, DOC, 0, None);
+        let _ = render("", theme().text_body, DOC, 0, None);
+        let _ = render("", theme().text_body, DOC, 0, None);
     }
 
     #[test]
     fn plain_text_does_not_panic() {
         let _ = render(
             "Just some normal text without any markdown.",
-            false,
+            theme().text_body,
             DOC,
             0,
             None,
@@ -1741,19 +1736,25 @@ prose measure and must hang under its own text\n  - nested\n    - deeper\n\n\
         let sink: LinkSink = Rc::new(|_url, _w, _cx| {});
         let md = "A [link](https://example.com) and [file](src/main.rs:10).\n\n\
                   - [item](x)\n\n| a | b |\n|---|---|\n| [c](y) | d |\n\n# [H](z)\n";
-        let _ = render(md, false, DOC, 0, Some(sink.clone()));
-        let _ = render(md, true, DOC, 0, Some(sink));
+        let _ = render(md, theme().text_body, DOC, 0, Some(sink.clone()));
+        let _ = render(md, theme().text_body, DOC, 0, Some(sink));
     }
 
     #[test]
     fn task_list_does_not_panic() {
         let _ = render(
             "- [ ] open\n- [x] done\n- [ ] another\n",
-            false,
+            theme().text_body,
             DOC,
             0,
             None,
         );
-        let _ = render("- [ ] streaming\n- [x] done\n", true, DOC, 0, None);
+        let _ = render(
+            "- [ ] streaming\n- [x] done\n",
+            theme().text_body,
+            DOC,
+            0,
+            None,
+        );
     }
 }

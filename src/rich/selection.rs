@@ -684,6 +684,7 @@ mod tests {
     fn text(text: &str) -> RichEvent {
         RichEvent::TextBlock {
             text: text.into(),
+            said: Default::default(),
             parent_agent_id: None,
         }
     }
