@@ -427,9 +427,21 @@ impl RichDocument {
             .join("\n\n")
     }
 
+    pub fn said(&self, id: BlockId) -> Said {
+        self.said.get(&id).copied().unwrap_or_default()
+    }
+
     /// Whether a text was said on the way to a tool call (DEV-2045).
     pub fn is_note(&self, id: BlockId) -> bool {
-        self.said.get(&id) == Some(&Said::Note)
+        self.said(id) == Said::Note
+    }
+
+    /// Something came of the turn `id` is in, if the Floor started it.
+    pub fn keep_turn_of(&mut self, id: BlockId) {
+        let turn = self.annotation(id).map(|a| a.turn);
+        if let Some(came @ Came::Nothing) = turn.and_then(|t| self.floor_turns.get_mut(&t)) {
+            *came = Came::Something;
+        }
     }
 
     /// Whether a block shows a line Allele could not read.

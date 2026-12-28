@@ -14,6 +14,10 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 Changes on `master` awaiting the next tagged release.
 
 ### Added
+- **"Needs you" lists everything Claude asked you** (DEV-2047), not only a question at the
+  very end of its last reply. It stays while other agents write, until you answer or
+  dismiss it, and comes back when Claude says it is still open. A click goes to the
+  reply. An answer Claude offers, such as "yes to both", goes in the message box.
 - **Your own messages are easy to find** (DEV-2046). The one whose answer you are reading
   stays in a line at the top, and a click goes back to it. Each has a blue mark in the
   scroll bar and shows when you sent it. ⌥↑ and ⌥↓ go to the one before and after.
