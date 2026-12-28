@@ -198,9 +198,9 @@ pub(crate) const SETTINGS: &[SettingDoc] = &[
         "Ids of local projects folded in the sidebar.",
     ),
     doc(
-        "sidebar_collapsed_machines",
+        "sidebar_expanded_machines",
         "string[]",
-        "Peer ids of paired machines folded in the MACHINES section.",
+        "Peer ids of paired machines whose other sessions are listed in the MACHINES section.",
     ),
     doc(
         "sidebar_collapsed_remote_projects",

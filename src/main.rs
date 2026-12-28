@@ -986,6 +986,14 @@ impl AppState {
                         collapsed: project.group_order.collapsed_names().to_vec(),
                     });
             }
+            if !project.row_order.is_empty() {
+                persisted
+                    .project_row_order
+                    .push(crate::state::ProjectRowOrder {
+                        project_id: project.id.clone(),
+                        rows: project.row_order.to_saved(),
+                    });
+            }
         }
         persisted.last_active_session_id = self.active.and_then(|cursor| {
             self.projects

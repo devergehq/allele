@@ -137,7 +137,7 @@ pub const WINDOW_LEVEL: &[&str] = &[
     "attention_bar_collapsed",
     "session_panel_visible",
     "sidebar_collapsed_projects",
-    "sidebar_collapsed_machines",
+    "sidebar_expanded_machines",
     "sidebar_collapsed_remote_projects",
     "sidebar_machines_on_top",
     "promote_attention_sessions",

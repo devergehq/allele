@@ -112,6 +112,27 @@ pub(crate) trait SecretStore: Send + Sync {
     fn store(&self, service: &str, account: &str, secret: &[u8]) -> crate::errors::Result<()>;
 }
 
+/// An in-memory stand-in for the Keychain.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct MemoryStore(
+    pub(crate) std::sync::Mutex<std::collections::HashMap<(String, String), Vec<u8>>>,
+);
+
+#[cfg(test)]
+impl SecretStore for MemoryStore {
+    fn load(&self, service: &str, account: &str) -> crate::errors::Result<Option<Vec<u8>>> {
+        let map = self.0.lock().unwrap();
+        Ok(map.get(&(service.into(), account.into())).cloned())
+    }
+
+    fn store(&self, service: &str, account: &str, secret: &[u8]) -> crate::errors::Result<()> {
+        let mut map = self.0.lock().unwrap();
+        map.insert((service.into(), account.into()), secret.to_vec());
+        Ok(())
+    }
+}
+
 /// Keeping the machine awake while work is running (DEV-1156).
 ///
 /// The adapter owns the assertion it holds, so callers only ever say what
@@ -237,6 +258,17 @@ impl Platform {
                 notifier: Arc::new(unsupported::NoNotifier),
                 presence: Arc::new(unsupported::NoPresence),
             }
+        }
+    }
+
+    /// This OS's platform with an empty secret store in memory. A test that
+    /// reached the real Keychain would read this Mac's own identity, and wait
+    /// for as long as macOS asks the person at it for permission.
+    #[cfg(test)]
+    pub(crate) fn for_tests() -> Self {
+        Self {
+            secrets: Arc::new(MemoryStore::default()),
+            ..Self::detect()
         }
     }
 

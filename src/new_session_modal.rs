@@ -422,6 +422,10 @@ impl NewSessionModal {
             cx.emit(NewSessionModalEvent::CreateRemote(RemoteCreate {
                 peer: host.id,
                 host_name: host.name.clone(),
+                project: ProjectIdentity {
+                    name: project.name.clone(),
+                    git_remote: project.git_remote.clone(),
+                },
                 request: CreateRequest {
                     project: project.id.clone(),
                     name: label,

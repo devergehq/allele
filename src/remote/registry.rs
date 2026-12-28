@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use tokio::sync::watch;
 
 use super::peers::{PeerList, PeerPermissions, TrustedPeer};
+use super::tag::MachineTag;
 use super::transport::{PeerConnection, PeerId};
 use crate::errors::{AlleleError, Result};
 use crate::repositories::PeersRepository;
@@ -43,7 +44,11 @@ impl PeerRegistry {
     /// read-only (see [`PeerRegistry::load_error`]).
     pub(crate) fn load(repo: Arc<dyn PeersRepository>) -> Self {
         let (peers, load_error) = match repo.load() {
-            Ok(list) => (list.peers, None),
+            Ok(mut list) => {
+                // Macs paired before tags existed get a suggestion (DEV-2029).
+                super::tag::fill_missing(&mut list.peers);
+                (list.peers, None)
+            }
             Err(e) => {
                 tracing::error!("trusting no machines: {e}");
                 (Vec::new(), Some(e.to_string()))
@@ -162,6 +167,7 @@ impl PeerRegistry {
             Some(existing) => existing.machine_name = peer.machine_name,
             None => peers.push(peer),
         }
+        super::tag::fill_missing(&mut peers);
         self.commit(&mut inner, peers)?;
         drop(inner);
         self.bump();
@@ -178,6 +184,24 @@ impl PeerRegistry {
             .find(|p| p.id == id)
             .ok_or_else(|| AlleleError::Remote(format!("{} is not paired", id.short())))?;
         peer.permissions.control = allowed;
+        self.commit(&mut inner, peers)?;
+        drop(inner);
+        self.bump();
+        Ok(())
+    }
+
+    /// Change the letters and colour that mark `id`'s sessions here. Refused
+    /// when another paired Mac has both.
+    pub fn set_tag(&self, id: PeerId, tag: MachineTag) -> Result<()> {
+        let mut inner = self.lock();
+        super::tag::check_free(&inner.peers, id, &tag)
+            .map_err(|e| AlleleError::Remote(e.to_string()))?;
+        let mut peers = inner.peers.clone();
+        let peer = peers
+            .iter_mut()
+            .find(|p| p.id == id)
+            .ok_or_else(|| AlleleError::Remote(format!("{} is not paired", id.short())))?;
+        peer.tag = Some(tag);
         self.commit(&mut inner, peers)?;
         drop(inner);
         self.bump();

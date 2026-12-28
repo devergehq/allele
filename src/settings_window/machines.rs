@@ -15,8 +15,11 @@ use super::row::{group, group_with, SettingRow, Source};
 use super::search::{grouped, SettingSpec};
 use super::widgets::input_frame;
 use super::SettingsWindowState;
+use crate::remote::pairing::{HostView, Outcome};
+use crate::remote::tag::{check_free, MachineTag, TagColor, TagRefused};
 use crate::remote::{
-    resolve_machine_name, LocalIdentity, PeerId, RelayChoice, RemoteService, RemoteStatus,
+    resolve_machine_name, ClientView, LocalIdentity, PeerId, RelayChoice, RemoteService,
+    RemoteStatus,
 };
 use crate::settings::RemoteSettings;
 use crate::text_input::{TextInput, TextInputEvent};
@@ -48,7 +51,18 @@ const PAIR_NEW: SettingSpec = SettingSpec {
     help: "Enter the code another Mac is showing, or show this Mac's code there. Nothing is \
            trusted until it is approved. A code works once and expires after five minutes.",
     key: None,
-    keywords: &["pair", "code", "qr", "approve", "add machine", "peer"],
+    keywords: &[
+        "pair",
+        "code",
+        "qr",
+        "approve",
+        "add machine",
+        "peer",
+        "tag",
+        "letters",
+        "colour",
+        "color",
+    ],
 };
 const MACHINE_NAME: SettingSpec = SettingSpec {
     id: "machine-name",
@@ -110,9 +124,15 @@ pub(super) struct MachinesSection {
     /// Its last status, refreshed while the window is open.
     status: Option<RemoteStatus>,
     /// *Add machine*'s code field.
-    code_input: Entity<TextInput>,
+    pub(super) code_input: Entity<TextInput>,
     /// The peer whose *Remove* was clicked once and awaits a second click.
     pub(super) confirm_remove: Option<PeerId>,
+    /// The Mac whose letters and colour are being changed: one just paired,
+    /// or one whose tag was clicked (DEV-2029).
+    pub(super) editing_tag: Option<PeerId>,
+    pub(super) tag_input: Entity<TextInput>,
+    /// Why the tag as typed was not saved, if it was not.
+    pub(super) tag_error: Option<TagRefused>,
     /// The pane's scroll position, so a pairing banner can open it at the
     /// approval card (DEV-1188).
     scroll: ScrollHandle,
@@ -174,6 +194,14 @@ impl MachinesSection {
 
         let code_input = cx.new(|cx| TextInput::new(cx, String::new(), "Pairing code"));
 
+        let tag_input = cx.new(|cx| TextInput::new(cx, String::new(), "AB"));
+        cx.subscribe(&tag_input, |this, _, event: &TextInputEvent, cx| {
+            if matches!(event, TextInputEvent::Changed | TextInputEvent::Submitted) {
+                this.save_tag(None, cx);
+            }
+        })
+        .detach();
+
         Self {
             name_input,
             relay_input,
@@ -185,6 +213,9 @@ impl MachinesSection {
             status: None,
             code_input,
             confirm_remove: None,
+            editing_tag: None,
+            tag_input,
+            tag_error: None,
             scroll: ScrollHandle::new(),
         }
     }
@@ -217,7 +248,7 @@ impl MachinesSection {
             let alive = this.update(cx, |this, cx| {
                 let next = this.machines.remote.as_ref().map(RemoteService::status);
                 if next != this.machines.status {
-                    this.machines.status = next;
+                    this.follow_status(next, cx);
                     cx.notify();
                 }
             });
@@ -271,6 +302,17 @@ impl MachinesSection {
         .detach();
     }
 
+    /// The letters and colour `peer` has now.
+    pub(super) fn tag_of(&self, peer: PeerId) -> Option<MachineTag> {
+        let peers = &self.status.as_ref()?.peers;
+        peers
+            .iter()
+            .find(|row| row.peer.id == peer)?
+            .peer
+            .tag
+            .clone()
+    }
+
     /// Whether a pairing request is waiting for an answer, for the nav badge.
     pub(super) fn waiting(&self) -> bool {
         self.status.as_ref().is_some_and(|s| {
@@ -298,7 +340,7 @@ impl MachinesSection {
                 super::pairing::allow_row(&ALLOW_REMOTE, self.status.as_ref()?, allow, cx)
             }
             id if id == PAIR_NEW.id => {
-                super::pairing::pair_row(&PAIR_NEW, self.status.as_ref()?, &self.code_input, cx)
+                super::pairing::pair_row(&PAIR_NEW, self.status.as_ref()?, self, cx)
             }
             id if id == MACHINE_NAME.id => self.name_row(cx),
             id if id == MACHINE_ID.id => {
@@ -443,7 +485,7 @@ impl MachinesSection {
                 if spec.id == PAIR_NEW.id {
                     // The paired Macs sit between the switch and pairing a new one.
                     if let Some(status) = &self.status {
-                        rows.extend(super::pairing::peer_rows(status, self.confirm_remove, cx));
+                        rows.extend(super::pairing::peer_rows(status, self, cx));
                     }
                 }
                 rows.extend(
@@ -509,10 +551,75 @@ impl SettingsWindowState {
     ) {
         push(action, &self.app, cx);
         // Pull the change through now rather than on the next poll.
-        if let Some(remote) = &self.machines.remote {
-            self.machines.status = Some(remote.status());
+        let status = self.machines.remote.as_ref().map(RemoteService::status);
+        if status.is_some() {
+            self.follow_status(status, cx);
         }
         cx.notify();
+    }
+
+    /// Take the service's latest status. When a pairing has just succeeded,
+    /// ask for the new Mac's letters and colour, with the suggestion it was
+    /// given filled in.
+    fn follow_status(&mut self, next: Option<RemoteStatus>, cx: &mut Context<SettingsWindowState>) {
+        let before = self.machines.status.as_ref().and_then(just_paired);
+        let paired = next.as_ref().and_then(just_paired);
+        self.machines.status = next;
+        if paired != before {
+            self.edit_tag(paired, cx);
+        }
+    }
+
+    /// Open the tag editor for `peer`, or close it.
+    pub(super) fn edit_tag(&mut self, peer: Option<PeerId>, cx: &mut Context<SettingsWindowState>) {
+        let letters = peer
+            .and_then(|id| self.machines.tag_of(id))
+            .map_or(String::new(), |tag| tag.letters().to_string());
+        self.machines
+            .tag_input
+            .update(cx, |input, cx| input.set_text_silent(letters, cx));
+        self.machines.editing_tag = peer;
+        self.machines.tag_error = None;
+        cx.notify();
+    }
+
+    /// Save the tag being edited: the letters as typed, in `color` or the one
+    /// it has. A tag that can't be used is explained and not saved, and the
+    /// Mac keeps the one it had.
+    pub(super) fn save_tag(
+        &mut self,
+        color: Option<TagColor>,
+        cx: &mut Context<SettingsWindowState>,
+    ) {
+        let Some(peer) = self.machines.editing_tag else {
+            return;
+        };
+        let Some(current) = self.machines.tag_of(peer) else {
+            return;
+        };
+        let letters = self.machines.tag_input.read(cx).text().to_string();
+        let peers = self.machines.status.iter().flat_map(|s| &s.peers);
+        let tag = MachineTag::new(&letters, color.unwrap_or(current.color())).and_then(|tag| {
+            check_free(peers.map(|row| &row.peer), peer, &tag)?;
+            Ok(tag)
+        });
+        match tag {
+            Ok(tag) => {
+                self.machines.tag_error = None;
+                self.push_settings(crate::SettingsAction::SetPeerTag { peer, tag }, cx);
+            }
+            Err(refused) => self.machines.tag_error = Some(refused),
+        }
+        cx.notify();
+    }
+}
+
+/// The Mac a pairing that is still on screen has just added.
+pub(super) fn just_paired(status: &RemoteStatus) -> Option<PeerId> {
+    match (&status.host, &status.client) {
+        (HostView::Ended(Outcome::Paired { peer, .. }), _) => Some(*peer),
+        (_, ClientView::Paired { peer, .. }) => Some(*peer),
+        _ => None,
     }
 }
 

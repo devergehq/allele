@@ -42,6 +42,7 @@ pub mod name {
     pub const SQUARE_TERMINAL: &str = "square-terminal";
     pub const STAR_FILL: &str = "star-fill";
     pub const TRASH: &str = "trash";
+    pub const WIFI_OFF: &str = "wifi-off";
     pub const X: &str = "x";
 }
 

@@ -58,6 +58,7 @@ assets!(
     "icons/svg/square-terminal.svg",
     "icons/svg/star-fill.svg",
     "icons/svg/trash.svg",
+    "icons/svg/wifi-off.svg",
     "icons/svg/x.svg",
 );
 

@@ -838,9 +838,13 @@ impl AppState {
             return root;
         };
         let order = &project.group_order;
-        let Some(slot) = order.slot_of(Some(&name)) else {
-            return root;
-        };
+        // A group only a paired Mac's sessions are in has no slot until it is
+        // moved or folded; it is drawn after every other (DEV-2029).
+        let slot = order.slot_of(Some(&name)).unwrap_or(order.names().len());
+        let has_local = project
+            .sessions
+            .iter()
+            .any(|s| (s.group.as_deref()).is_some_and(|g| groups::same_group(g, &name)));
         let can_move_up = slot > 0;
         let can_move_down = slot + 1 < order.names().len() + 1;
         let collapse_label = if order.is_collapsed(&name) {
@@ -948,25 +952,29 @@ impl AppState {
                         }),
                     ),
             )
-            .child(
-                menu_item("group-ctx-rename", "Rename…", theme().text_primary).on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener({
-                        let name = name.clone();
-                        move |this: &mut Self, _event, _window, cx| {
-                            cx.stop_propagation();
-                            this.pending_action = Some(
-                                SidebarAction::StartGroupRename {
-                                    project_idx: p_idx,
-                                    name: name.clone(),
-                                }
-                                .into(),
-                            );
-                            cx.notify();
-                        }
-                    }),
-                ),
-            );
+            // Renaming renames this Mac's sessions' group. With none in it,
+            // there is nothing here to rename.
+            .when(has_local, |menu| {
+                menu.child(
+                    menu_item("group-ctx-rename", "Rename…", theme().text_primary).on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener({
+                            let name = name.clone();
+                            move |this: &mut Self, _event, _window, cx| {
+                                cx.stop_propagation();
+                                this.pending_action = Some(
+                                    SidebarAction::StartGroupRename {
+                                        project_idx: p_idx,
+                                        name: name.clone(),
+                                    }
+                                    .into(),
+                                );
+                                cx.notify();
+                            }
+                        }),
+                    ),
+                )
+            });
 
         root = root.child(self.dismissable_popover(
             position,
@@ -1351,12 +1359,18 @@ impl Render for AppState {
         // Active-only view mode (DEV-295) — what the filter is holding back.
         // Computed with the same predicates the sidebar renders with, so the
         // hint row can't claim a count the tree disagrees with.
+        let placement = self.settle_remote_rows();
         let active_only = self.user_settings.sidebar_active_only;
-        let (hidden_sessions, hidden_projects) =
-            crate::sidebar::render::active_only_hidden_counts(&self.projects, self.active);
+        let (hidden_sessions, hidden_projects) = crate::sidebar::render::active_only_hidden_counts(
+            &self.projects,
+            self.active,
+            &placement,
+            self.shown_remote_session().as_ref(),
+        );
 
         // Build sidebar items: for each project, a header then its sessions
-        let sidebar_items = crate::sidebar::render::build_sidebar_items(self, window, cx);
+        let sidebar_items =
+            crate::sidebar::render::build_sidebar_items(self, &placement, window, cx);
 
         // The hint row's copy leads with "hiding" so the qualifier reaches the
         // numbers. Trailing it — "54 sessions, 33 projects hidden" — put twelve
