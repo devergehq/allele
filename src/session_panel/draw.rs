@@ -978,18 +978,28 @@ fn render_asked<V: PanelHost>(
         .skip(hidden)
         .map(|(ix, ask)| {
             let (block, dismissed) = (ask.block, ask.clone());
-            div()
+            let number = match &ask.id {
+                Some(id) => Some(id.clone()),
+                None => (count > 1).then(|| format!("{}.", ix + 1)),
+            };
+            let answers = ask.answers.iter().filter(|_| cannot.is_none());
+            let answers = answers.enumerate().map(|(n, answer)| {
+                let selector = format!("answer-{ix}-{n}");
+                offer(selector, answer.clone(), ask.answered(answer), cx)
+            });
+            let answers: Vec<_> = answers.collect();
+            let row = div()
                 .w_full()
                 .flex()
                 .flex_row()
                 .items_start()
                 .gap(px(6.0))
-                .children((count > 1).then(|| {
+                .children(number.map(|number| {
                     div()
                         .flex_shrink_0()
                         .text_size(px(13.0))
                         .text_color(theme().attention)
-                        .child(format!("{}.", ix + 1))
+                        .child(number)
                 }))
                 .child(
                     asked_for(ask.text.clone())
@@ -1021,36 +1031,44 @@ fn render_asked<V: PanelHost>(
                                 cx.notify();
                             }
                         })),
-                )
+                );
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(row)
+                .children(offered(answers))
         });
     let rows: Vec<_> = rows.collect();
     let offers = asked.offers().iter().filter(|_| cannot.is_none());
-    let offers = offers.enumerate().map(|(ix, offer)| {
-        let text = offer.clone();
-        button(("panel-offer", ix), format!("Answer “{offer}”"), true)
-            .debug_selector(move || format!("offer-{ix}"))
-            .on_click(cx.listener(move |this: &mut V, _e, window, cx| {
-                if let Some(bar) = this.message_box(cx) {
-                    bar.update(cx, |bar, cx| bar.write_answer(&text, window, cx));
-                }
-            }))
+    let offers = offers.enumerate().map(|(ix, text)| {
+        let label = format!("Answer “{text}”");
+        offer(format!("offer-{ix}"), label, text.clone(), cx)
     });
     let offers: Vec<_> = offers.collect();
     needs_you((count > 1).then(|| format!("{count} open")))
         .children(earlier)
         .children(rows)
-        .when(!offers.is_empty(), |ask| {
-            ask.child(
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_row()
-                    .flex_wrap()
-                    .gap(px(6.0))
-                    .children(offers),
-            )
-        })
+        .children(offered(offers))
         .into_any_element()
+}
+
+/// A button that writes `text` in the message box.
+fn offer<V: PanelHost>(id: String, label: String, text: String, cx: &mut Context<V>) -> AnyElement {
+    button(SharedString::from(id.clone()), label, true)
+        .debug_selector(move || id)
+        .on_click(cx.listener(move |this: &mut V, _e, window, cx| {
+            if let Some(bar) = this.message_box(cx) {
+                bar.update(cx, |bar, cx| bar.write_answer(&text, window, cx));
+            }
+        }))
+        .into_any_element()
+}
+
+fn offered(buttons: Vec<AnyElement>) -> Option<Div> {
+    let row = div().w_full().flex().flex_row().flex_wrap().gap(px(6.0));
+    (!buttons.is_empty()).then(|| row.children(buttons))
 }
 
 fn render_question<V: PanelHost>(
@@ -1242,6 +1260,24 @@ mod tests {
         let written = cx.read(|cx| bar.read(cx).unsent().0);
         assert_eq!(written, "Thin slices.\nyes to both");
         assert_eq!(open(&host, cx), 2, "open until it is sent");
+    }
+
+    #[gpui::test]
+    fn an_answer_names_the_question_it_is_for(cx: &mut TestAppContext) {
+        let (host, cx) = host(&["Shall I?".into()], None, cx);
+        let rich = cx.read(|cx| host.read(cx).rich.clone());
+        let json = r#"{"agent.status": {"contract": "agent.status/1", "reply": {"kind": "asks",
+            "open": [{"id": "Q4", "text": "Flour?"},
+                     {"id": "Q5", "text": "Slice it?", "answers": ["thin", "thick"]}]}}}"#;
+        let outcome = crate::rich::locus_status::parse_stdout(json).unwrap();
+        rich.update(cx, |view, cx| {
+            view.apply_event(RichEvent::AgentStatus { outcome }, cx)
+        });
+        host.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        click("answer-1-1", cx);
+        let bar = cx.read(|cx| rich.read(cx).compose_bar().clone());
+        assert_eq!(cx.read(|cx| bar.read(cx).unsent().0), "Q5: thick");
     }
 
     #[gpui::test]

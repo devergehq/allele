@@ -77,7 +77,7 @@ pub(super) fn milestones(document: &RichDocument, asked: Vec<Ask>) -> Vec<Milest
         }
     }
     // "Needs you" would rather show one too many. Here that is only noise.
-    for Ask { block, text } in asked.into_iter().filter(Ask::is_question) {
+    for Ask { block, text, .. } in asked.into_iter().filter(Ask::is_question) {
         add(block, What::Question { text, answer: None });
     }
     found.sort_by_key(|m| m.id);

@@ -52,6 +52,10 @@ const MAX_DETAIL_CHARS: usize = 120;
 /// Display budget for each text in `brief`.
 const MAX_BRIEF_CHARS: usize = 200;
 
+/// Display budget for an answer the agent offers, and for a question's id.
+const MAX_ANSWER_CHARS: usize = 60;
+const MAX_ID_CHARS: usize = 8;
+
 // ── Wire types ────────────────────────────────────────────────────
 //
 // Every field but `contract` is optional at every level, and unknown fields are
@@ -78,6 +82,8 @@ pub struct StatusFrame {
     pub run: Run,
     #[serde(default)]
     pub brief: Brief,
+    #[serde(default)]
+    pub reply: Reply,
     #[serde(default)]
     pub usage: Usage,
 }
@@ -124,6 +130,41 @@ impl Brief {
 
     pub fn display_next(&self) -> Option<String> {
         shown(self.next.as_deref(), MAX_BRIEF_CHARS)
+    }
+}
+
+/// What the agent says about its last reply (DEV-2050).
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+pub struct Reply {
+    /// `asks` | `news` | `nothing_new`. Only a frame sent at the end of a turn
+    /// has it.
+    pub kind: Option<String>,
+    /// Every question open for the user. `None` when the agent did not say.
+    pub open: Option<Vec<Question>>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct Question {
+    pub id: String,
+    pub text: String,
+    pub answers: Vec<String>,
+}
+
+impl Question {
+    pub fn display_id(&self) -> Option<String> {
+        shown(Some(&self.id), MAX_ID_CHARS)
+    }
+
+    pub fn display_text(&self) -> Option<String> {
+        shown(Some(&self.text), MAX_BRIEF_CHARS)
+    }
+
+    pub fn display_answers(&self) -> Vec<String> {
+        let answers = self.answers.iter().take(6);
+        answers
+            .filter_map(|answer| shown(Some(answer), MAX_ANSWER_CHARS))
+            .collect()
     }
 }
 

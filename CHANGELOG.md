@@ -27,6 +27,10 @@ Changes on `master` awaiting the next tagged release.
   notification still appears.
 
 ### Changed
+- **"Needs you" shows what the agent says it needs** (DEV-2050), instead of a guess, when
+  the session runs a Locus that reports it. Each question has its number and its own
+  answer buttons, and is in the conversation only where it was asked. A reply to another
+  agent that tells you nothing new is one line.
 - **What other agents say is one line** (DEV-2049): who sent it and how it begins. A click
   opens it. The side panel has an Agents tab with each talk, both ways, newest first.
 - **Finished work is one line** (DEV-2048): "Worked 12m · 14 calls · 3 notes · 4 files

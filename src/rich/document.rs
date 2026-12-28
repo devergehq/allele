@@ -1205,10 +1205,40 @@ impl RichDocument {
         self.tool_use_index.get(tool_use_id).copied()
     }
 
+    pub fn rewrite(&mut self, id: BlockId, text: String) {
+        if let Some(BlockKind::Text { content, .. }) = self.block_mut_by_id(id).map(|b| &mut b.kind)
+        {
+            *content = text;
+        }
+    }
+
+    /// Make a reply one line, unless it answers you.
+    pub fn fold_reply(&mut self, id: BlockId) {
+        let before = self.blocks.iter().rev().skip_while(|b| b.id != id);
+        let asked_by = before.filter_map(|b| match &b.kind {
+            BlockKind::UserPrompt { prompt } => Some(&prompt.sender),
+            _ => None,
+        });
+        if asked_by.take(1).any(|sender| *sender != Sender::You) && self.said(id) == Said::Reply {
+            if let Some(block) = self.block_mut_by_id(id) {
+                block.collapsed = true;
+            }
+        }
+    }
+
+    /// Whether a reply is one line. Only a reply can be: a line Allele could
+    /// not read is a text as well.
+    pub fn is_folded_reply(&self, id: BlockId) -> bool {
+        self.said(id) == Said::Reply && self.block(id).is_some_and(|b| b.collapsed)
+    }
+
     /// Open a message that is one line.
     pub fn open_message(&mut self, id: BlockId) {
         if let Some(block) = self.block_mut_by_id(id) {
-            if matches!(block.kind, BlockKind::UserPrompt { .. }) {
+            if matches!(
+                block.kind,
+                BlockKind::UserPrompt { .. } | BlockKind::Text { .. }
+            ) {
                 block.collapsed = false;
             }
         }
