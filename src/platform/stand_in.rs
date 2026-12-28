@@ -1,6 +1,6 @@
 //! Stand-ins for the services of the Mac a test runs on. The test window uses
-//! them, so a test makes no sound, opens nothing, reads no real secret, and has the same result
-//! whether or not someone is at the Mac (DEV-2064).
+//! them, so a test makes no sound, opens nothing, reads no real secret, and has
+//! the same result whether or not someone is at the Mac (DEV-2064).
 #![cfg(test)]
 
 use std::collections::HashMap;
