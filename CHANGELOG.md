@@ -13,6 +13,8 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+## [0.29.0] - 2026-12-28
+
 ### Added
 - **One list of projects across paired Macs** (DEV-2029). A session on another Mac now shows
   in the matching project, among this Mac's own, with a short coloured tag for its Mac.
@@ -1062,7 +1064,8 @@ merge batch. Core proof-of-concept complete and runnable.
   browser with merge/delete actions.
 - Per-session drawer terminal panel and auto-naming of sessions from the first prompt.
 
-[Unreleased]: https://github.com/devergehq/allele/compare/v0.28.0...HEAD
+[Unreleased]: https://github.com/devergehq/allele/compare/v0.29.0...HEAD
+[0.29.0]: https://github.com/devergehq/allele/compare/v0.28.0...v0.29.0
 [0.28.0]: https://github.com/devergehq/allele/compare/v0.27.0...v0.28.0
 [0.27.0]: https://github.com/devergehq/allele/compare/v0.26.0...v0.27.0
 [0.26.0]: https://github.com/devergehq/allele/compare/v0.25.0...v0.26.0
