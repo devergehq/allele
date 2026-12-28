@@ -42,6 +42,9 @@ pub enum TranscriptEvent {
     Rich(RichEvent),
     /// What the session runs on, when a line said something new about it.
     Vitals(Vitals),
+    /// When the events that follow were written, in seconds since 1970, or
+    /// `None` when their line doesn't say.
+    At(Option<u64>),
 }
 
 /// Convert an absolute cwd path into Claude Code's dashed form used as
@@ -260,22 +263,38 @@ impl LineFeed {
             // already shows it.
             if agent.is_none() {
                 let recorded = told.or_else(|| self.senders.claim(&prompt.text));
+                out.push(TranscriptEvent::At(written_at(line)));
                 out.push(TranscriptEvent::UserPrompt(prompt.sent_by(recorded)));
             }
             return;
         }
 
+        // A subagent's frame is about the subagent, not about the session.
+        let shown =
+            |event: &RichEvent| agent.is_none() || !matches!(event, RichEvent::AgentStatus { .. });
+        let mut events = events.into_iter().filter(shown).peekable();
+        if events.peek().is_some() {
+            out.push(TranscriptEvent::At(written_at(line)));
+        }
         for mut event in events {
-            // A subagent's frame is about the subagent, not about the session.
-            if agent.is_some() && matches!(event, RichEvent::AgentStatus { .. }) {
-                continue;
-            }
             if let Some(agent) = &agent {
                 stamp_parent_agent(&mut event, agent.clone());
             }
             out.push(TranscriptEvent::Rich(event));
         }
     }
+}
+
+/// When a line was written. Only its own field counts: what it quotes has times
+/// of its own.
+fn written_at(line: &str) -> Option<u64> {
+    #[derive(serde::Deserialize)]
+    struct Stamped<'a> {
+        #[serde(borrow)]
+        timestamp: Option<std::borrow::Cow<'a, str>>,
+    }
+    let stamped: Stamped = serde_json::from_str(line).ok()?;
+    crate::catch_up::gather::parse_rfc3339(&stamped.timestamp?)
 }
 
 /// The subagent id in an `agent-<id>.jsonl` file name.
@@ -620,7 +639,7 @@ mod tests {
         let line = r#"{"type":"user","message":{"role":"user","content":"look into it"}}"#;
         let mut feeds = LineFeeds::new(AgentKind::Claude);
         assert!(feeds.apply("agent-a1.jsonl", line, None).is_empty());
-        assert_eq!(feeds.apply("", line, None).len(), 1);
+        assert_eq!(feeds.apply("", line, None).len(), 2, "its time and itself");
     }
 
     #[test]
@@ -628,7 +647,7 @@ mod tests {
         let line = r#"{"type":"attachment","attachment":{"type":"hook_success","stdout":"{\"agent.status\":{\"contract\":\"agent.status/1\"}}"}}"#;
         let mut feeds = LineFeeds::new(AgentKind::Claude);
         assert!(feeds.apply("agent-a1.jsonl", line, None).is_empty());
-        assert_eq!(feeds.apply("", line, None).len(), 1);
+        assert_eq!(feeds.apply("", line, None).len(), 2, "its time and itself");
     }
 
     #[test]
@@ -643,8 +662,8 @@ mod tests {
         .unwrap();
         let mut tailer = TranscriptTailer::new(path.clone(), AgentKind::Claude);
         let events = tailer.poll();
-        assert_eq!(events.len(), 1);
-        match &events[0] {
+        assert_eq!(events.len(), 2, "its time and itself");
+        match &events[1] {
             TranscriptEvent::UserPrompt(prompt) => assert_eq!(*prompt, "first".into()),
             _ => panic!("expected UserPrompt"),
         }
@@ -666,8 +685,8 @@ mod tests {
         drop(f);
 
         let events = tailer.poll();
-        assert_eq!(events.len(), 1);
-        match &events[0] {
+        assert_eq!(events.len(), 2, "its time and itself");
+        match &events[1] {
             TranscriptEvent::Rich(RichEvent::TextBlock { text, .. }) => assert_eq!(text, "reply"),
             _ => panic!("expected Rich TextBlock"),
         }

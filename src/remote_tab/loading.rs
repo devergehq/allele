@@ -151,6 +151,8 @@ mod tests {
     use crate::remote::conversation::WireLine;
     use crate::remote::conversation_client::RemoteConversation;
     use crate::remote::wire::Frame;
+    use crate::rich::milestones::What;
+    use crate::session_panel::draw::View;
 
     const LINE: u64 = 100;
 
@@ -292,16 +294,60 @@ mod tests {
         let reading = |cx: &mut TestAppContext, pane: &Fixture| {
             cx.read(|cx| pane.pane.read(cx).rich.read(cx).top_block())
         };
-        let at = pane.ids(cx)[1];
+        // Both are drawn as one piece, which starts at the first.
+        let (at, second) = (pane.ids(cx)[0], pane.ids(cx)[1]);
         pane.pane.update(cx, |pane, cx| {
-            pane.rich.update(cx, |rich, cx| rich.show_block(at, cx));
+            pane.rich
+                .update(cx, |rich, cx| rich.show_from_top(second, cx));
         });
         assert_eq!(reading(cx, &pane), Some(at));
 
         pane.send(cx, vec![line(4)]);
         assert_eq!(pane.until(cx, 4), ["loaf 1", "loaf 2", "loaf 3", "loaf 4"]);
         // Someone who read back stays at the same words.
-        assert_eq!(reading(cx, &pane), Some(pane.ids(cx)[3]));
+        assert_eq!(reading(cx, &pane), Some(pane.ids(cx)[2]));
+    }
+
+    #[gpui::test]
+    fn a_session_on_another_mac_has_its_milestones_too(cx: &mut TestAppContext) {
+        let pane = Fixture::new(cx);
+        let asked = serde_json::json!({"type": "user", "timestamp": "1970-01-02T00:00:00Z",
+            "message": {"role": "user", "content": "Bake bread"}});
+        let mut first = wire_line(1);
+        first.text = asked.to_string();
+        let first = Frame::TranscriptLines { lines: vec![first] };
+        pane.send(cx, vec![open(Some(2 * LINE)), first, line(2)]);
+        pane.until(cx, 2);
+        let found = cx.read(|cx| pane.pane.read(cx).rich.read(cx).milestones());
+        let found: Vec<_> = found.iter().map(|m| (m.at, m.what.clone())).collect();
+        let first = (Some(24 * 3600), What::Prompt("Bake bread".into()));
+        assert_eq!(found, std::slice::from_ref(&first));
+
+        // One that is written while it is on screen.
+        let mut second = wire_line(3);
+        second.text = asked.to_string().replace("02T00:00", "02T00:01");
+        let second = Frame::TranscriptLines {
+            lines: vec![second],
+        };
+        pane.send(cx, vec![second]);
+        let found = cx.read(|cx| pane.pane.read(cx).rich.read(cx).milestones());
+        let found: Vec<_> = found.iter().map(|m| (m.at, m.what.clone())).collect();
+        assert_eq!(found, [(Some(24 * 3600 + 60), first.1.clone()), first]);
+    }
+
+    #[gpui::test]
+    fn the_panel_opens_on_now_each_time_it_is_shown(cx: &mut TestAppContext) {
+        let pane = Fixture::new(cx);
+        pane.pane.update(cx, |pane, cx| {
+            pane.show_panel(true, cx);
+            pane.panel_ui.view = View::Time;
+            // Said again on every redraw, which is no reason to leave the view.
+            pane.show_panel(true, cx);
+            assert_eq!(pane.panel_ui.view, View::Time);
+            pane.show_panel(false, cx);
+            pane.show_panel(true, cx);
+            assert_eq!(pane.panel_ui.view, View::Now);
+        });
     }
 
     #[gpui::test]

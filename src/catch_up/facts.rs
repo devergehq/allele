@@ -285,18 +285,44 @@ pub fn clock_time(epoch_secs: u64) -> String {
 }
 
 fn local_hour_minute(epoch_secs: u64) -> (u32, u32) {
+    match local_time(epoch_secs) {
+        Some(tm) => (tm.tm_hour as u32, tm.tm_min as u32),
+        None => (
+            ((epoch_secs / 3600) % 24) as u32,
+            ((epoch_secs / 60) % 60) as u32,
+        ),
+    }
+}
+
+fn local_time(epoch_secs: u64) -> Option<libc::tm> {
     let t = epoch_secs as libc::time_t;
     // SAFETY: `localtime_r` writes only into the `tm` we own and reads `t`.
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
     let ok = unsafe { !libc::localtime_r(&t, &mut tm).is_null() };
-    if ok {
-        (tm.tm_hour as u32, tm.tm_min as u32)
-    } else {
-        (
-            ((epoch_secs / 3600) % 24) as u32,
-            ((epoch_secs / 60) % 60) as u32,
-        )
+    ok.then_some(tm)
+}
+
+/// "Today", "Yesterday" or "Sat 26 Dec", in the local time zone. `None` when
+/// the system can't tell.
+pub fn day_name(epoch_secs: u64, now: u64) -> Option<String> {
+    const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let day = |tm: &libc::tm| (tm.tm_year, tm.tm_yday);
+    let then = local_time(epoch_secs)?;
+    let today = local_time(now)?;
+    if day(&then) == day(&today) {
+        return Some("Today".to_string());
     }
+    // Noon, so a day of 23 or 25 hours is still one day.
+    let noon = now.checked_sub(today.tm_hour as u64 * 3600)? + 12 * 3600;
+    if local_time(noon.checked_sub(24 * 3600)?).is_some_and(|tm| day(&tm) == day(&then)) {
+        return Some("Yesterday".to_string());
+    }
+    let name = DAYS.get(then.tm_wday as usize)?;
+    let month = MONTHS.get(then.tm_mon as usize)?;
+    Some(format!("{name} {} {month}", then.tm_mday))
 }
 
 /// The first non-empty line, trimmed.
@@ -339,6 +365,22 @@ mod tests {
                 .collect(),
             uncommitted: true,
         }
+    }
+
+    #[test]
+    fn a_day_is_named_by_how_far_back_it_is() {
+        const HOUR: u64 = 3600;
+        // A Monday, 12:00 here whatever the time zone.
+        let mut noon = 1_798_416_000;
+        noon -= u64::from(local_hour_minute(noon).0) * HOUR;
+        noon -= u64::from(local_hour_minute(noon).1) * 60;
+        let noon = noon + 12 * HOUR;
+        let name = |ago: u64| day_name(noon - ago * HOUR, noon).unwrap();
+        assert_eq!([name(0), name(11)], ["Today", "Today"]);
+        assert_eq!([name(13), name(35)], ["Yesterday", "Yesterday"]);
+        let older = name(37);
+        assert!(older.ends_with("Dec") && older.len() > 6, "{older}");
+        assert_ne!(name(24 * 7), "Today");
     }
 
     #[test]
