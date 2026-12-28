@@ -88,6 +88,8 @@ pub struct RichView {
     /// a different question from whether a given call's input JSON is
     /// expanded, and sharing one flag would answer both at once.
     expanded_rails: std::collections::HashSet<super::document::BlockId>,
+    /// Finished work the reader opened, by its first block (DEV-2048).
+    open_work: std::collections::HashSet<super::document::BlockId>,
     /// What to call the agent when a turn's prose is attributed (DEV-574).
     /// Derived from the session's configured agent, so an OpenCode session
     /// does not get labelled "Claude".
@@ -216,6 +218,7 @@ impl RichView {
             opened: Opened::default(),
             selection: Selection::default(),
             expanded_rails: std::collections::HashSet::new(),
+            open_work: std::collections::HashSet::new(),
             agent_label: agent_display_name(agent_kind).into(),
             is_claude: agent_kind == crate::settings::AgentKind::Claude,
             busy: false,
@@ -296,7 +299,27 @@ impl RichView {
     }
 
     /// Scroll the virtual list to the block with the given stable seq (BlockId).
-    fn scroll_to_seq(&self, seq: usize) {
+    /// Open what `id` is folded into.
+    fn unfold(&mut self, id: BlockId) {
+        let document = &self.conversation.document;
+        self.open_work
+            .extend(document.worked_at(id).map(|(start, _)| start));
+        let rail = document
+            .index_of(id)
+            .and_then(|ix| document.rail_run_at(ix));
+        let rail = rail.and_then(|(start, _)| document.blocks().get(start));
+        self.expanded_rails.extend(rail.map(|b| b.id));
+    }
+
+    /// The finished work that `id` is in and that is closed, by its first
+    /// block.
+    pub(super) fn closed_work(&self, id: BlockId) -> Option<BlockId> {
+        let (start, _) = self.conversation.document.worked_at(id)?;
+        (!self.open_work.contains(&start)).then_some(start)
+    }
+
+    fn scroll_to_seq(&mut self, seq: usize) {
+        self.unfold(seq);
         let document = &self.conversation.document;
         if let Some(ix) = document.index_of(seq) {
             self.list_state.scroll_to_reveal_item(document.drawn_at(ix));
@@ -410,6 +433,7 @@ impl RichView {
 
     /// Put a block at the top.
     pub(super) fn go_to(&mut self, id: BlockId) {
+        self.unfold(id);
         let document = &self.conversation.document;
         if let Some(ix) = document.index_of(id) {
             self.last_jump_seq = Some(id);
@@ -622,7 +646,22 @@ impl RichView {
         self.conversation.apply_event(event);
         let new_count = self.conversation.document.block_count();
         self.sync_list_state(old_count, new_count);
+        if new_count > old_count {
+            self.keep_place_in_work(old_count);
+        }
         cx.notify();
+    }
+
+    /// Work that just finished folds, unless the reader is in the middle of it.
+    fn keep_place_in_work(&mut self, reply_ix: usize) {
+        let document = &self.conversation.document;
+        let top = self.list_state.logical_scroll_top().item_ix;
+        let at_top = document.blocks().get(top).filter(|_| top < reply_ix);
+        let work = at_top.and_then(|b| document.worked_at(b.id));
+        let reply = document.blocks().get(reply_ix).map(|b| b.id);
+        if let Some((start, _)) = work.filter(|(_, w)| Some(w.end) == reply) {
+            self.open_work.insert(start);
+        }
     }
 
     /// Show what Claude is writing below everything else, until the
@@ -686,12 +725,14 @@ impl RichView {
             self.opened.shift(by);
             self.selection.shift(by);
             self.expanded_rails = self.expanded_rails.iter().map(|id| id + by).collect();
+            self.open_work = self.open_work.iter().map(|id| id + by).collect();
             self.last_jump_seq = self.last_jump_seq.map(|id| id + by);
             self.unread = UnreadTracker::restore(self.unread.last_viewed().map(|id| id + by));
         } else {
             self.opened = Opened::default();
             self.selection.clear();
             self.expanded_rails.clear();
+            self.open_work.clear();
             self.last_jump_seq = None;
             self.unread = UnreadTracker::new();
             self.unread_baselined = false;
@@ -785,7 +826,9 @@ impl RichView {
         let document = &self.conversation.document;
         let text = self.selection.copied(document.blocks(), |ix| {
             let block = document.blocks().get(ix)?;
-            let hidden = document.is_left_out(block.id) || document.rail_run_at(ix).is_some();
+            let hidden = document.is_left_out(block.id)
+                || self.closed_work(block.id).is_some()
+                || document.rail_run_at(ix).is_some();
             (!hidden).then(|| selection::plain(block))?
         });
         if let Some(text) = text {
@@ -819,6 +862,22 @@ impl RichView {
         {
             return div().into_any_element();
         }
+        let mut work_header = None;
+        let id = self.conversation.document.blocks().get(ix).map(|b| b.id);
+        let work = id.and_then(|id| self.conversation.document.worked_at(id));
+        if let Some((start, worked)) = work {
+            let open = self.open_work.contains(&start);
+            if !open && id != Some(start) {
+                return div().into_any_element();
+            }
+            if id == Some(start) {
+                let header = render_worked(start, worked, open, font_size, cx);
+                if !open {
+                    return framed(font_size, header).into_any_element();
+                }
+                work_header = Some(header);
+            }
+        }
         // DEV-574: a run of settled text blocks in one turn renders as a single
         // markdown document. `run_len_at` reports 0 for a block an earlier run
         // already absorbed — it still occupies its list slot, so every index
@@ -845,7 +904,8 @@ impl RichView {
                 let (summary, count) = self.conversation.document.rail_summary(start, len);
                 let header = render_rail(start_id, &summary, count, open, font_size, cx);
                 if !open {
-                    return framed(font_size, header).into_any_element();
+                    let headers = div().children(work_header).child(header);
+                    return framed(font_size, headers).into_any_element();
                 }
                 rail_header = Some(header);
             }
@@ -912,6 +972,11 @@ impl RichView {
         } else {
             block_el.into_any_element()
         };
+        let content = div()
+            .w_full()
+            .min_w_0()
+            .children(work_header)
+            .child(content);
         let content = framed(font_size, content).into_any_element();
         selection::in_block(&self.selection, block_id, content)
     }
@@ -1249,6 +1314,48 @@ fn render_block(
     }
 
     wrapper
+}
+
+/// The line that finished work folds into (DEV-2048).
+fn render_worked(
+    start: BlockId,
+    worked: &super::worked::Worked,
+    open: bool,
+    font_size: f32,
+    cx: &mut Context<RichView>,
+) -> Stateful<Div> {
+    div()
+        .id(("worked", start))
+        .debug_selector(move || format!("worked-{start}"))
+        .w_full()
+        .min_w_0()
+        .px(px(10.0))
+        .py(px(half_line(font_size)))
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .whitespace_nowrap()
+        .overflow_hidden()
+        .cursor_pointer()
+        .text_size(px(font_size - 1.0))
+        .text_color(theme().text_secondary)
+        .hover(|s| s.text_color(theme().text_primary))
+        .child(chevron(!open))
+        .child(worked.line())
+        .children((worked.failed > 0).then(|| {
+            div()
+                .text_color(theme().danger)
+                .child(format!("· {} failed", worked.failed))
+        }))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, _event, _window, cx| {
+                if !this.open_work.remove(&start) {
+                    this.open_work.insert(start);
+                }
+                cx.notify();
+            }),
+        )
 }
 
 /// The collapsed routine rail: one line standing in for a run of low-signal

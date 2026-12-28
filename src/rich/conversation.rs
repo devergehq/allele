@@ -147,6 +147,7 @@ impl Conversation {
                     self.asked.extend(self.asks.of(id).cloned());
                     self.document.keep_turn_of(id);
                 }
+                self.document.fold_work(id);
             }
         }
     }

@@ -39,6 +39,8 @@ pub mod milestones;
 mod scrollbar;
 pub mod selection;
 mod sent_files;
+mod shell_writes;
+mod worked;
 mod your_messages;
 // The agent status contract (DEV-514): the versioned, credential-free channel
 // that replaced parsing Locus phase names out of assistant prose. Spec lives in

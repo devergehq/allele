@@ -4,11 +4,13 @@
 //! parent (for subagent nesting). The tree is append-heavy with rare in-place updates
 //! (status changes on existing nodes).
 
+use super::shell_writes;
+use super::worked::Worked;
 use crate::rich::narrative::{without_classification, Annotation, NarrativeProjector};
 use crate::rich::permissions::{DecisionLog, PermissionAction, PermissionRequest};
 use crate::rich::tool_rail::{classify_tool, default_collapsed, RoutineRailSummary};
 use crate::stream::{NoticeKind, Prompt, RichEvent, Said, Sender, ToolOutput};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// Unique identifier for a block in the document.
 pub type BlockId = usize;
@@ -203,6 +205,10 @@ pub struct RichDocument {
     asked: HashSet<String>,
     /// Whether a text is a reply or a note, for each that says.
     said: HashMap<BlockId, Said>,
+    /// The files each shell command wrote.
+    written: HashMap<BlockId, BTreeSet<String>>,
+    /// Finished work, by its first block (DEV-2048).
+    worked: BTreeMap<BlockId, Worked>,
     /// Lines for messages you sent that still wait to be delivered.
     waiting: Vec<BlockId>,
     /// The same once delivered: the message itself is there now (DEV-2044).
@@ -241,6 +247,8 @@ impl RichDocument {
             floor_turns: BTreeMap::new(),
             asked: HashSet::new(),
             said: HashMap::new(),
+            written: HashMap::new(),
+            worked: BTreeMap::new(),
             waiting: Vec::new(),
             delivered: HashSet::new(),
             blocks: Vec::new(),
@@ -352,6 +360,7 @@ impl RichDocument {
             {
                 let target = (!input_summary.trim().is_empty()).then_some(input_summary.as_str());
                 summary.record(tool_name, target);
+                summary.wrote(self.written_by(block.id));
             }
         }
         (summary.headline(3), summary.total())
@@ -431,6 +440,36 @@ impl RichDocument {
             })
             .collect::<Vec<_>>()
             .join("\n\n")
+    }
+
+    /// The files a shell command wrote.
+    pub fn written_by(&self, id: BlockId) -> impl Iterator<Item = &str> {
+        self.written
+            .get(&id)
+            .into_iter()
+            .flatten()
+            .map(String::as_str)
+    }
+
+    /// When a prompt was sent or a reply given, if the transcript says.
+    pub fn when(&self, id: BlockId) -> Option<u64> {
+        match &self.block(id)?.kind {
+            BlockKind::UserPrompt { prompt } => prompt.at,
+            _ if self.said(id) == Said::Reply => self.time_of(id),
+            _ => None,
+        }
+    }
+
+    /// Fold the work before a reply that just came.
+    pub fn fold_work(&mut self, reply: BlockId) {
+        let found = super::worked::before(self, reply);
+        self.worked.extend(found);
+    }
+
+    /// The finished work `id` is part of, and its first block.
+    pub fn worked_at(&self, id: BlockId) -> Option<(BlockId, &Worked)> {
+        let (start, worked) = self.worked.range(..=id).next_back()?;
+        (id < worked.end).then_some((*start, worked))
     }
 
     pub fn said(&self, id: BlockId) -> Said {
@@ -524,12 +563,9 @@ impl RichDocument {
         self.times.get(&id).copied()
     }
 
-    /// Where the block that draws the one at `ix` is: calls folded into one
-    /// line, and text shown as one piece, are drawn by the first of them.
+    /// Where the block that draws the one at `ix` is, with nothing folded: text
+    /// shown as one piece is drawn by the first of its blocks.
     pub fn drawn_at(&self, ix: usize) -> usize {
-        if let Some((start, _)) = self.rail_run_at(ix) {
-            return start;
-        }
         (0..=ix)
             .rev()
             .find(|ix| self.run_len_at(*ix) > 0)
@@ -970,6 +1006,19 @@ impl RichDocument {
                     collapsed,
                     cached_height: None,
                 });
+                if let Some(BlockKind::ToolCall {
+                    tool_name,
+                    input_full,
+                    ..
+                }) = self.blocks.last().map(|b| &b.kind)
+                {
+                    let command = input_full.get("command").and_then(|c| c.as_str());
+                    let command = command.filter(|_| matches!(tool_name.as_str(), "Bash" | "bash"));
+                    let files = command.map(shell_writes::files).unwrap_or_default();
+                    if !files.is_empty() {
+                        self.written.insert(id, files);
+                    }
+                }
                 self.tool_use_index.insert(tool_use_id, id);
                 Some(id)
             }
