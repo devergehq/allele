@@ -24,7 +24,7 @@ use crate::catch_up::facts::{TerminalAsk, WantsNow};
 use crate::dispatch::protocol::{
     no_such_session, ErrorCode, InterruptedSession, Response, SessionState,
 };
-use crate::dispatch::{pty, update_in_main_window};
+use crate::dispatch::{pty, queued, update_in_main_window};
 use crate::session::{AttentionKind, Session, SessionStatus};
 use crate::settings::AgentKind;
 use crate::terminal::input_box::{self, InputBox};
@@ -265,6 +265,11 @@ struct Terminal {
 ///
 /// A person's own draft is told by [`unsent_or_menu`] (DEV-1805).
 ///
+/// `may_queue` is for a person's own message (DEV-2016): Claude Code keeps what
+/// is typed while it works and takes it when it can, so there it may go in.
+/// An agent's prompt still waits for the turn to end. Everything else is
+/// checked the same: a permission prompt, a menu or a draft refuses both.
+///
 /// **`session_busy` means it will clear by itself; `session_awaiting_person`
 /// means it will not.** An unheard session and unsent text are both "busy"
 /// only for as long as the ordinary case takes — [`STARTUP_GRACE`] to boot,
@@ -275,6 +280,7 @@ fn gate(
     session: &Session,
     terminal: Terminal,
     last_typed: Option<SystemTime>,
+    may_queue: bool,
     now: SystemTime,
 ) -> Result<(), Response> {
     let older_than = |t: SystemTime, d: Duration| now.duration_since(t).is_ok_and(|age| age > d);
@@ -323,7 +329,9 @@ fn gate(
             ),
         );
     }
+    let may_queue = may_queue && terminal.claude;
     match session.status {
+        SessionStatus::Running if may_queue => {}
         SessionStatus::Running => {
             return refuse(
                 ErrorCode::SessionBusy,
@@ -369,6 +377,7 @@ fn gate(
     match wants {
         WantsNow::Permission { .. } => return awaiting("a permission prompt"),
         WantsNow::TerminalOnly { .. } => return awaiting("a menu"),
+        WantsNow::Working { .. } if may_queue => {}
         WantsNow::Working { .. } => {
             return refuse(
                 ErrorCode::SessionBusy,
@@ -537,6 +546,9 @@ impl Seen {
 fn landed(before: Seen, after: Seen) -> bool {
     let moved =
         after.turn > before.turn || after.status != before.status || after.since > before.since;
+    // The turn it was working on ending, or asking something, says nothing
+    // about a message typed during it.
+    let moved = moved && (before.status != SessionStatus::Running || after.turn > before.turn);
     moved
         && match after.status {
             SessionStatus::Running | SessionStatus::ResponseReady => true,
@@ -580,9 +592,15 @@ pub(crate) async fn prompt_session(
         if let Some(line) = missing_box(session, terminal) {
             tracing::warn!("{line}");
         }
-        gate(session, terminal, last_typed, SystemTime::now())?;
+        let may_queue = from == Sender::You;
+        gate(session, terminal, last_typed, may_queue, SystemTime::now())?;
         let before = Seen::of(session);
         let name = session.label.clone();
+        // Where Claude Code writes that it queued the text.
+        let queue = (session.status == SessionStatus::Running)
+            .then(|| state.transcript_of(&session_id))
+            .flatten()
+            .map(|transcript| queued::Watch::new(transcript, &prompt));
         let Some(view) = view else {
             return Err(internal("terminal vanished while being checked".into()));
         };
@@ -607,9 +625,9 @@ pub(crate) async fn prompt_session(
             // its first tick rather than after its 10 s wait for the mode.
             _ => pty::deliver(&view, prompt, &[], cx),
         }
-        Ok((name, before))
+        Ok((name, before, queue))
     });
-    let (name, before) = match delivered {
+    let (name, before, mut queue) = match delivered {
         Ok(Ok(v)) => v,
         Ok(Err(response)) => return response,
         Err(e) => return internal(e.to_string()),
@@ -617,16 +635,28 @@ pub(crate) async fn prompt_session(
 
     for _ in 0..(PROMPT_CONFIRM_TIMEOUT.as_millis() / POLL.as_millis()) {
         cx.background_executor().timer(POLL).await;
+        let mut is_queued = false;
+        if let Some(mut watch) = queue.take() {
+            let look = async move {
+                let found = watch.look();
+                (watch, found)
+            };
+            let (watch, found) = cx.background_executor().spawn(look).await;
+            (queue, is_queued) = (Some(watch), found);
+        }
         let seen = update_in_main_window(this, cx, |state, _w, _cx| {
-            state
-                .projects
-                .iter()
-                .flat_map(|p| p.sessions.iter())
-                .find(|s| s.id == session_id)
-                .map(Seen::of)
+            let sessions = state.projects.iter().flat_map(|p| p.sessions.iter());
+            let seen = sessions.into_iter().find(|s| s.id == session_id);
+            let seen = seen.map(Seen::of);
+            if is_queued {
+                // It left the input box, so the next one may go in.
+                let mut decisions = state.decisions.borrow_mut();
+                decisions.last_sent.remove(&session_id);
+            }
+            seen
         });
         match seen {
-            Ok(Some(after)) if landed(before, after) => {
+            Ok(Some(after)) if is_queued || landed(before, after) => {
                 return Response::Prompted {
                     session: InterruptedSession {
                         session_id,
@@ -677,6 +707,59 @@ fn internal(message: String) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// As for a prompt that an agent sends.
+    fn gate(
+        session: &Session,
+        terminal: Terminal,
+        last_typed: Option<SystemTime>,
+        now: SystemTime,
+    ) -> Result<(), Response> {
+        super::gate(session, terminal, last_typed, false, now)
+    }
+
+    #[test]
+    fn only_a_persons_own_message_may_join_a_working_session() {
+        let ask = |s: &Session, terminal, may_queue| {
+            code(super::gate(s, terminal, None, may_queue, SystemTime::now()))
+        };
+        let working = session(SessionStatus::Running);
+        assert_eq!(ask(&working, READY, true), None);
+        assert_eq!(ask(&working, READY, false), Some(ErrorCode::SessionBusy));
+
+        let with = |input| Terminal { input, ..READY };
+        let refused = [
+            (with(InputBox::Draft), ErrorCode::SessionBusy),
+            (with(InputBox::NotFound), ErrorCode::SessionBusy),
+            (with(InputBox::Elsewhere), ErrorCode::SessionAwaitingPerson),
+            // Whether another agent queues is not known.
+            (
+                Terminal {
+                    claude: false,
+                    ..READY
+                },
+                ErrorCode::SessionBusy,
+            ),
+        ];
+        for (terminal, why) in refused {
+            assert_eq!(ask(&working, terminal, true), Some(why), "{terminal:?}");
+        }
+        for tool in ["Bash", "ExitPlanMode", "AskUserQuestion"] {
+            let waiting = waiting_on(Some(tool), AttentionKind::Permission);
+            let answer = ask(&waiting, READY, true);
+            assert_eq!(answer, Some(ErrorCode::SessionAwaitingPerson), "{tool}");
+        }
+    }
+
+    #[test]
+    fn a_working_session_moving_on_does_not_confirm_a_message() {
+        let before = Seen::of(&session(SessionStatus::Running));
+        let mut ended = session(SessionStatus::ResponseReady);
+        ended.turn = before.turn;
+        assert!(!landed(before, Seen::of(&ended)));
+        ended.turn += 1;
+        assert!(landed(before, Seen::of(&ended)), "a turn of its own");
+    }
 
     /// Escape, not Ctrl-C. Claude Code's UI says "esc to interrupt" while it
     /// works, and two Ctrl-Cs in quick succession exit it outright — which an
@@ -1393,6 +1476,64 @@ mod prompt_tests {
                 })
             ));
         });
+    }
+
+    /// DEV-2016. Claude Code writes down what it queued, and that is what
+    /// counts: the session itself does not move.
+    #[gpui::test]
+    fn a_persons_messages_queue_up_while_it_works(cx: &mut TestAppContext) {
+        let rig = Rig::new("prompt-queue", cx);
+        let home = tempfile::tempdir().expect("a folder");
+        crate::transcript::HOME.with(|h| h.replace(Some(home.path().into())));
+        rig.draw(&with_box(&["❯ "], 2), cx);
+        rig.status(SessionStatus::Running, cx);
+        let transcript = rig
+            .fx
+            .update(cx, |state, _w, _cx| state.transcript_of("by-hand"));
+        let transcript = transcript.expect("a transcript");
+        std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+        let line = |text: &str| {
+            serde_json::json!({"type": "queue-operation", "operation": "enqueue", "content": text})
+                .to_string()
+                + "\n"
+        };
+        // The same words from before are no proof.
+        std::fs::write(&transcript, line("the build is green")).unwrap();
+
+        for sent in 1..=2 {
+            let answer: Rc<RefCell<Option<Response>>> = Rc::default();
+            let slot = answer.clone();
+            rig.fx.update(cx, |_state, _w, cx| {
+                cx.spawn(async move |this, cx| {
+                    let you = crate::stream::Sender::You;
+                    let text = "the build is green".to_string();
+                    let r = prompt_session("by-hand".into(), text, you, &this, cx).await;
+                    *slot.borrow_mut() = Some(r);
+                })
+                .detach();
+            });
+            for _ in 0..10 {
+                cx.executor().advance_clock(Duration::from_millis(100));
+                cx.run_until_parked();
+            }
+            assert!(answer.borrow().is_none(), "nothing says it arrived");
+            let mut file = std::fs::OpenOptions::new().append(true).open(&transcript);
+            let file = file.as_mut().unwrap();
+            file.write_all(line("the build is green").as_bytes())
+                .unwrap();
+            let answer = rig.until(cx, || answer.borrow_mut().take());
+            assert!(matches!(answer, Response::Prompted { .. }), "{answer:?}");
+            assert_eq!(rig.got(), PASTED.repeat(sent));
+        }
+        crate::transcript::HOME.with(|h| h.replace(None));
+    }
+
+    #[gpui::test]
+    fn an_agents_prompt_still_waits_while_it_works(cx: &mut TestAppContext) {
+        let rig = Rig::new("prompt-working", cx);
+        rig.draw(&with_box(&["❯ "], 2), cx);
+        rig.status(SessionStatus::Running, cx);
+        rig.refuses(ErrorCode::SessionBusy, cx);
     }
 
     /// The whole way in for a client that is not Allele's own: the socket, the

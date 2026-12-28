@@ -63,6 +63,7 @@ fn projects_list(state: &AppState) -> Response {
                 name: p.name.clone(),
                 source_path: p.source_path.to_string_lossy().to_string(),
                 session_count: p.sessions.len(),
+                git_remote: p.git_remote.clone(),
             })
             .collect(),
     }

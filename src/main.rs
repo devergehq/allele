@@ -326,14 +326,7 @@ impl AppState {
             }
         }
 
-        // A line for each attachment. The `@` before its path is what makes
-        // Claude Code read the file rather than take it as text.
-        let mut payload = String::new();
-        for mention in &mentions {
-            payload.push_str(mention);
-            payload.push('\n');
-        }
-        payload.push_str(&text);
+        let payload = rich::attachments::with_mentions(&mentions, &text);
 
         // Delivered through the shared primitive so this path gets the same
         // readiness gate as session creation: the bracketed-paste markers are

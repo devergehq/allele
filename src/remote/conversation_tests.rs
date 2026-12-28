@@ -29,7 +29,7 @@
 //! | an answer in the panel needs `control` | `an_answer_in_the_panel_needs_control` |
 //! | an older host's opening still reads | `an_older_hosts_messages_still_read` |
 //! | the client asks again on a new link | `the_viewer_asks_for_the_panel_on_every_link` |
-//! | the client sends an older host nothing new | `an_older_host_is_never_asked_for_a_panel` |
+//! | the client sends an older host nothing new | `an_older_host_is_never_asked_for_a_panel_or_sent_a_file` |
 //! | who sent a prompt crosses the link | `who_sent_a_prompt_crosses_the_link` |
 
 #![cfg(test)]
@@ -90,7 +90,7 @@ fn shown(feed: &[Feed]) -> Vec<String> {
     feed.iter()
         .filter_map(|f| match f {
             Feed::Line { text, .. } => Some(text.clone()),
-            Feed::Clear => None,
+            Feed::Clear | Feed::End { .. } => None,
         })
         .collect()
 }
@@ -128,8 +128,16 @@ fn every_conversation_frame_round_trips_through_json() {
         Frame::WatchConversation {
             session_id: "s-1".into(),
         },
-        Frame::ResumeFrom { cursor: None },
         Frame::ResumeFrom {
+            cursor: None,
+            end_first: false,
+        },
+        Frame::TranscriptEnd {
+            lines: Vec::new(),
+            last: true,
+        },
+        Frame::ResumeFrom {
+            end_first: true,
             cursor: Some(cursor),
         },
         Frame::ConversationOpen {
@@ -138,6 +146,8 @@ fn every_conversation_frame_round_trips_through_json() {
             started_at_ms: 42,
             fresh: true,
             panel: true,
+            bytes: Some(9),
+            files: true,
         },
         Frame::WatchPanel { on: true },
         Frame::ConversationPanel { panel: panel() },
@@ -187,6 +197,7 @@ fn every_conversation_frame_round_trips_through_json() {
         },
         Frame::SendPrompt {
             text: "go on".into(),
+            files: Vec::new(),
         },
         Frame::PromptSent {
             result: prompted("s-1"),
@@ -591,9 +602,15 @@ async fn watch_session(
         session_id: session_id.into(),
     };
     write_frame(&mut stream.send, &first).await.unwrap();
-    write_frame(&mut stream.send, &Frame::ResumeFrom { cursor })
-        .await
-        .unwrap();
+    write_frame(
+        &mut stream.send,
+        &Frame::ResumeFrom {
+            cursor,
+            end_first: false,
+        },
+    )
+    .await
+    .unwrap();
     stream
 }
 
@@ -634,6 +651,7 @@ impl Viewer {
                     self.shown.clear();
                 }
                 Feed::Line { text, .. } => self.shown.push(text),
+                Feed::End { .. } => panic!("not asked for"),
             }
         }
     }
@@ -938,7 +956,10 @@ async fn allow_from_a_view_only_mac_is_refused() {
 }
 
 async fn send_prompt(stream: &mut PeerStream, text: &str) {
-    let frame = Frame::SendPrompt { text: text.into() };
+    let frame = Frame::SendPrompt {
+        text: text.into(),
+        files: Vec::new(),
+    };
     write_frame(&mut stream.send, &frame).await.unwrap();
 }
 
@@ -964,6 +985,63 @@ async fn a_prompt_with_control_arrives_once() {
         *host.sessions.prompted.lock().unwrap(),
         vec![("s-1".to_string(), "now the tests".to_string())]
     );
+}
+
+/// The real viewing side sends a file with a prompt, and what is asked of the
+/// session names a copy of it.
+#[tokio::test]
+async fn a_file_goes_with_a_prompt_only_with_control() {
+    let kept = crate::rich::attachments::attachments_dir("s-1").unwrap();
+    let count = || std::fs::read_dir(&kept).map_or(0, |d| d.count());
+    let before = count();
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("loaf.png");
+    std::fs::write(&path, vec![7; 900_000]).unwrap();
+    let file = crate::remote::files::Outgoing {
+        path,
+        number: Some(2),
+    };
+    let menu = WantsNow::TerminalOnly {
+        ask: TerminalAsk::Plan,
+    };
+    for (refused, permissions) in [
+        (Some(ErrorCode::PermissionDenied), VIEW),
+        (Some(ErrorCode::SessionAwaitingPerson), CONTROL),
+        (None, CONTROL),
+    ] {
+        let net = MemNet::new();
+        let host = Host::start(&net);
+        if refused == Some(ErrorCode::SessionAwaitingPerson) {
+            host.sessions.set_status("s-1", status(menu.clone(), None));
+        }
+        let (_laptop, conn, _control) = host.peer(&net, permissions).await;
+        let watching = Watching::start(conn);
+        let (text, files) = ("look".to_string(), vec![file.clone()]);
+        let early = watching.remote.send_with_files(text.clone(), files.clone());
+        assert!(early.is_err(), "the host has not said it takes them");
+        watching.until("the offer", |r| r.offers_files()).await;
+        watching.remote.send_with_files(text, files).unwrap();
+        let answered = std::cell::RefCell::new(Vec::new());
+        let answer = |r: &RemoteConversation| {
+            answered.borrow_mut().extend(r.take_prompt_results());
+            !answered.borrow().is_empty()
+        };
+        watching.until("the answer", answer).await;
+        let answer = answered.borrow()[0].clone();
+        let asked = host.sessions.prompted.lock().unwrap().clone();
+        if let Some(refused) = refused {
+            assert!(matches!(answer, Response::Error { code, .. } if code == refused));
+            assert!(asked.is_empty());
+            assert_eq!(count(), before, "nothing was kept");
+            continue;
+        }
+        assert!(matches!(answer, Response::Prompted { .. }), "{answer:?}");
+        let (name, text) = asked[0].1.split_once(": @").unwrap();
+        let (copy, text) = text.split_once('\n').unwrap();
+        assert_eq!((name, text), ("Image 2", "look"));
+        assert_eq!(std::fs::read(copy).unwrap(), vec![7; 900_000]);
+        std::fs::remove_file(copy).unwrap();
+    }
 }
 
 #[tokio::test]
@@ -1135,10 +1213,11 @@ async fn an_answer_in_the_panel_needs_control() {
 fn an_older_hosts_messages_still_read() {
     let open = r#"{"type":"conversation_open","transcript":"abc","agent":"claude",
         "started_at_ms":1,"fresh":true}"#;
-    let Ok(Frame::ConversationOpen { panel, .. }) = serde_json::from_str(open) else {
+    let Ok(Frame::ConversationOpen { panel, bytes, .. }) = serde_json::from_str(open) else {
         panic!("not read")
     };
     assert!(!panel, "it offers no panel");
+    assert_eq!(bytes, None);
     let lines = r#"{"type":"transcript_lines","lines":[{"file":"","end":3,"text":"{}"}]}"#;
     let Ok(Frame::TranscriptLines { lines }) = serde_json::from_str(lines) else {
         panic!("not read")
@@ -1213,7 +1292,7 @@ async fn the_viewer_asks_for_the_panel_on_every_link() {
 }
 
 #[tokio::test]
-async fn an_older_host_is_never_asked_for_a_panel() {
+async fn an_older_host_is_never_asked_for_a_panel_or_sent_a_file() {
     let net = MemNet::new();
     let (host, laptop) = (net.endpoint(), net.endpoint());
     let dialled = laptop.dial_mem(host.local_id()).await;
@@ -1239,6 +1318,12 @@ async fn an_older_host_is_never_asked_for_a_panel() {
         option: 0,
     };
     assert!(watching.remote.answer_panel(answer).is_err());
+    let file = crate::remote::files::Outgoing {
+        path: file!().into(),
+        number: None,
+    };
+    let sent = watching.remote.send_with_files("x".into(), vec![file]);
+    assert!(sent.is_err());
     let sent = read_frame_within(&mut stream.recv, MAX_PEER_FRAME);
     let sent = timeout(Duration::from_millis(400), sent).await;
     assert!(sent.is_err(), "sent {sent:?}");
@@ -1266,7 +1351,10 @@ fn who_sent_a_prompt_crosses_the_link() {
     let mut feeds = crate::transcript::LineFeeds::new(AgentKind::Claude);
     let mut from = Vec::new();
     for feed in viewer.lines(read_all(&mut host)) {
-        let Feed::Line { file, text, sender } = feed else {
+        let Feed::Line {
+            file, text, sender, ..
+        } = feed
+        else {
             continue;
         };
         for event in feeds.apply(&file, &text, sender) {
@@ -1277,4 +1365,47 @@ fn who_sent_a_prompt_crosses_the_link() {
     }
     let expected = [("bake it", baker), ("eat it", Sender::You)];
     assert_eq!(from, expected.map(|(text, who)| (text.to_string(), who)));
+}
+
+/// A hundred lines, two megabytes.
+fn append_long(path: &Path) {
+    let long = |n: u32| format!("{{\"n\":{n},\"pad\":\"{}\"}}\n", "x".repeat(20_000));
+    append(path, &(1..=100).map(long).collect::<String>());
+}
+
+#[tokio::test]
+async fn an_older_viewer_is_never_sent_the_end_first() {
+    let net = MemNet::new();
+    let host = Host::start(&net);
+    append_long(&host.path);
+    let (_laptop, conn, _control) = host.peer(&net, VIEW).await;
+    let mut stream = watch(&conn, None).await;
+    let mut viewer = Viewer::new();
+    // It fails on a frame it doesn't know.
+    let whole = |v: &Viewer| v.shown.len() == 100;
+    viewer.until(&mut stream, "the whole", whole).await;
+}
+
+#[tokio::test]
+async fn a_long_conversation_sends_its_end_first_to_a_mac_that_asks() {
+    let net = MemNet::new();
+    let host = Host::start(&net);
+    append_long(&host.path);
+    let (_laptop, conn, _control) = host.peer(&net, VIEW).await;
+    let watching = Watching::start(conn);
+    let feed = std::cell::RefCell::new(Vec::new());
+    let whole = |r: &RemoteConversation| {
+        let mut feed = feed.borrow_mut();
+        feed.extend(r.take_feed());
+        shown(&feed).len() == 100
+    };
+    watching.until("the whole", whole).await;
+    let feed = feed.into_inner();
+    let [Feed::Clear, Feed::End { lines, read_to }, rest @ ..] = &feed[..] else {
+        panic!("the end is not first")
+    };
+    let (end, rest) = (shown(lines), shown(rest));
+    assert!((40..60).contains(&end.len()), "{}", end.len());
+    assert_eq!(rest[100 - end.len()..], end);
+    assert_eq!(*read_to, watching.remote.received().bytes);
 }
