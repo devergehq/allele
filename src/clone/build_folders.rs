@@ -224,6 +224,7 @@ pub fn spawn_removal(
             Some(trashed.as_path()),
             Some(source.as_path()),
             home.as_deref(),
+            scratch.as_deref(),
         ]
         .into_iter()
         .flatten()
