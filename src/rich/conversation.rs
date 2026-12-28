@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use super::asks::{Ask, Asks};
 use super::document::{BlockId, BlockKind, RichDocument};
+use super::locus_status::FrameOutcome;
 use super::milestones::{milestones, Milestone};
 use super::reader::{JumpKind, NarrativeIndex};
 use super::rich_view::block_index_text;
@@ -28,6 +29,8 @@ pub struct Conversation {
     unsure: Option<BlockId>,
     /// Everything Claude asked you, answered or not, oldest first.
     asked: Vec<Ask>,
+    /// The newest reply, which is what a status frame speaks of.
+    last_reply: Option<BlockId>,
     /// The pull requests that have their line, by address or else by name.
     named: HashSet<String>,
     /// The pull requests it names, oldest first.
@@ -49,6 +52,7 @@ impl Conversation {
             asks: Asks::default(),
             unsure: None,
             asked: Vec::new(),
+            last_reply: None,
             named: HashSet::new(),
             pull_requests: Vec::new(),
             vitals: Default::default(),
@@ -110,6 +114,15 @@ impl Conversation {
             } => self.document.call_block(tool_use_id),
             _ => None,
         };
+        let reply = match &event {
+            RichEvent::AgentStatus {
+                outcome: FrameOutcome::Accepted(frame),
+            } => Some(frame.reply.clone()),
+            _ => None,
+        };
+        if let Some(reply) = reply {
+            self.stated(reply);
+        }
         if let Some(id) = self.document.apply_event(event) {
             self.hear(id);
             self.index_block(id);
@@ -127,6 +140,35 @@ impl Conversation {
         self.index_block(id);
     }
 
+    /// Take in what the agent says about its last reply (DEV-2050).
+    fn stated(&mut self, reply: super::locus_status::Reply) {
+        // Another frame may be older than your answer: it was not sent at the
+        // end of a turn.
+        let (Some(kind), Some(last)) = (reply.kind, self.last_reply) else {
+            return;
+        };
+        if let Some(open) = reply.open {
+            self.unsure = None;
+            if self.asks.stated(last, &open) {
+                self.document.keep_turn_of(last);
+            }
+            self.asked.retain(|ask| ask.block != last);
+            self.asked.extend(self.asks.of(last).cloned());
+            let block = self.document.block(last);
+            let left = match block.map(|b| &b.kind) {
+                Some(BlockKind::Text { content, .. }) => self.asks.without_repeats(last, content),
+                _ => None,
+            };
+            if let Some(left) = left {
+                self.index.rewrite(last, &left);
+                self.document.rewrite(last, left);
+            }
+        }
+        if kind == "nothing_new" {
+            self.document.fold_reply(last);
+        }
+    }
+
     /// Take note of what a new block asks you.
     fn hear(&mut self, id: BlockId) {
         let Some(block) = self.document.block(id) else {
@@ -141,8 +183,12 @@ impl Conversation {
         }
         match self.document.said(id) {
             Said::Note => {}
-            Said::Unknown => self.unsure = Some(id),
+            Said::Unknown => {
+                self.last_reply = Some(id);
+                self.unsure = Some(id);
+            }
             Said::Reply => {
+                self.last_reply = Some(id);
                 if self.asks.heard(id, content) {
                     self.asked.extend(self.asks.of(id).cloned());
                     self.document.keep_turn_of(id);
@@ -248,6 +294,7 @@ impl Conversation {
 
 #[cfg(test)]
 mod tests {
+    use super::super::milestones::What;
     use super::*;
 
     #[test]
@@ -364,5 +411,101 @@ mod tests {
         // From a left out line on, the next one that is there.
         assert_eq!(conversation.document.first_from(10), 1);
         assert_eq!(conversation.document.first_from(60), 4);
+    }
+
+    /// The example in the contract (`docs/agent-status-contract.md` of Locus),
+    /// as its `reply`.
+    const REPLY: &str = r#"{"kind": "asks", "open": [
+        {"id": "Q1", "text": "May I heat oven 2 from 3:30?", "answers": ["yes", "no"]},
+        {"id": "Q2", "text": "Which flour goes in the buns?"}]}"#;
+
+    fn frame(c: &mut Conversation, reply: &str) {
+        let json = format!(r#"{{"agent.status":{{"contract":"agent.status/1","reply":{reply}}}}}"#);
+        let outcome = crate::rich::locus_status::parse_stdout(&json).unwrap();
+        c.apply_event(RichEvent::AgentStatus { outcome });
+    }
+
+    fn reply(c: &mut Conversation, text: &str) {
+        c.apply_event(RichEvent::TextBlock {
+            text: text.into(),
+            said: Said::Reply,
+            parent_agent_id: None,
+        });
+    }
+
+    #[test]
+    fn what_the_agent_says_it_needs_is_what_is_shown() {
+        let mut c = Conversation::new(Default::default());
+        let open = |c: &Conversation| -> Vec<String> {
+            let asks = c.asks();
+            asks.open().iter().map(|a| a.text.clone()).collect()
+        };
+        c.push_user_prompt("bake".into());
+        reply(&mut c, "Shall I guess?");
+        assert_eq!(open(&c), ["Shall I guess?"], "no frame yet");
+        frame(&mut c, REPLY);
+        let two = [
+            "May I heat oven 2 from 3:30?",
+            "Which flour goes in the buns?",
+        ];
+        assert_eq!(open(&c), two);
+
+        // What you write may answer them. A frame during the work that follows
+        // was not sent by an agent that has finished with it.
+        c.push_user_prompt("yes, rye".into());
+        frame(&mut c, r#"{"open": [{"id": "Q1", "text": "May I?"}]}"#);
+        assert!(open(&c).is_empty());
+        reply(&mut c, "Done.");
+        frame(&mut c, r#"{"kind": "news", "open": []}"#);
+        assert!(open(&c).is_empty());
+        // An older Locus, or an agent that said nothing of it: guess again.
+        reply(&mut c, "Shall I guess?");
+        frame(&mut c, r#"{"kind": "news"}"#);
+        assert_eq!(open(&c), ["Shall I guess?"]);
+    }
+
+    #[test]
+    fn a_reply_does_not_repeat_what_is_still_open() {
+        let mut c = Conversation::new(Default::default());
+        let list = "**Needs you**\n- Q1: May I heat oven 2 from 3:30? (yes / no)\n\
+                    - Q2: Which flour goes in the buns?";
+        for text in ["The plan.", "About 4 kg."] {
+            c.push_user_prompt("go on".into());
+            reply(&mut c, &format!("{text}\n\n{list}"));
+            frame(&mut c, REPLY);
+        }
+        let said: Vec<_> = c.said().into_iter().map(|(_, text)| text).collect();
+        assert_eq!(said[1], format!("The plan.\n\n{list}"));
+        assert_eq!(said[3], "About 4 kg.");
+        assert_eq!(c.asks().open().len(), 2, "the panel still has them");
+        // The Time view has each once too, where it was asked.
+        let asked: Vec<_> = c.asked.iter().map(|a| (a.block, a.id.clone())).collect();
+        assert_eq!(asked, [(1, Some("Q1".into())), (1, Some("Q2".into()))]);
+        let is_question = |m: &&Milestone| matches!(m.what, What::Question { .. });
+        assert_eq!(c.milestones().iter().filter(is_question).count(), 2);
+    }
+
+    #[test]
+    fn a_reply_with_nothing_new_folds_unless_you_asked() {
+        let mut c = Conversation::new(Default::default());
+        let folded = |c: &Conversation| {
+            let last = c.document.blocks().last().unwrap().id;
+            c.document.is_folded_reply(last)
+        };
+        c.push_user_prompt("anything new?".into());
+        reply(&mut c, "**Nothing new.**");
+        frame(&mut c, r#"{"kind": "nothing_new"}"#);
+        assert!(!folded(&c), "you asked");
+        c.push_user_prompt(Prompt {
+            sender: Sender::Session(Some("Mill".into())),
+            ..Prompt::from("The mill is open.")
+        });
+        reply(&mut c, "**Nothing new.** The mill wrote.");
+        assert!(!folded(&c), "nothing says so yet");
+        frame(&mut c, r#"{"kind": "nothing_new"}"#);
+        assert!(folded(&c));
+        let last = c.document.blocks().last().unwrap().id;
+        c.document.open_message(last);
+        assert!(!folded(&c));
     }
 }
