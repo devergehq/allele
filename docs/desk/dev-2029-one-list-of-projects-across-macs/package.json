@@ -1,6 +1,6 @@
 {
   "schema": "drafting-desk/package@1",
-  "tool": "drafting-desk 0.23.9",
+  "tool": "drafting-desk 0.24.0",
   "session": {
     "slug": "dev-2029-one-list-of-projects-across-macs",
     "title": "One list of projects across Macs",
@@ -8,7 +8,7 @@
     "source_ref": "DEV-2029",
     "tier": "full"
   },
-  "exported_at": "2026-12-28T01:17:36Z",
+  "exported_at": "2026-12-28T06:15:09Z",
   "unconfirmed": false,
   "coverage": {
     "total": 14,
@@ -271,11 +271,11 @@
     }
   ],
   "digest": "6d1eccdbfd7a2e70f1e924d33f90c59b655778b2b8ebd98d385868c342a92b2e",
-  "package_digest": "849340807d4f31d121f5a9db991710131bcc866b4ea4c6c81b8f276765639701",
+  "package_digest": "36bdc64a4c9915c8435dcf0153b538895cebe25aa905eb160255d601b4845a2d",
   "files": [
     {
       "path": "README.md",
-      "sha256": "8f52c82600a42e011878c0a9c5356fb1fe70eb5d172a7434eac94356ad728720"
+      "sha256": "1dff7b1d42213cf25b5a89a55164bf327c429066c36352296abf87cfb25f527f"
     },
     {
       "path": "pr-section.md",

@@ -48,4 +48,4 @@ The ticket's own text is not in this package. To add it, export with --with-sour
 *Check this package has not been edited since export:* `drafting-desk verify docs/desk/dev-2029-one-list-of-projects-across-macs`
 
 <!-- drafting-desk manifest-digest: 6d1eccdbfd7a2e70f1e924d33f90c59b655778b2b8ebd98d385868c342a92b2e -->
-<!-- drafting-desk package-digest: 849340807d4f31d121f5a9db991710131bcc866b4ea4c6c81b8f276765639701 -->
+<!-- drafting-desk package-digest: 36bdc64a4c9915c8435dcf0153b538895cebe25aa905eb160255d601b4845a2d -->

@@ -13,6 +13,15 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+### Added
+- **One list of projects across paired Macs** (DEV-2029). A session on another Mac now shows
+  in the matching project, among this Mac's own, with a short coloured tag for its Mac.
+  Search, folding, groups, "active only" and dragging work on every row. When a Mac can't be
+  reached, its sessions stay in place in grey. Sessions from projects that aren't in the window
+  are a count on the Mac's row under Machines; click it to list them.
+- **Each paired Mac has a tag** (DEV-2029): one or two letters and a colour. Pairing suggests
+  one, and Settings → Machines changes it. It is kept on this Mac only.
+
 ### Changed
 - **A reply from Claude looks different from a note on the way** (DEV-2045). Each reply has
   "Claude" above it, also when notes came first. What it says between two tool calls is
