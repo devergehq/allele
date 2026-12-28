@@ -43,6 +43,7 @@ pub mod conversation;
 pub mod conversation_client;
 // Test-only: the file gates itself with `#![cfg(test)]`.
 mod conversation_tests;
+pub mod files;
 pub mod follow;
 mod follow_tests;
 // Test-only: the file gates itself with `#![cfg(test)]`.

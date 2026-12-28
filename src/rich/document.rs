@@ -4,7 +4,7 @@
 //! parent (for subagent nesting). The tree is append-heavy with rare in-place updates
 //! (status changes on existing nodes).
 
-use crate::rich::narrative::{Annotation, NarrativeProjector};
+use crate::rich::narrative::{without_classification, Annotation, NarrativeProjector};
 use crate::rich::permissions::{DecisionLog, PermissionAction, PermissionRequest};
 use crate::rich::tool_rail::{classify_tool, default_collapsed, RoutineRailSummary};
 use crate::stream::{NoticeKind, Prompt, RichEvent, Sender, ToolOutput};
@@ -201,6 +201,10 @@ pub struct RichDocument {
     /// What Claude has asked since the last prompt that could answer it.
     /// Replies to the Floor often repeat what is still open (DEV-1984).
     asked: HashSet<String>,
+    /// Lines for messages you sent that still wait to be delivered.
+    waiting: Vec<BlockId>,
+    /// The same once delivered: the message itself is there now (DEV-2044).
+    delivered: HashSet<BlockId>,
     blocks: Vec<Block>,
     /// Map from tool_use_id → block index, for attaching results to calls.
     tool_use_index: HashMap<String, BlockId>,
@@ -230,6 +234,8 @@ impl RichDocument {
         Self {
             floor_turns: BTreeMap::new(),
             asked: HashSet::new(),
+            waiting: Vec::new(),
+            delivered: HashSet::new(),
             blocks: Vec::new(),
             tool_use_index: HashMap::new(),
             current_text_block: None,
@@ -451,10 +457,12 @@ impl RichDocument {
             })
     }
 
-    /// Whether a block belongs to a Floor turn that came to nothing.
+    /// Whether a block belongs to a Floor turn that came to nothing, or only
+    /// said that a message waited which has come since.
     pub fn is_left_out(&self, id: BlockId) -> bool {
-        self.annotation(id)
-            .is_some_and(|a| self.floor_turns.get(&a.turn) == Some(&Came::Nothing))
+        let turn = self.annotation(id).map(|a| a.turn);
+        self.delivered.contains(&id)
+            || turn.is_some_and(|turn| self.floor_turns.get(&turn) == Some(&Came::Nothing))
     }
 
     /// How many Floor turns are left out.
@@ -532,6 +540,9 @@ impl RichDocument {
         if !matches!(prompt.sender, Sender::Floor | Sender::ClaudeCode) {
             self.asked.clear();
         }
+        if prompt.sender == Sender::You {
+            self.delivered.extend(self.waiting.drain(..));
+        }
         if prompt.sender == Sender::Floor {
             let came = if prompt.mid_turn {
                 Came::DuringWork
@@ -582,6 +593,10 @@ impl RichDocument {
     /// takes its place later, so it is in no index and changes no turn.
     pub fn push_live(&mut self, text: String) {
         self.clear_live();
+        let text = without_classification(&text).to_string();
+        if text.is_empty() {
+            return;
+        }
         let id = self.push_block(Block {
             id: self.next_id,
             kind: BlockKind::Text {
@@ -740,7 +755,18 @@ impl RichDocument {
 
     /// Apply a RichEvent to the document, mutating in place.
     /// Returns the index of any newly created block (for scroll-to-bottom).
-    pub fn apply_event(&mut self, event: RichEvent) -> Option<BlockId> {
+    pub fn apply_event(&mut self, mut event: RichEvent) -> Option<BlockId> {
+        if let RichEvent::TextBlock { text, .. } = &mut event {
+            let said = without_classification(text);
+            if said.is_empty() {
+                self.clear_awaiting_indicator();
+                self.skip_block();
+                return None;
+            }
+            if said.len() < text.len() {
+                *text = said.to_string();
+            }
+        }
         // Advance the narrative projection (phase/turn/role) for this event
         // before it is consumed by the match below (DEV-29).
         let refused = self.projector.degraded_badge();
@@ -976,6 +1002,9 @@ impl RichDocument {
                     collapsed: false,
                     cached_height: None,
                 });
+                if kind == NoticeKind::Queued {
+                    self.waiting.push(id);
+                }
                 Some(id)
             }
 
@@ -1047,6 +1076,11 @@ impl RichDocument {
             self.annotations.insert(id, annotation);
         }
         created
+    }
+
+    /// The block that shows a tool call.
+    pub fn call_block(&self, tool_use_id: &str) -> Option<BlockId> {
+        self.tool_use_index.get(tool_use_id).copied()
     }
 
     /// Toggle collapsed state of a block.
@@ -1386,6 +1420,44 @@ mod rail_tests {
             !collapsed_of(&doc, read_id),
             "an errored routine call must auto-expand"
         );
+    }
+
+    #[test]
+    fn a_message_that_waits_has_a_line_until_it_comes() {
+        let mut doc = RichDocument::new();
+        let line = doc.apply_event(RichEvent::Notice {
+            kind: NoticeKind::Queued,
+            text: "slice it".into(),
+            link: None,
+            parent_agent_id: None,
+        });
+        let line = line.unwrap();
+        assert!(!doc.is_left_out(line));
+        let mut other = Prompt::from("news");
+        other.sender = Sender::Session(None);
+        doc.push_user_prompt(other);
+        assert!(!doc.is_left_out(line), "yours has not come yet");
+        let mut yours = Prompt::from("slice it");
+        yours.mid_turn = true;
+        let yours = doc.push_user_prompt(yours);
+        assert!(doc.is_left_out(line));
+        assert!(!doc.is_left_out(yours));
+        assert_eq!(doc.left_out_count(), 0, "that counts the Floor's");
+    }
+
+    #[test]
+    fn a_reply_is_shown_without_its_classification_line() {
+        let mut doc = RichDocument::new();
+        assert_eq!(doc.apply_event(says("**Classification: Trivial**")), None);
+        let id = doc.apply_event(says("**Classification: Trivial**\n\nDone."));
+        // The one that is left out used up an id all the same.
+        assert_eq!(id, Some(1));
+        doc.push_live("**Classification: Trivial**\n\nBaking".into());
+        let said: Vec<_> = doc.blocks().iter().map(|b| &b.kind).collect();
+        assert!(matches!(said[..], [
+            BlockKind::Text { content: a, .. },
+            BlockKind::Text { content: b, .. },
+        ] if a == "Done." && b == "Baking"));
     }
 
     /// How many turns are left out once a Floor notice is followed by `events`.

@@ -39,11 +39,7 @@ impl Attachment {
     /// How the agent is told about it. A file has its name in the path; a
     /// number means something only if the agent sees it too (DEV-1959).
     pub fn mention(&self) -> String {
-        let path = self.path.to_string_lossy();
-        match self.number {
-            Some(_) => format!("{}: @{path}", self.original_name),
-            None => format!("@{path}"),
-        }
+        mention(&self.path, self.number)
     }
 
     /// Short label for the compose-bar card (≤20 chars, ellipsised).
@@ -69,6 +65,32 @@ impl Attachment {
             .unwrap_or_default();
         !READABLE_EXTS.iter().any(|e| *e == ext)
     }
+}
+
+/// What a pasted image is called.
+pub fn image_name(number: u32) -> String {
+    format!("Image {number}")
+}
+
+/// How a message names the file at `path`.
+pub fn mention(path: &Path, number: Option<u32>) -> String {
+    let path = path.to_string_lossy();
+    match number {
+        Some(number) => format!("{}: @{path}", image_name(number)),
+        None => format!("@{path}"),
+    }
+}
+
+/// A line for each attachment, then the text. The `@` before a path is what
+/// makes Claude Code read the file rather than take it as text.
+pub fn with_mentions(mentions: &[String], text: &str) -> String {
+    let mut message = String::new();
+    for mention in mentions {
+        message.push_str(mention);
+        message.push('\n');
+    }
+    message.push_str(text);
+    message
 }
 
 /// Extensions Claude's Read tool can ingest (text, images, PDF).
@@ -152,6 +174,17 @@ fn ensure_session_dir(session_id: &str) -> std::io::Result<PathBuf> {
     Ok(dir)
 }
 
+/// A name of our own in `dir`, with only the extension taken from `source`.
+pub fn new_path(dir: &Path, source: &Path) -> PathBuf {
+    let ext = sanitise_ext(source.extension().and_then(|e| e.to_str()).unwrap_or(""));
+    let id = Uuid::new_v4();
+    dir.join(if ext.is_empty() {
+        id.to_string()
+    } else {
+        format!("{id}.{ext}")
+    })
+}
+
 /// Copy a file on disk into the session's attachment dir.
 ///
 /// Returns an `Attachment` describing the new on-disk location. The source
@@ -159,19 +192,15 @@ fn ensure_session_dir(session_id: &str) -> std::io::Result<PathBuf> {
 pub fn copy_file(src: &Path, session_id: &str) -> std::io::Result<Attachment> {
     let dir = ensure_session_dir(session_id)?;
     let id = Uuid::new_v4();
-    let ext = sanitise_ext(src.extension().and_then(|e| e.to_str()).unwrap_or(""));
-    let filename = if ext.is_empty() {
-        id.to_string()
-    } else {
-        format!("{id}.{ext}")
-    };
-    let dst = dir.join(&filename);
+    let dst = new_path(&dir, src);
+    let ext = dst.extension().and_then(|e| e.to_str()).unwrap_or("");
+    let ext = ext.to_string();
     fs::copy(src, &dst)?;
     let original_name = src
         .file_name()
         .and_then(|n| n.to_str())
         .map(|s| s.to_string())
-        .unwrap_or_else(|| filename.clone());
+        .unwrap_or_else(|| id.to_string());
     let is_image = IMAGE_EXTS.contains(&ext.as_str());
     let picture = is_image
         .then(|| fs::read(&dst).ok().and_then(Picture::read))
@@ -198,7 +227,7 @@ pub fn save_image(image: &Image, session_id: &str, number: u32) -> std::io::Resu
     fs::write(&dst, &image.bytes)?;
     Ok(Attachment {
         id,
-        original_name: format!("Image {number}"),
+        original_name: image_name(number),
         path: dst,
         is_image: true,
         picture: Picture::read(image.bytes.clone()).map(Arc::new),
@@ -208,7 +237,6 @@ pub fn save_image(image: &Image, session_id: &str, number: u32) -> std::io::Resu
 
 /// Recursively remove the session's attachment dir. Best-effort — missing
 /// directories are not errors.
-#[allow(dead_code)]
 pub fn cleanup_session(session_id: &str) {
     if let Some(dir) = attachments_dir(session_id) {
         if dir.exists() {

@@ -9,6 +9,7 @@ use super::document::{BlockId, BlockKind, RichDocument};
 use super::reader::NarrativeIndex;
 use super::rich_view::block_index_fields;
 use crate::stream::{NoticeKind, Prompt, RichEvent};
+use crate::transcript::TranscriptEvent;
 
 pub struct Conversation {
     pub(super) document: RichDocument,
@@ -39,6 +40,17 @@ impl Conversation {
         }
     }
 
+    /// What came from a transcript, in order.
+    pub fn add(&mut self, events: Vec<TranscriptEvent>) {
+        for event in events {
+            match event {
+                TranscriptEvent::Rich(event) => self.apply_event(event),
+                TranscriptEvent::Vitals(now) => self.vitals = now,
+                TranscriptEvent::UserPrompt(prompt) => self.push_user_prompt(prompt),
+            }
+        }
+    }
+
     pub fn apply_event(&mut self, event: RichEvent) {
         if let RichEvent::Notice {
             kind: NoticeKind::PullRequest,
@@ -55,8 +67,19 @@ impl Conversation {
             }
             self.pull_requests.extend(link.clone());
         }
+        let failed = match &event {
+            RichEvent::ToolResult {
+                tool_use_id,
+                is_error: true,
+                ..
+            } => self.document.call_block(tool_use_id),
+            _ => None,
+        };
         if let Some(id) = self.document.apply_event(event) {
             self.index_block(id);
+        }
+        if let Some(id) = failed {
+            self.index.mark_failed(id);
         }
     }
 
@@ -117,6 +140,10 @@ impl Conversation {
         else {
             return;
         };
+        // The message itself will be found, once it is there.
+        if matches!(&block.kind, BlockKind::Notice { kind, .. } if *kind == NoticeKind::Queued) {
+            return;
+        }
         let (text, artifact) = block_index_fields(&block.kind);
         self.index
             .record(id, annotation, &text, artifact.as_deref());
@@ -149,6 +176,29 @@ mod tests {
             .map(|u| &u[27..])
             .collect();
         assert_eq!(ends, ["/1", "/2"]);
+    }
+
+    #[test]
+    fn each_failed_call_is_an_error_to_jump_to() {
+        use crate::rich::reader::JumpKind;
+        let mut conversation = Conversation::new(Default::default());
+        for (id, is_error) in [("a", false), ("b", true), ("c", false)] {
+            conversation.apply_event(RichEvent::ToolUse {
+                tool_use_id: id.into(),
+                tool_name: "Bash".into(),
+                input: serde_json::json!({"command": "bake"}),
+                parent_agent_id: None,
+            });
+            conversation.apply_event(RichEvent::ToolResult {
+                tool_use_id: id.into(),
+                output: "".into(),
+                is_error,
+                parent_agent_id: None,
+            });
+        }
+        assert_eq!(conversation.index.counts().errors, 1);
+        let failed = conversation.index.jump_targets_of(JumpKind::Error);
+        assert_eq!(failed[0].seq, 1);
     }
 
     #[test]

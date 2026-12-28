@@ -23,7 +23,7 @@
 //! session.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use tokio::io::AsyncWriteExt;
 use tokio::sync::{mpsc, watch};
@@ -32,6 +32,7 @@ use tokio::time::{sleep, timeout};
 use super::conversation::{
     AnswerOutcome, ConversationStatus, Feed, PanelAnswer, PanelFacts, ViewerTranscript,
 };
+use super::files::Outgoing;
 use super::follow::ScreenLink;
 use super::screen::AbortOnDrop;
 use super::wire::{read_frame_within, write_frame, Frame, MAX_PEER_FRAME};
@@ -83,14 +84,32 @@ impl Shared {
     }
 }
 
+/// How much of the transcript has arrived.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Received {
+    pub bytes: u64,
+    /// How long it was when the stream opened, from a host that says.
+    pub of: Option<u64>,
+    /// When some of it last arrived, also part of a line.
+    pub at: Option<Instant>,
+}
+
 #[derive(Default)]
 struct Shared {
+    received: Received,
+    /// The end of a long transcript, while it arrives.
+    end: ViewerTranscript,
+    end_lines: Vec<Feed>,
     phase: Option<ConversationPhase>,
     transcript: ViewerTranscript,
     agent: Option<AgentKind>,
     status: Option<ConversationStatus>,
     /// The host's Allele can send what the side panel shows (DEV-1920).
     panel_offered: bool,
+    /// The host takes files with a prompt (DEV-2018).
+    files_offered: bool,
+    /// How many streams there have been.
+    streams: u64,
     /// The panel is on screen here.
     panel_wanted: bool,
     panel: Option<PanelFacts>,
@@ -109,6 +128,10 @@ struct Shared {
 
 /// One host session's conversation, kept streaming while this lives.
 pub struct RemoteConversation {
+    rt: tokio::runtime::Handle,
+    tick: watch::Sender<u64>,
+    /// The files being sent.
+    sending: Mutex<Option<AbortOnDrop>>,
     shared: Arc<Mutex<Shared>>,
     ticks: watch::Receiver<u64>,
     links: watch::Receiver<Option<Arc<ScreenLink>>>,
@@ -134,9 +157,12 @@ impl RemoteConversation {
             links,
             session_id.to_string(),
             Arc::clone(&shared),
-            tick_tx,
+            tick_tx.clone(),
         ));
         Self {
+            rt: rt.clone(),
+            tick: tick_tx,
+            sending: Mutex::new(None),
             shared,
             ticks,
             links: current,
@@ -186,7 +212,49 @@ impl RemoteConversation {
     pub fn send_prompt(&self, text: &str) -> Result<()> {
         self.send(Frame::SendPrompt {
             text: text.to_string(),
+            files: Vec::new(),
         })
+    }
+
+    /// Whether the host takes files with a prompt.
+    pub fn offers_files(&self) -> bool {
+        self.lock().files_offered
+    }
+
+    /// Which stream this is. A prompt sent on an earlier one gets no answer.
+    pub fn stream(&self) -> u64 {
+        self.lock().streams
+    }
+
+    /// Like [`Self::send_prompt`], with `files`, which go first.
+    pub fn send_with_files(&self, text: String, files: Vec<Outgoing>) -> Result<()> {
+        if !self.lock().files_offered {
+            let old = "the other Mac's Allele can't take files yet; update it first";
+            return Err(AlleleError::Remote(old.into()));
+        }
+        let outbox = self.lock().outbox.clone();
+        let outbox =
+            outbox.ok_or_else(|| AlleleError::Remote("not connected to the other Mac".into()))?;
+        let (shared, ticks) = (Arc::clone(&self.shared), self.tick.clone());
+        let task = self.rt.spawn(async move {
+            let send = |frame| {
+                let outbox = outbox.clone();
+                async move { outbox.send(frame).await.is_ok() }
+            };
+            match super::files::send_all(files, send).await {
+                Ok(files) => {
+                    let _ = outbox.send(Frame::SendPrompt { text, files }).await;
+                }
+                // The end of the stream says it.
+                Err(None) => {}
+                Err(Some(message)) => update(&shared, &ticks, |s| {
+                    let code = crate::dispatch::protocol::ErrorCode::BadRequest;
+                    s.prompts.push(Response::Error { code, message })
+                }),
+            }
+        });
+        *self.sending.lock().unwrap_or_else(PoisonError::into_inner) = Some(AbortOnDrop(task));
+        Ok(())
     }
 
     fn send(&self, frame: Frame) -> Result<()> {
@@ -242,6 +310,20 @@ impl RemoteConversation {
     /// anything arrived.
     pub fn live_until(&self) -> Option<SystemTime> {
         self.lock().live_until
+    }
+
+    pub fn received(&self) -> Received {
+        let shared = self.lock();
+        Received {
+            bytes: shared.transcript.main_bytes(),
+            ..shared.received.clone()
+        }
+    }
+
+    /// As if the host had sent `frame`.
+    #[cfg(test)]
+    pub fn receive(&self, frame: Frame) {
+        apply(frame, &self.shared, &watch::channel(0).0);
     }
 
     /// Ticks on everything received and every phase change.
@@ -358,7 +440,10 @@ async fn watch_once(
         Frame::WatchConversation {
             session_id: session_id.to_string(),
         },
-        Frame::ResumeFrom { cursor: resume },
+        Frame::ResumeFrom {
+            cursor: resume,
+            end_first: true,
+        },
     ];
     for frame in &hello {
         if write_frame(&mut send, frame).await.is_err() {
@@ -437,12 +522,19 @@ fn apply(frame: Frame, shared: &Mutex<Shared>, ticks: &watch::Sender<u64>) -> Op
             started_at_ms,
             fresh,
             panel,
+            bytes,
+            files,
         } => update(shared, ticks, |s| {
             let feed = s.transcript.open(&transcript, started_at_ms, fresh);
+            s.received.of = bytes;
+            s.end.open(&transcript, started_at_ms, true);
+            s.end_lines.clear();
             s.feed.extend(feed);
             s.agent = Some(agent);
             s.enter(ConversationPhase::Live);
             s.panel_offered = panel;
+            s.files_offered = files;
+            s.streams += 1;
             if !panel {
                 s.panel = None;
             }
@@ -451,6 +543,16 @@ fn apply(frame: Frame, shared: &Mutex<Shared>, ticks: &watch::Sender<u64>) -> Op
         Frame::TranscriptLines { lines } => update(shared, ticks, |s| {
             let feed = s.transcript.lines(lines);
             s.feed.extend(feed);
+            s.received.at = Some(Instant::now());
+        }),
+        Frame::TranscriptEnd { lines, last } => update(shared, ticks, |s| {
+            let feed = s.end.lines(lines);
+            s.end_lines.extend(feed);
+            if last {
+                let lines = std::mem::take(&mut s.end_lines);
+                let read_to = s.end.main_bytes();
+                s.feed.push(Feed::End { lines, read_to });
+            }
         }),
         Frame::TranscriptReset {
             transcript,
@@ -458,6 +560,7 @@ fn apply(frame: Frame, shared: &Mutex<Shared>, ticks: &watch::Sender<u64>) -> Op
         } => update(shared, ticks, |s| {
             let feed = s.transcript.reset(&transcript, started_at_ms);
             s.feed.extend(feed);
+            s.received.of = None;
         }),
         Frame::PermissionAnswered { prompt_id, outcome } => {
             update(shared, ticks, |s| s.answers.push((prompt_id, outcome)))

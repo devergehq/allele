@@ -13,12 +13,30 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+### Changed
+- **The conversation shows less that tells you nothing** (DEV-2044). A message that waits
+  for Claude has a line only until it is delivered, and only when it is yours. The line
+  "Classification: …" is not shown. Blue now means you, so tool names are no longer blue.
+
+### Fixed
+- **"Errors" above the conversation counts the calls that failed** (DEV-2044), and a click
+  goes to them. It used to count only lines Allele could not read.
+- **"You" is no longer above a prompt that Allele or another session wrote** (DEV-2044): a
+  dispatched session's brief, and what an interrupted session is told after a restart.
+
+## [0.26.0] - 2026-12-28
+
 ### Added
 - **Paired Macs can tell that they have the same project** (DEV-2028). Each Mac now says
   which Git repository a project is, without any user name, password or token. When you
   start a session on another Mac, New Session preselects the same repository there, even
   if the project has another name. Both Macs need this version; with an older one,
   projects are matched by name as before.
+- **The conversation's scroll bar can be dragged and clicked** (DEV-2017), and "Latest"
+  takes you back to the end after scrolling up.
+- **Pictures and files can go with a message to a session on another Mac** (DEV-2018).
+  Attach, paste or drop them as you do for a session here, up to 32 MB each. They are
+  copied to that Mac for the session to read. Needs this version on both Macs.
 
 ### Changed
 - **Session Sync no longer picks one of two projects that share a name** (DEV-2028) when no
@@ -26,6 +44,16 @@ Changes on `master` awaiting the next tagged release.
 - **A message can be sent to a session on another Mac while it works** (DEV-2016). Claude
   Code queues it, as it does what you type in its own terminal. Needs this version on both
   Macs. Messages from other agents still wait for the turn to end.
+
+### Fixed
+- **The side panel of a session on another Mac no longer shows its text one letter to a
+  line** (DEV-2013).
+- **Opening a long session on another Mac no longer scrolls through all of it**
+  (DEV-2014). Its end shows at once, and the rest fills in above it. With an older version
+  on the other Mac, it says that it is loading and shows the end when all of it is here.
+- **Long text in the message box wraps** (DEV-2015). The box grows to eight rows, then
+  scrolls with the caret, and Up and Down move by the rows on screen. "Show" puts a long
+  paste in the box in full.
 
 ## [0.25.0] - 2026-12-28
 
@@ -971,7 +999,8 @@ merge batch. Core proof-of-concept complete and runnable.
   browser with merge/delete actions.
 - Per-session drawer terminal panel and auto-naming of sessions from the first prompt.
 
-[Unreleased]: https://github.com/devergehq/allele/compare/v0.25.0...HEAD
+[Unreleased]: https://github.com/devergehq/allele/compare/v0.26.0...HEAD
+[0.26.0]: https://github.com/devergehq/allele/compare/v0.25.0...v0.26.0
 [0.25.0]: https://github.com/devergehq/allele/compare/v0.24.0...v0.25.0
 [0.24.0]: https://github.com/devergehq/allele/compare/v0.23.0...v0.24.0
 [0.23.0]: https://github.com/devergehq/allele/compare/v0.22.0...v0.23.0
