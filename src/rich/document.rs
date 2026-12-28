@@ -219,6 +219,10 @@ pub struct RichDocument {
     /// The text Claude is writing, always the last block (DEV-1931).
     live_block: Option<BlockId>,
     next_id: BlockId,
+    /// When what is being added was written, if the transcript says.
+    clock: Option<u64>,
+    /// When each block was written, in seconds since 1970 (DEV-1919).
+    times: HashMap<BlockId, u64>,
     /// Streaming narrative projector (DEV-29) — recognises Locus phases,
     /// conversational turns, and narrative roles as events arrive.
     projector: NarrativeProjector,
@@ -246,6 +250,8 @@ impl RichDocument {
             permission_block: None,
             live_block: None,
             next_id: 0,
+            clock: None,
+            times: HashMap::new(),
             projector: NarrativeProjector::new(),
             annotations: HashMap::new(),
             decisions: DecisionLog::new(),
@@ -501,6 +507,33 @@ impl RichDocument {
     pub fn left_out_count(&self) -> usize {
         let came = self.floor_turns.values();
         came.filter(|came| **came == Came::Nothing).count()
+    }
+
+    /// What came of the Floor notice this block shows, if it shows one.
+    pub fn came_of(&self, id: BlockId) -> Option<Came> {
+        let turn = self.annotation(id)?.turn;
+        self.floor_turns.get(&turn).copied()
+    }
+
+    /// When the lines that come next were written.
+    pub fn set_clock(&mut self, at: Option<u64>) {
+        self.clock = at;
+    }
+
+    pub fn time_of(&self, id: BlockId) -> Option<u64> {
+        self.times.get(&id).copied()
+    }
+
+    /// Where the block that draws the one at `ix` is: calls folded into one
+    /// line, and text shown as one piece, are drawn by the first of them.
+    pub fn drawn_at(&self, ix: usize) -> usize {
+        if let Some((start, _)) = self.rail_run_at(ix) {
+            return start;
+        }
+        (0..=ix)
+            .rev()
+            .find(|ix| self.run_len_at(*ix) > 0)
+            .unwrap_or(ix)
     }
 
     /// What came of each notice from the Floor, oldest first.
@@ -1142,6 +1175,7 @@ impl RichDocument {
         block.id = id;
         self.next_id += 1;
         self.blocks.push(block);
+        self.times.extend(self.clock.map(|at| (id, at)));
         id
     }
 
