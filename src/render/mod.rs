@@ -1843,13 +1843,14 @@ impl Render for AppState {
             // area's real top edge for the drawer's resize clamp.
             let mut main_area_idx = 0usize;
 
-            // --- App-level banners (DEV-1497): the pairing request
-            // (DEV-1188) and "Update now?" / the Quit and update confirmation
+            // --- App-level banners (DEV-1497): a frozen macOS (DEV-2077), the
+            // pairing request (DEV-1188) and "Update now?" / the Quit and update confirmation
             // (DEV-1494). Chrome strips at the top of the content column, never
             // overlays on the session: the main area below is flex_1, so the
             // session gives up rows. With the sidebar hidden they are the top
             // of the window, so they clear the traffic lights and drag it.
             for banner in [
+                crate::freeze::watch::render_banner(cx),
                 crate::pairing_alert::render_banner(self, cx),
                 crate::update::ui::render_banner(self, cx),
             ]

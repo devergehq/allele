@@ -27,6 +27,8 @@ pub(crate) fn spawn_app(cx: &mut App) {
     crate::remote_attention::spawn(cx);
     // Announce pairing requests while Settings is closed (DEV-1188).
     crate::pairing_alert::spawn_watcher(cx);
+    // Notice when macOS stands still over a permission question (DEV-2077).
+    crate::freeze::watch::spawn(cx);
     // Check GitHub Releases, stage updates, install on quit (DEV-1494).
     crate::update::spawn(cx);
     // Hold off idle sleep while any session is working (DEV-1156).
