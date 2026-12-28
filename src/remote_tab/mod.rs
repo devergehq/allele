@@ -23,6 +23,7 @@
 
 mod actions;
 mod conversation;
+mod loading;
 mod panel;
 mod view;
 
