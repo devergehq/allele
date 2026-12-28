@@ -7,6 +7,7 @@
 //! | it needs control, checked at each request (R-19) | `it_needs_control` |
 //! | the reason and time arrive, not the output (R-9, R-13) | `the_reason_arrives_and_the_output_does_not` |
 //! | a check holds up nothing else | `a_running_check_holds_up_no_other_request` |
+//! | adding a project asks for its check | `an_add_is_followed_by_a_check` |
 //! | an Allele from before this says that it is too old | `an_older_allele_is_named_as_too_old` |
 
 #![cfg(test)]
@@ -104,6 +105,62 @@ async fn a_running_check_holds_up_no_other_request() {
     }
     world.file("go", "");
     assert!(asked.await.unwrap().unwrap().ready);
+}
+
+/// From the menu to the banner: the project is added on the desk, and the
+/// desk is then asked about it.
+#[gpui::test]
+fn an_add_is_followed_by_a_check(cx: &mut gpui::TestAppContext) {
+    use crate::project_adds::tests::{clones_fine, World as Adds, URL};
+    cx.executor().allow_parking();
+    let (world, adds) = (World::with_ready("true"), Adds::new(false, clones_fine));
+    let (desk, laptop) = crate::rt::handle().block_on(async {
+        let net = MemNet::new();
+        let none = Arc::new(Unavailable);
+        let (to_add, checks) = (adds.adds.clone(), world.checks.clone());
+        let desk = Mac::start_hosting(&net, "Desk", true, none, to_add, checks).await;
+        let laptop = Mac::start(&net, "Laptop", false).await;
+        desk.trust(&laptop, "Laptop");
+        laptop.trust(&desk, "Desk");
+        desk.svc.set_control(laptop.id, true).unwrap();
+        desk.svc.set_add_projects(laptop.id, true).unwrap();
+        until(&laptop, &desk, |h| {
+            h.reachability() == Reachability::Connected
+        })
+        .await;
+        (desk, laptop)
+    });
+
+    let repo = tempfile::tempdir().unwrap();
+    clones_fine(URL, repo.path()).unwrap();
+    let project = crate::project::Project::new("app".into(), repo.path().to_path_buf());
+    let add = crate::remote_adds::RemoteAdd {
+        peer: desk.id,
+        host_name: "Desk".into(),
+        project_id: project.id.clone(),
+        then: None,
+    };
+    let fx = crate::app_state::fixture::Fixture::with_projects(vec![project], cx);
+    fx.update(cx, |state, _, cx| {
+        state.remote = laptop.svc.clone();
+        state.add_remote_project(add, cx);
+    });
+    let started = std::time::Instant::now();
+    // This desk's checks know another project, which is an answer as well.
+    let said = loop {
+        cx.run_until_parked();
+        if let Some(said) = fx.update(cx, |state, _, _| state.pull_warning.clone()) {
+            break said;
+        }
+        assert!(started.elapsed() < WAIT, "nobody asked for the check");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert!(
+        said.contains("is on Desk, but it couldn't be checked"),
+        "{said}"
+    );
+    assert!(said.contains("no such project"), "{said}");
+    assert_eq!((adds.host.count(), world.looks()), (1, 1));
 }
 
 #[test]

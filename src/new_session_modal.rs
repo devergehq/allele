@@ -448,6 +448,7 @@ impl NewSessionModal {
                     div().flex().child(
                         div()
                             .id("new-session-check-ready")
+                            .debug_selector(|| "new-session-check-ready".to_string())
                             .cursor_pointer()
                             .text_color(theme().accent)
                             .hover(|s| s.underline())
@@ -2024,7 +2025,10 @@ impl Render for NamingModal {
 
 #[cfg(test)]
 mod host_project_tests {
-    use super::{host_projects, HostProject, HostProjects, ProjectIdentity, ProjectSummary};
+    use super::{
+        host_projects, HostProject, HostProjects, MachineChoices, NewSessionModal, ProjectIdentity,
+        ProjectSummary, Readiness, RemoteService, Target, WindowHandle,
+    };
 
     fn here(git_remote: Option<&str>) -> ProjectIdentity {
         ProjectIdentity {
@@ -2073,5 +2077,80 @@ mod host_project_tests {
             Some((HostProject::There(0), false))
         );
         assert_eq!(choice(vec![], &local_only), None);
+    }
+
+    /// The dialog, with a paired Mac chosen that has this project.
+    fn with_host(can_create: bool, cx: &mut gpui::TestAppContext) -> WindowHandle<NewSessionModal> {
+        cx.add_window(|_, cx| {
+            let host = crate::remote_sessions::PickerHost {
+                id: crate::remote::LocalIdentity::ephemeral().id(),
+                name: "Desk".into(),
+                can_create,
+                can_add: false,
+            };
+            let machines = MachineChoices {
+                hosts: vec![host],
+                remote: RemoteService::offline(&Default::default()),
+                project: here(Some("host/org/app")),
+                project_id: "local".into(),
+            };
+            let none = Vec::new;
+            let mut modal =
+                NewSessionModal::new(cx, 0, vec![], 0, "one".into(), none(), none(), machines);
+            let list = vec![there("app", "host/org/app")];
+            modal.target = Target::Remote {
+                host: 0,
+                projects: host_projects("Desk", list, &here(Some("host/org/app"))),
+            };
+            modal
+        })
+    }
+
+    fn offers_a_check(modal: WindowHandle<NewSessionModal>, cx: &mut gpui::TestAppContext) -> bool {
+        let mut vcx = gpui::VisualTestContext::from_window(modal.into(), cx);
+        vcx.run_until_parked();
+        vcx.debug_bounds("new-session-check-ready").is_some()
+    }
+
+    /// DEV-2031: the dialog shows the check of the chosen project, keeps its
+    /// result, and stays usable when that is "not ready".
+    #[gpui::test]
+    fn a_check_can_be_asked_for_and_blocks_nothing(cx: &mut gpui::TestAppContext) {
+        let modal = with_host(true, cx);
+        assert!(offers_a_check(modal, cx));
+        let bad = Readiness {
+            ready: false,
+            reason: Some("no .env file".into()),
+            checked_at_ms: 1,
+        };
+        let kept = |modal: &NewSessionModal| match &modal.target {
+            Target::Remote {
+                projects: HostProjects::Loaded { list, .. },
+                ..
+            } => list[0].readiness.clone(),
+            _ => None,
+        };
+        modal
+            .update(cx, |modal, _, _| {
+                // From a Mac that is no longer the chosen one: not for this list.
+                modal.ready_arrived(1, "app", Ok(Some(bad.clone())));
+                assert_eq!(kept(modal), None);
+                modal.ready_arrived(0, "app", Ok(Some(bad.clone())));
+                assert_eq!(kept(modal), Some(bad.clone()));
+                assert_eq!(modal.blocked_reason(), None, "a session can still start");
+
+                modal.ready_arrived(0, "app", Err("Desk timed out.".into()));
+                assert!(modal.ready_asked.contains_key("app"), "and it is said");
+                modal.ready_arrived(0, "app", Ok(None));
+                assert_eq!(kept(modal), None, "the check was removed there");
+            })
+            .expect("the dialog is open");
+    }
+
+    /// Without control the other Mac would refuse it.
+    #[gpui::test]
+    fn a_mac_that_only_shows_its_sessions_offers_no_check(cx: &mut gpui::TestAppContext) {
+        let modal = with_host(false, cx);
+        assert!(!offers_a_check(modal, cx));
     }
 }
