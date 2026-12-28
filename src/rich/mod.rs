@@ -34,6 +34,7 @@ pub mod working;
 pub use document::truncate_to_char_boundary;
 mod links;
 pub(crate) mod markdown;
+mod scrollbar;
 pub mod selection;
 mod sent_files;
 // The agent status contract (DEV-514): the versioned, credential-free channel

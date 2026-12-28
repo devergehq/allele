@@ -41,6 +41,10 @@ Changes on `master` awaiting the next tagged release.
   scrolls with the caret, and Up and Down move by the rows on screen. "Show" puts a long
   paste in the box in full.
 
+### Added
+- **The conversation's scroll bar can be dragged and clicked** (DEV-2017), and "Latest"
+  takes you back to the end after scrolling up.
+
 ## [0.25.0] - 2026-12-28
 
 ### Added
