@@ -177,7 +177,8 @@ pub enum HostAdd {
 #[derive(Clone)]
 pub struct HostFeeds {
     hosts: Arc<Mutex<HashMap<PeerId, RemoteHostState>>>,
-    /// What each host last said this Mac may do, from its hello. Kept across
+    /// What each host last said this Mac may do, from its latest hello: one as
+    /// the stream opens, and one whenever that changes. Kept across
     /// drops (liveness is the feed's reachability); replaced on every hello.
     grants: Arc<Mutex<HashMap<PeerId, PeerPermissions>>>,
     changed: Arc<watch::Sender<u64>>,
@@ -541,6 +542,8 @@ async fn session(
                             break SessionEnd::Dropped;
                         }
                     }
+                    // What this Mac may do there has changed.
+                    Frame::Hello { permissions: Some(grant), .. } => feeds.set_grant(peer, grant),
                     Frame::StatusRefused { message } => {
                         tracing::info!(
                             "remote: {} refused the status feed: {message}",

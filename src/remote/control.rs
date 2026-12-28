@@ -342,6 +342,8 @@ async fn run(
 ) -> Ended {
     let peer = conn.remote_id();
     let PeerStream { mut send, mut recv } = stream;
+    // Before the permissions are read, so that no change is missed.
+    let changes = registry.subscribe();
     // Read live: a peer removed since the gate admitted it gets nothing.
     let Some(permissions) = registry.permissions(peer) else {
         let refused = Frame::Refused {
@@ -356,6 +358,7 @@ async fn run(
         machine_name: ctx.host_name.get().await,
         permissions: Some(permissions),
     };
+    let greeting = welcome.clone();
     if write_frame(&mut send, &welcome).await.is_err() {
         return Ended::Stream;
     }
@@ -373,9 +376,17 @@ async fn run(
 
     let in_flight = Arc::new(Semaphore::new(MAX_IN_FLIGHT));
     let mut status_push: Option<JoinHandle<()>> = None;
-    // Says how the adds this stream asked for are going. Stopped with the
-    // stream; the adds themselves carry on.
-    let mut add_pushes = JoinSet::new();
+    // Say how the adds this stream asked for are going, and what the peer may
+    // do when that changes. Stopped with the stream; the adds themselves
+    // carry on.
+    let mut pushes = JoinSet::new();
+    pushes.spawn(push_grant(
+        changes,
+        registry.clone(),
+        peer,
+        greeting,
+        out.clone(),
+    ));
     // The screen streams this control stream started; dropped with it.
     let mut attachments = Attachments::new(
         Arc::clone(conn),
@@ -473,9 +484,9 @@ async fn run(
                     if out.send(Frame::Response { id, result }).await.is_err() {
                         break Ended::Stream;
                     }
-                    while add_pushes.try_join_next().is_some() {}
+                    while pushes.try_join_next().is_some() {}
                     if let Some(asked) = asked {
-                        add_pushes.spawn(push_add(asked, out.clone()));
+                        pushes.spawn(push_add(asked, out.clone()));
                     }
                     continue;
                 }
@@ -496,7 +507,7 @@ async fn run(
     if let Some(push) = status_push.take() {
         push.abort();
     }
-    add_pushes.shutdown().await;
+    pushes.shutdown().await;
     // Let in-flight answers finish and be written, unless the peer is gone.
     drop(out);
     tokio::select! {
@@ -504,6 +515,30 @@ async fn run(
         _ = conn.closed() => {}
     }
     ended
+}
+
+/// Send the hello again whenever what `peer` may do has changed, so that its
+/// UI offers the right things without a reconnect. An Allele from before this
+/// ignores a second hello.
+async fn push_grant(
+    mut changes: tokio::sync::watch::Receiver<u64>,
+    registry: PeerRegistry,
+    peer: PeerId,
+    mut hello: Frame,
+    out: tokio::sync::mpsc::Sender<Frame>,
+) {
+    while changes.changed().await.is_ok() {
+        // Removed: its connections are closed as well.
+        let Some(now) = registry.permissions(peer) else {
+            return;
+        };
+        let Frame::Hello { permissions, .. } = &mut hello else {
+            return;
+        };
+        if permissions.replace(now) != Some(now) && out.send(hello.clone()).await.is_err() {
+            return;
+        }
+    }
 }
 
 /// Queue where an add is, now and at each change, until it has ended.
