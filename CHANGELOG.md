@@ -13,6 +13,12 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+### Fixed
+- **Many alerts at once play one sound** (DEV-2065). Allele started a sound player for every
+  alert, and enough of them can overload macOS's sound service and take the sound away from
+  the whole Mac. An alert that arrives while a sound still plays is now silent. Its
+  notification still appears.
+
 ## [0.26.0] - 2026-12-28
 
 ### Added

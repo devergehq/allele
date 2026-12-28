@@ -407,16 +407,20 @@ impl AlertsSection {
 
         let play = div()
             .id(SharedString::from(format!("{id}-play")))
+            .debug_selector(move || format!("{id}-play"))
             .cursor_pointer()
             .px(px(4.0))
             .text_size(px(TEXT_XS))
             .text_color(theme().text_secondary)
             .hover(|s| s.text_color(theme().text_primary))
             .child("\u{25b6}")
-            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                cx.stop_propagation();
-                crate::hooks::play_sound(&path_owned);
-            });
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.play_sound(&path_owned, cx);
+                }),
+            );
 
         let control = div()
             .flex()
@@ -514,7 +518,7 @@ impl AlertsSection {
                         MouseButton::Left,
                         cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
-                            crate::hooks::play_sound(&path_owned);
+                            this.play_sound(&path_owned, cx);
                             let chosen = Some(path_owned.clone());
                             this.alerts.picking = None;
                             this.alerts.update(&this.app, cx, |a| match alert {
@@ -526,6 +530,14 @@ impl AlertsSection {
             );
         }
         list
+    }
+}
+
+impl SettingsWindowState {
+    fn play_sound(&self, path: &str, cx: &App) {
+        if let Some(app) = self.app.upgrade() {
+            app.read(cx).platform.shell.play_sound(path);
+        }
     }
 }
 
@@ -568,6 +580,41 @@ fn system_sounds(dir: &Path) -> Vec<String> {
         .collect();
     sounds.sort_by_key(|p| sound_name(p).to_lowercase());
     sounds
+}
+
+#[cfg(test)]
+mod sound_window_tests {
+    use std::sync::Arc;
+
+    use gpui::{Modifiers, TestAppContext};
+
+    use super::super::{Section, SettingsWindowState};
+    use super::Alert;
+    use crate::app_state::fixture::Fixture;
+    use crate::platform::stand_in::NotedShell;
+
+    #[gpui::test]
+    fn the_play_button_plays_through_the_platform(cx: &mut TestAppContext) {
+        let fixture = Fixture::new(cx);
+        let shell = Arc::new(NotedShell::default());
+        let own = shell.clone();
+        let (app, sound) = fixture.update(cx, |state, _, cx| {
+            state.platform.shell = own;
+            let alerts = crate::settings::AlertSettings::from_settings(&state.user_settings);
+            (
+                cx.entity().downgrade(),
+                alerts.awaiting_input_sound().to_string(),
+            )
+        });
+        let (view, vcx) = cx.add_window_view(|_, cx| SettingsWindowState::new(cx, app));
+        vcx.update(|_, cx| view.update(cx, |this, cx| this.select(Section::Alerts, cx)));
+        vcx.run_until_parked();
+
+        let selector: &'static str = format!("{}-play", Alert::AwaitingInput.id()).leak();
+        let at = vcx.debug_bounds(selector).expect("the button is drawn");
+        vcx.simulate_click(at.center(), Modifiers::none());
+        assert_eq!(shell.all(), [format!("play {sound}")]);
+    }
 }
 
 #[cfg(test)]

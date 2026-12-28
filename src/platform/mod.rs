@@ -31,6 +31,8 @@ pub(crate) mod apple_notifier;
 pub(crate) mod apple_power;
 #[cfg(target_os = "macos")]
 pub(crate) mod apple_presence;
+mod one_at_a_time;
+pub(crate) mod stand_in;
 pub(crate) mod unsupported;
 
 /// APFS-style directory clone. macOS uses `clonefile(2)` for
@@ -85,7 +87,8 @@ pub(crate) trait SystemShell: Send + Sync {
     fn reveal_in_files(&self, path: &Path);
 
     /// Play a system sound given its name or path. On macOS this
-    /// expects a filesystem path understood by `afplay`.
+    /// expects a filesystem path understood by `afplay`. Silent while the
+    /// last sound still plays (DEV-2065).
     fn play_sound(&self, sound: &str);
 
     /// Show a blocking fatal-error dialog with a stop icon. Returns
@@ -219,7 +222,7 @@ impl Platform {
             Self {
                 clone: Arc::new(apple::AppleCloneBackend),
                 browser: Arc::new(apple::AppleBrowser),
-                shell: Arc::new(apple::AppleShell),
+                shell: Arc::new(apple::AppleShell::default()),
                 secrets: Arc::new(apple::AppleKeychain),
                 power: Arc::new(apple_power::ApplePower::default()),
                 notifier: Arc::new(apple_notifier::AppleNotifier::default()),
@@ -237,6 +240,17 @@ impl Platform {
                 notifier: Arc::new(unsupported::NoNotifier),
                 presence: Arc::new(unsupported::NoPresence),
             }
+        }
+    }
+
+    /// The bundle a test window gets: no sound, nothing opened, and nobody at
+    /// the Mac, so alerts go out (DEV-2064).
+    #[cfg(test)]
+    pub(crate) fn for_tests() -> Self {
+        Self {
+            shell: Arc::new(stand_in::NotedShell::default()),
+            presence: Arc::new(stand_in::Idle(None)),
+            ..Self::detect()
         }
     }
 

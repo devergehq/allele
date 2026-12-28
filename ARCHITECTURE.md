@@ -190,7 +190,7 @@ infeasible.
   everywhere — callers fall back to `SystemShell::open_url`.
 - **`SystemShell`** — miscellaneous OS primitives: `open_url`,
   `reveal_in_files`, `play_sound`, `show_fatal_dialog`, `computer_name`.
-  macOS wraps `open`, `afplay`, `NSAlert`, `scutil`. Non-macOS uses
+  macOS wraps `open`, `afplay` (one at a time), `NSAlert`, `scutil`. Non-macOS uses
   `xdg-open`/`explorer` with logged stubs for sound/dialog.
 - **`SecretStore`** — small secrets by `(service, account)`: `load`,
   `store`. macOS is the login Keychain. Non-macOS **refuses** with

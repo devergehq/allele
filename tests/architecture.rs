@@ -255,6 +255,22 @@ fn cfg_target_os_stays_in_platform_module() {
     );
 }
 
+/// Every sound goes through `SystemShell::play_sound`: there it is limited to
+/// one at a time (DEV-2065), and a test can replace it (DEV-2064).
+#[test]
+fn only_the_platform_module_starts_a_sound_player() {
+    let observed: Vec<String> = source_files()
+        .into_iter()
+        .filter(|(rel, _)| !rel.starts_with("src/platform/"))
+        .filter(|(_, path)| read(path).contains("\"afplay\""))
+        .map(|(rel, _)| rel)
+        .collect();
+    assert!(
+        observed.is_empty(),
+        "play sounds with `platform.shell.play_sound`, not with `afplay`: {observed:?}"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // §7.11 / DEV-578 — feature modules must not depend on each other in a cycle
 // ---------------------------------------------------------------------------
