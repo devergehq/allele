@@ -14,6 +14,9 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 Changes on `master` awaiting the next tagged release.
 
 ### Changed
+- **A reply from Claude looks different from a note on the way** (DEV-2045). Each reply has
+  "Claude" above it, also when notes came first. What it says between two tool calls is
+  quieter and has no name.
 - **The conversation shows less that tells you nothing** (DEV-2044). A message that waits
   for Claude has a line only until it is delivered, and only when it is yours. The line
   "Classification: …" is not shown. Blue now means you, so tool names are no longer blue.

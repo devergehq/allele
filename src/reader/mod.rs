@@ -612,7 +612,7 @@ impl AppState {
             // confines agent-written links in rich mode only).
             rendered = rendered.child(crate::rich::markdown::render(
                 chunk,
-                false,
+                theme().text_primary,
                 crate::rich::markdown::TypeStyle::Document { size: font_size },
                 ix as u64,
                 None,

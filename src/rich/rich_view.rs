@@ -833,7 +833,7 @@ impl RichView {
         let speaker = self
             .conversation
             .document
-            .starts_turn_prose(ix)
+            .names_speaker(ix)
             .then(|| self.agent_label.clone());
         let Some(block) = self.conversation.document.blocks().get(ix) else {
             return div().into_any_element();
@@ -862,6 +862,7 @@ impl RichView {
             font_size,
             merged,
             speaker,
+            self.conversation.document.is_note(block_id),
             &self.opened,
             cx,
         );
@@ -1060,10 +1061,11 @@ fn render_block(
     font_size: f32,
     // `merged`: Some when this block starts a merged run (DEV-574) — the
     // joined markdown source for the whole run, replacing this block's own.
-    // `speaker`: Some when this block is the first prose of its turn, and so
-    // the one place that turn's speaker is named.
+    // `speaker`: Some when the speaker's name goes above this block.
     merged: Option<String>,
     speaker: Option<SharedString>,
+    // Said on the way to a tool call, so quieter than a reply (DEV-2045).
+    is_note: bool,
     // What the reader opened or closed inside tool calls.
     opened: &Opened,
     cx: &mut Context<RichView>,
@@ -1123,7 +1125,7 @@ fn render_block(
             // the parent confines file targets to this session's clone.
             let sink = links::sink(cx);
             wrapper = wrapper.child(render_text_block(
-                content, *streaming, font_size, block_id, speaker, sink,
+                content, *streaming, is_note, font_size, block_id, speaker, sink,
             ));
         }
         BlockKind::Thinking { content } => {
@@ -1652,6 +1654,7 @@ fn phase_pill(stage: &Stage, source: StageSource, font_size: f32) -> Div {
 fn render_text_block(
     content: &str,
     streaming: bool,
+    is_note: bool,
     font_size: f32,
     block_id: super::document::BlockId,
     speaker: Option<SharedString>,
@@ -1662,8 +1665,7 @@ fn render_text_block(
     // own (DEV-572). A turn emits several text blocks, and a label on each one
     // stuttered down the left edge and stole width from the measure.
     //
-    // `speaker` is set on the first prose block of a turn and nowhere else
-    // (DEV-574). A label on EVERY block stuttered down the left edge and stole
+    // `speaker` is set on each reply, and never on a note (DEV-574, DEV-2045). A label on EVERY block stuttered down the left edge and stole
     // width from the measure, which is what DEV-572 removed — but removing it
     // outright left a block reached by search with no visible owner, so it
     // comes back once per turn. The name is the session's configured agent, not
@@ -1679,7 +1681,11 @@ fn render_text_block(
             let named = speaker.is_some();
             let prose = div().w_full().min_w_0().child(super::markdown::render(
                 content,
-                streaming,
+                match (is_note, streaming) {
+                    (true, _) => theme().text_secondary,
+                    (_, true) => theme().text_body,
+                    _ => theme().text_primary,
+                },
                 TypeStyle::Terminal { size: font_size },
                 block_id as u64,
                 Some(links),
@@ -3062,6 +3068,7 @@ mod unread_tests {
     fn text(s: &str) -> RichEvent {
         RichEvent::TextBlock {
             text: s.into(),
+            said: Default::default(),
             parent_agent_id: None,
         }
     }
@@ -3113,6 +3120,7 @@ mod replace_tests {
         for n in texts {
             conversation.apply_event(RichEvent::TextBlock {
                 text: format!("said {n}"),
+                said: Default::default(),
                 parent_agent_id: None,
             });
         }
@@ -3189,14 +3197,16 @@ mod replace_tests {
         c.push_user_prompt(Prompt::from("go on"));
         c.apply_event(RichEvent::TextBlock {
             text: "a".into(),
+            said: Default::default(),
             parent_agent_id: None,
         });
         c.apply_event(RichEvent::TextBlock {
             text: "b".into(),
+            said: Default::default(),
             parent_agent_id: None,
         });
         let named: Vec<_> = (0..c.document.block_count())
-            .filter(|ix| c.document.starts_turn_prose(*ix))
+            .filter(|ix| c.document.names_speaker(*ix))
             .collect();
         assert_eq!(named, [0, 3]);
     }
