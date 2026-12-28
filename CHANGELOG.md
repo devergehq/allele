@@ -13,6 +13,11 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+### Fixed
+- **Opening a long session on another Mac no longer scrolls through all of it**
+  (DEV-2014). Its end shows at once, and the rest fills in above it. With an older version
+  on the other Mac, it says that it is loading and shows the end when all of it is here.
+
 ## [0.25.0] - 2026-12-28
 
 ### Added

@@ -26,7 +26,7 @@ use crate::transcript::{TranscriptEvent, TranscriptTailer};
 
 /// How much of the end is shown first. Larger than most turns, and parsed in
 /// a few milliseconds.
-const END_BYTES: u64 = 1024 * 1024;
+pub(crate) const END_BYTES: u64 = 1024 * 1024;
 
 /// How often to look when no change was announced: before the folder exists
 /// there is nothing to watch, and a missed event must not stop the updates.
@@ -236,7 +236,7 @@ impl Reader {
         let read = self.tailer().starting_at(from).poll_main(u64::MAX);
         let read_to = read.lines.last()?.0;
         for (_, events) in read.lines {
-            add(&mut conversation, events);
+            conversation.add(events);
         }
         let next_id = conversation.next_id();
         self.show(conversation, None).ok()?;
@@ -267,13 +267,13 @@ impl Reader {
                 }
                 for (line_end, events) in read.lines {
                     live.heard(&events);
-                    add(&mut conversation, events);
+                    conversation.add(events);
                     if let Some(end) = end.as_ref().filter(|end| end.read_to == line_end) {
                         moved = conversation.next_id().checked_sub(end.next_id);
                     }
                 }
             }
-            add(&mut conversation, tailer.poll_subagents());
+            conversation.add(tailer.poll_subagents());
             self.show(conversation, moved)?;
             return Ok(tailer);
         }
@@ -289,20 +289,10 @@ impl Reader {
     }
 }
 
-fn add(conversation: &mut Conversation, events: Vec<TranscriptEvent>) {
-    for event in events {
-        match event {
-            TranscriptEvent::Rich(event) => conversation.apply_event(event),
-            TranscriptEvent::Vitals(now) => conversation.vitals = now,
-            TranscriptEvent::UserPrompt(prompt) => conversation.push_user_prompt(prompt),
-        }
-    }
-}
-
 /// Where the first whole line in the last `bytes` of `path` starts. `None`
 /// when the file is no longer than that, can't be read, or ends in one line
 /// longer than that.
-fn last_lines_from(path: &Path, bytes: u64) -> Option<u64> {
+pub(crate) fn last_lines_from(path: &Path, bytes: u64) -> Option<u64> {
     let mut file = std::fs::File::open(path).ok()?;
     let size = file.metadata().ok()?.len();
     let from = size.checked_sub(bytes).filter(|from| *from > 0)?;

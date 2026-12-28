@@ -9,6 +9,7 @@ use super::document::{BlockId, BlockKind, RichDocument};
 use super::reader::NarrativeIndex;
 use super::rich_view::block_index_fields;
 use crate::stream::{NoticeKind, Prompt, RichEvent};
+use crate::transcript::TranscriptEvent;
 
 pub struct Conversation {
     pub(super) document: RichDocument,
@@ -36,6 +37,17 @@ impl Conversation {
             named: HashSet::new(),
             pull_requests: Vec::new(),
             vitals: Default::default(),
+        }
+    }
+
+    /// What came from a transcript, in order.
+    pub fn add(&mut self, events: Vec<TranscriptEvent>) {
+        for event in events {
+            match event {
+                TranscriptEvent::Rich(event) => self.apply_event(event),
+                TranscriptEvent::Vitals(now) => self.vitals = now,
+                TranscriptEvent::UserPrompt(prompt) => self.push_user_prompt(prompt),
+            }
         }
     }
 

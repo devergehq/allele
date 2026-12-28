@@ -257,6 +257,9 @@ pub enum Frame {
     /// limit, and a cursor naming many subagent files can be larger.
     ResumeFrom {
         cursor: Option<crate::remote::conversation::TranscriptCursor>,
+        /// This Mac understands `transcript_end`, which an older one doesn't.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        end_first: bool,
     },
     /// Host → client: the stream is going ahead. `fresh`: the lines that
     /// follow start from the beginning, so drop anything shown so far.
@@ -270,6 +273,10 @@ pub enum Frame {
         /// frame it doesn't know, so none is sent to one that didn't say.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         panel: bool,
+        /// How long the transcript is now, so the other Mac can say how much
+        /// of it has arrived. An older host doesn't say.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bytes: Option<u64>,
     },
     /// Host → client: what the session is doing and wants, on open and
     /// whenever it changes.
@@ -279,6 +286,12 @@ pub enum Frame {
     /// Host → client: transcript lines, in order.
     TranscriptLines {
         lines: Vec<crate::remote::conversation::WireLine>,
+    },
+    /// Host → client, if it asked: the end of a long transcript, to show until
+    /// the whole of it, sent next, has arrived. `last`: that was all of it.
+    TranscriptEnd {
+        lines: Vec<crate::remote::conversation::WireLine>,
+        last: bool,
     },
     /// Host → client: the transcript changed under us (a `/clear`, or a
     /// file was rewritten). Drop everything; lines start again from here.
