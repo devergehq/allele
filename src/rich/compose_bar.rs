@@ -460,6 +460,18 @@ impl ComposeBar {
         }
     }
 
+    /// Write an answer you picked, below what you had written.
+    pub fn write_answer(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.content.is_empty() && !self.content.ends_with('\n') {
+            self.content.push('\n');
+        }
+        self.content.push_str(text);
+        self.selected_range = self.content.len()..self.content.len();
+        self.selection_reversed = false;
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
     /// Whether Send would send now.
     pub fn can_send(&self) -> bool {
         !self.busy && self.lock.is_none()

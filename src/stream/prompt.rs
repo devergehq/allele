@@ -36,6 +36,8 @@ pub struct Prompt {
     /// Delivered while Claude was working on something else, so what follows
     /// is not only an answer to it.
     pub mid_turn: bool,
+    /// When, in Unix seconds, if the transcript says.
+    pub at: Option<u64>,
 }
 
 /// Something you typed.
@@ -46,6 +48,7 @@ impl From<&str> for Prompt {
             text: text.to_string(),
             pictures: Vec::new(),
             mid_turn: false,
+            at: None,
         }
     }
 }
@@ -55,6 +58,15 @@ const FLOOR_LINE: &str = "[From the Floor, the agents' message board. Not from t
 /// How the line that Allele's MCP server puts above a prompt begins
 /// (`dispatch::mcp::sender_line`).
 const SESSION_LINE: &str = "[allele] This message is from ";
+
+/// How the block above a dispatched session's first prompt begins, with an
+/// address to reply to and without one (`dispatch::address`). An empty line
+/// ends the block.
+pub(crate) const DISPATCH_LINE: &str = "[allele] Reply to the session that dispatched you with:";
+pub(crate) const NO_REPLY_LINE: &str = "[allele] Your dispatcher supplied no reply address,";
+/// What Allele types into a session that a restart interrupted.
+pub(crate) const CARRY_ON: &str =
+    "Allele restarted while you were working. Continue where you left off.";
 
 const PASTE_TAG: &str = "<pasted_content id=\"";
 
@@ -124,6 +136,12 @@ impl Sender {
         if text.starts_with(FLOOR_LINE) {
             return Some(Self::Floor);
         }
+        if text == CARRY_ON {
+            return Some(Self::Allele);
+        }
+        if text.starts_with(DISPATCH_LINE) || text.starts_with(NO_REPLY_LINE) {
+            return Some(Self::Session(None));
+        }
         let who = text.strip_prefix(SESSION_LINE)?;
         let line = who.lines().next()?;
         line.ends_with("it is not from the user.")
@@ -140,7 +158,9 @@ impl Prompt {
         }
         let record: Value = serde_json::from_str(line).ok()?;
         let is = |name: &str| record.get(name).and_then(Value::as_bool) == Some(true);
-        match record.get("type")?.as_str()? {
+        let at = record.get("timestamp").and_then(Value::as_str);
+        let at = at.and_then(crate::catch_up::gather::parse_rfc3339);
+        let prompt = match record.get("type")?.as_str()? {
             // The summary that replaces a long conversation.
             "user" if is("isCompactSummary") => None,
             "user" => Self::build(
@@ -164,7 +184,8 @@ impl Prompt {
                 })
             }
             _ => None,
-        }
+        };
+        prompt.map(|prompt| Self { at, ..prompt })
     }
 
     fn build(content: &Value, origin: Option<&Value>, is_meta: bool) -> Option<Self> {
@@ -198,6 +219,7 @@ impl Prompt {
             text,
             pictures,
             mid_turn: false,
+            at: None,
         })
     }
 
@@ -220,12 +242,28 @@ impl Prompt {
             {
                 rest.trim()
             }
+            // How to reply is for the agent. What it was asked to do follows.
+            Some((first, _))
+                if first.starts_with(DISPATCH_LINE) || first.starts_with(NO_REPLY_LINE) =>
+            {
+                text.split_once("\n\n").map_or(text, |(_, brief)| brief)
+            }
             _ => text,
         };
         self.text = text.to_string();
         self.sender = sender;
         self
     }
+}
+
+/// The first line of something you typed that has to wait until Claude can take
+/// it, or `None` for what a program or another agent sent (DEV-2044).
+pub(super) fn typed(queued: &str) -> Option<String> {
+    let text = without_paste_tags(queued);
+    let sent_by_a_program =
+        text.starts_with(['<', '[']) || Sender::from_first_line(queued).is_some();
+    let line = text.lines().next()?.trim();
+    (!sent_by_a_program && !line.is_empty()).then(|| line.to_string())
 }
 
 /// The text and pictures of a prompt, or `None` for a tool's result.
@@ -280,6 +318,13 @@ mod tests {
         assert_eq!(read(user(json!("hello"))), Some("hello".into()));
         let human = with(user(json!("hello")), "origin", json!({"kind": "human"}));
         assert_eq!(read(human), Some("hello".into()));
+    }
+
+    #[test]
+    fn a_prompt_knows_when_it_was_sent() {
+        let line =
+            r#"{"type":"user","message":{"content":"hi"},"timestamp":"2000-03-01T00:00:00.000Z"}"#;
+        assert_eq!(Prompt::read(line).unwrap().at, Some(951_868_800));
     }
 
     #[test]
@@ -386,6 +431,14 @@ mod tests {
         }
         let recorded = Prompt::from("reworded").sent_by(Some(Sender::Floor));
         assert_eq!(recorded.sender, Sender::Floor);
+    }
+
+    #[test]
+    fn what_allele_types_after_a_restart_is_never_yours() {
+        assert_eq!(Prompt::from(CARRY_ON).sent_by(None).sender, Sender::Allele);
+        let quoted = format!("{CARRY_ON} And slice the loaf.");
+        let yours = Prompt::from(quoted.as_str()).sent_by(None);
+        assert_eq!(yours.sender, Sender::You);
     }
 
     #[test]

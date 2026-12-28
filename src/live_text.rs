@@ -48,6 +48,7 @@ impl LiveText {
                 TranscriptEvent::Rich(RichEvent::TextBlock {
                     text,
                     parent_agent_id: None,
+                    ..
                 }) => {
                     if self.recent.len() == RECENT {
                         self.recent.pop_front();
@@ -127,6 +128,7 @@ mod tests {
     fn said(text: &str) -> TranscriptEvent {
         TranscriptEvent::Rich(RichEvent::TextBlock {
             text: text.into(),
+            said: Default::default(),
             parent_agent_id: None,
         })
     }
