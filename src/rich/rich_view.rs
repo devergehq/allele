@@ -29,6 +29,7 @@ use super::markdown::{half_line, TypeStyle};
 use super::narrative::{Annotation, NarrativeRole, StageSource};
 use super::permissions::{PermissionAction, PermissionRequest, RiskLevel};
 use super::reader::{JumpKind, NavCounts, UnreadTracker};
+use super::scrollbar;
 use super::selection::{self, Selection};
 use super::sent_files;
 use super::tool_output::{render_pictures, render_text, Opened, Part, THUMBNAIL};
@@ -108,6 +109,7 @@ pub struct RichView {
     /// afterwards are unread until acknowledged.
     unread: UnreadTracker,
     unread_baselined: bool,
+    scrollbar: scrollbar::ScrollBar,
     /// Transcript search (DEV-75): embedded query input, whether the search
     /// bar is open, matching block seqs, and the current match position.
     search_input: Entity<TextInput>,
@@ -235,6 +237,7 @@ impl RichView {
             last_jump_seq: None,
             unread: UnreadTracker::new(),
             unread_baselined: false,
+            scrollbar: Default::default(),
             search_input,
             search_open: false,
             search_matches: Vec::new(),
@@ -269,6 +272,34 @@ impl RichView {
     }
 
     /// What an empty conversation says instead of "Send a message to start."
+    #[cfg(test)]
+    pub fn empty_message(&self) -> &str {
+        &self.empty_message
+    }
+
+    /// The block at the top, unless the view is at its end.
+    #[cfg(test)]
+    pub fn top_block(&self) -> Option<BlockId> {
+        let top = self.list_state.logical_scroll_top().item_ix;
+        let blocks = self.conversation.document.blocks();
+        blocks.get(top).map(|b| b.id)
+    }
+
+    #[cfg(test)]
+    pub fn said(&self) -> Vec<(BlockId, String)> {
+        self.conversation.said()
+    }
+
+    pub fn set_empty_message(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.empty_message = message.into();
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(super) fn list_state(&self) -> &ListState {
+        &self.list_state
+    }
+
     pub fn with_empty_message(mut self, message: impl Into<SharedString>) -> Self {
         self.empty_message = message.into();
         self
@@ -863,40 +894,36 @@ impl RichView {
         selection::in_block(&self.selection, block_id, content)
     }
 
-    fn render_scrollbar(&self) -> Div {
-        let max_offset = self.list_state.max_offset_for_scrollbar().height;
-        let current_offset = -self.list_state.scroll_px_offset_for_scrollbar().y;
-        let viewport = self.list_state.viewport_bounds();
-        let viewport_height = viewport.size.height;
-
-        let show = max_offset > px(0.0) && viewport_height > px(0.0);
-
-        if !show {
-            return div();
-        }
-
-        let total_height = max_offset + viewport_height;
-        let thumb_ratio = (viewport_height / total_height).min(1.0);
-        let thumb_height = (viewport_height * thumb_ratio).max(px(20.0));
-        let scroll_fraction = current_offset / max_offset;
-        let thumb_top = (viewport_height - thumb_height) * scroll_fraction;
-
-        div()
-            .absolute()
-            .right(px(1.0))
-            .top(px(0.0))
-            .bottom(px(0.0))
-            .w(px(8.0))
-            .child(
-                div()
-                    .absolute()
-                    .right(px(1.0))
-                    .w(px(6.0))
-                    .h(thumb_height)
-                    .top(thumb_top)
-                    .rounded(px(6.0))
-                    .bg(with_alpha(theme().text_primary, 0.25)),
-            )
+    /// Back to the end, for someone who has scrolled up (DEV-2017).
+    pub(super) fn render_latest(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        (!scrollbar::is_at_end(&self.list_state)).then(|| {
+            div()
+                .id("latest")
+                .debug_selector(|| "latest".to_string())
+                .absolute()
+                .bottom(px(12.0))
+                .right(px(24.0))
+                .occlude()
+                .px(px(10.0))
+                .py(px(4.0))
+                .rounded(px(12.0))
+                .border_1()
+                .border_color(theme().border_subtle)
+                .bg(theme().bg_raised)
+                .hover(|s| s.bg(theme().bg_hover))
+                .cursor_pointer()
+                .text_size(px(self.font_size - 1.0))
+                .text_color(theme().text_primary)
+                .child("Latest ↓")
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _event, _window, cx| {
+                        scrollbar::to_end(&this.list_state);
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
+                )
+        })
     }
 }
 
@@ -953,7 +980,9 @@ impl Render for RichView {
             .p(px(12.0))
             .size_full();
 
-        let scrollbar = self.render_scrollbar();
+        let scrollbar = scrollbar::is_needed(&self.list_state)
+            .then(|| scrollbar::render(&self.scrollbar, &self.list_state, cx));
+        let latest = self.render_latest(cx);
         let nav_counts = self.conversation.index.counts();
         let unread = self.unread_block_count();
 
@@ -986,7 +1015,8 @@ impl Render for RichView {
                     .child(selection::surface(&self.selection, &self.list_state, cx))
                     .child(feed_list)
                     .children(self.render_picture_menu(cx))
-                    .child(scrollbar),
+                    .children(scrollbar)
+                    .children(latest),
             )
             .children(self.render_picture_problem(cx))
             .children(self.render_working(cx))

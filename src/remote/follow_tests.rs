@@ -164,6 +164,7 @@ fn entry(id: &str, label: &str, status: FeedStatus) -> SessionEntry {
         label: label.into(),
         project_id: "p1".into(),
         project_name: "allele".into(),
+        git_remote: None,
         group: None,
         status,
         attention: None,
@@ -540,6 +541,44 @@ async fn a_peer_without_view_is_refused_the_feed() {
     assert!(!conn.is_closed(), "the control stream carries on");
 }
 
+/// The remote is read after the first view is out, so it reaches a Mac that is
+/// already connected as a change, and there it matches the same repository
+/// cloned another way (DEV-2028).
+#[tokio::test]
+async fn a_connected_mac_learns_a_projects_remote_and_can_match_it() {
+    use crate::sync::identity::{resolve, shareable_remote, Candidate};
+    use crate::sync::ProjectIdentity;
+
+    let net = MemNet::new();
+    let (desk, laptop) = desk_and_laptop(&net).await;
+    let mut session = entry("a", "one", FeedStatus::Idle);
+    desk.feed.publish(vec![session.clone()]);
+    until(&laptop, &desk, |h| h.session("a").is_some()).await;
+
+    session.git_remote = shareable_remote("https://alice:s3cret@github.com/org/app.git");
+    desk.feed.publish(vec![session]);
+    until(&laptop, &desk, |h| {
+        h.session("a").is_some_and(|s| s.git_remote.is_some())
+    })
+    .await;
+
+    let state = laptop.svc.hosts().get(desk.id).unwrap();
+    let heard = state.session("a").unwrap();
+    let there = ProjectIdentity {
+        name: heard.project_name.clone(),
+        git_remote: heard.git_remote.clone(),
+    };
+    let here = ProjectIdentity {
+        name: "another-name".into(),
+        git_remote: Some("git@github.com:org/app.git".into()),
+    };
+    let candidates = [Candidate {
+        project_id: "local",
+        identity: &here,
+    }];
+    assert_eq!(resolve(&there, &candidates), Some("local"));
+}
+
 // ── remote ops on the follower's stream (DEV-1168) ───────────────────────
 
 /// Answers like a host's dispatch drain would, and remembers what it was asked.
@@ -564,6 +603,7 @@ impl RemoteDispatch for Script {
                     name: "allele".into(),
                     source_path: "/Users/someone/allele".into(),
                     session_count: 0,
+                    git_remote: None,
                 }],
             },
             Request::SessionsCreate(req) => Response::Created {
