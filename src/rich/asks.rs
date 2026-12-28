@@ -1,10 +1,15 @@
 //! What Claude has asked you in its replies, until you answer (DEV-1983,
 //! DEV-2047).
 //!
-//! It is read out of prose, so it is a guess. It leans towards showing one
-//! too many: a question that is missed costs more than one to dismiss.
+//! An agent that Locus runs says which questions are open, and then that is
+//! the list ([`Asks::stated`], DEV-2050). Otherwise it is read out of prose, so
+//! it is a guess. It leans towards showing one too many: a question that is
+//! missed costs more than one to dismiss.
+
+use std::collections::{HashMap, HashSet};
 
 use super::document::BlockId;
+use super::locus_status::Question;
 use crate::stream::Sender;
 
 /// Longest text shown whole. Of a longer one, its end.
@@ -16,12 +21,35 @@ pub struct Ask {
     /// The reply that asked it.
     pub block: BlockId,
     pub text: String,
+    /// The number the agent gave it, such as "Q1". `None` for a guess.
+    pub id: Option<String>,
+    /// The answers the agent offers for this one.
+    pub answers: Vec<String>,
+}
+
+impl Ask {
+    fn guessed(block: BlockId, text: String) -> Self {
+        Self {
+            block,
+            text,
+            id: None,
+            answers: Vec::new(),
+        }
+    }
+
+    /// What to write when `answer` is chosen.
+    pub fn answered(&self, answer: &str) -> String {
+        match &self.id {
+            Some(id) => format!("{id}: {answer}"),
+            None => answer.to_string(),
+        }
+    }
 }
 
 impl Ask {
     /// Whether it is put as a question, and not as "that waits for you".
     pub fn is_question(&self) -> bool {
-        is_question(&self.text)
+        self.id.is_some() || is_question(&self.text)
     }
 }
 
@@ -47,7 +75,40 @@ pub struct Asks {
     /// Who wrote the first prompt. When that was another session, its answers
     /// count like yours.
     started_by: Option<Sender>,
+    /// The reply that first had each question the agent numbered.
+    asked_in: HashMap<String, BlockId>,
+    /// The numbered ones you dismissed. The agent goes on listing them.
+    dismissed: HashSet<(String, String)>,
 }
+
+/// Where the last `**Needs you**` line of a reply starts, outside code.
+fn needs_you_at(reply: &str) -> Option<usize> {
+    let (mut at, mut found, mut in_code) = (0, None, false);
+    for line in reply.split_inclusive('\n') {
+        let text = line.trim();
+        in_code ^= text.starts_with("```");
+        let title = text.trim_start_matches(['#', '*', ' ']);
+        if !in_code && title.len() < text.len() && title.starts_with("Needs you") {
+            found = Some(at);
+        }
+        at += line.len();
+    }
+    found
+}
+
+/// "Q1" of `- Q1: text`.
+fn question_id(line: &str) -> Option<&str> {
+    let item = line
+        .strip_prefix("- ")
+        .or_else(|| line.strip_prefix("* "))?;
+    let id = item.split_once(':')?.0.trim_matches(['*', ' ']);
+    let number = id.strip_prefix('Q')?;
+    let is_number = !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit());
+    is_number.then_some(id)
+}
+
+/// How many questions of one frame are listed.
+const MOST: usize = 20;
 
 impl Asks {
     /// Claude finished a reply. Whether it asks anything new.
@@ -84,7 +145,7 @@ impl Asks {
             if self.open.iter().any(|ask| alike(&ask.text, &text)) {
                 continue;
             }
-            self.open.push(Ask { block, text });
+            self.open.push(Ask::guessed(block, text));
             new = true;
         }
         if !read.offers.is_empty() {
@@ -94,6 +155,63 @@ impl Asks {
             self.offers.clear();
         }
         new
+    }
+
+    /// The agent said which questions are open after its reply `block`. That
+    /// replaces what was guessed. Whether one of them is new.
+    pub fn stated(&mut self, block: BlockId, questions: &[Question]) -> bool {
+        self.open.clear();
+        self.offers.clear();
+        self.before = Default::default();
+        let mut new = false;
+        for question in questions.iter().take(MOST) {
+            let (Some(id), Some(text)) = (question.display_id(), question.display_text()) else {
+                continue;
+            };
+            if self.dismissed.contains(&(id.clone(), text.clone())) {
+                continue;
+            }
+            new |= !self.asked_in.contains_key(&id);
+            let block = *self.asked_in.entry(id.clone()).or_insert(block);
+            self.open.push(Ask {
+                block,
+                text,
+                id: Some(id),
+                answers: question.display_answers(),
+            });
+        }
+        new
+    }
+
+    /// `reply` without the questions an earlier reply asked, so that each is in
+    /// the conversation once. `None` when nothing changes.
+    pub fn without_repeats(&self, block: BlockId, reply: &str) -> Option<String> {
+        let start = needs_you_at(reply)?;
+        let (said, list) = reply.split_at(start);
+        let mut lines = list.lines();
+        let heading = lines.next()?;
+        let mut kept = Vec::new();
+        let mut keeps = None;
+        for line in lines.filter(|line| !line.trim().is_empty()) {
+            if let Some(id) = question_id(line) {
+                // One that no frame named is not known to be a repeat.
+                keeps = Some(self.asked_in.get(id).is_none_or(|first| *first == block));
+            } else if !line.starts_with([' ', '\t']) {
+                return None;
+            }
+            if keeps? {
+                kept.push(line);
+            }
+        }
+        let said = said.trim_end();
+        if said.is_empty() {
+            return None;
+        }
+        let left = match kept.is_empty() {
+            true => said.to_string(),
+            false => format!("{said}\n\n{heading}\n{}", kept.join("\n")),
+        };
+        (left != reply.trim_end()).then_some(left)
     }
 
     /// Somebody wrote to the session.
@@ -116,6 +234,9 @@ impl Asks {
 
     pub fn dismiss(&mut self, ask: &Ask) {
         self.open.retain(|open| open != ask);
+        if let Some(id) = &ask.id {
+            self.dismissed.insert((id.clone(), ask.text.clone()));
+        }
         if self.open.is_empty() {
             self.offers.clear();
             self.before = Default::default();
@@ -426,6 +547,9 @@ fn waits_for_you(text: &str) -> bool {
     {
         from = start + len;
         let rest = &lower[from..];
+        if names_the_list(&lower[..start], rest) {
+            continue;
+        }
         let next = rest.trim_start_matches(|c: char| c.is_alphabetic());
         let of_yours = &rest[..rest.len() - next.len()];
         let is_yours = match of_yours {
@@ -446,6 +570,22 @@ fn waits_for_you(text: &str) -> bool {
         }
     }
     false
+}
+
+/// Whether a "needs you" between `before` and `after` is the name of the list,
+/// in a sentence about it: in quotes, or "Needs you: lists every question".
+fn names_the_list(before: &str, after: &str) -> bool {
+    let is_quoted = before.ends_with(['"', '“'])
+        && after.trim_start_matches(['.', ',']).starts_with(['"', '”']);
+    let says_what_it_does = before.is_empty()
+        && after.strip_prefix(':').is_some_and(|does| {
+            let verb = words(does).next().unwrap_or_default();
+            matches!(
+                verb.as_str(),
+                "lists" | "shows" | "works" | "stays" | "keeps" | "finds" | "says" | "has"
+            )
+        });
+    is_quoted || says_what_it_does
 }
 
 /// "My two questions are still open".
@@ -701,6 +841,99 @@ mod tests {
         assert_eq!(after(lead()), 0);
         assert_eq!(after(Sender::Session(Some("Baker".into()))), 2);
         assert_eq!(after(Sender::You), 0);
+    }
+
+    #[test]
+    fn what_the_agent_says_is_open_replaces_the_guess() {
+        let question = |id: &str, text: &str, answers: &[&str]| Question {
+            id: id.into(),
+            text: text.into(),
+            answers: answers.iter().map(|a| a.to_string()).collect(),
+        };
+        let heat = question("Q1", "Heat oven 2?", &["yes", "no"]);
+        let flour = question("Q2", "Which\u{1b}[1m flour?", &[]);
+        let ids = |asks: &Asks| -> Vec<_> {
+            let open = asks.open().iter();
+            open.map(|a| (a.id.clone().unwrap(), a.block)).collect()
+        };
+        let mut asks = Asks::default();
+        asks.heard(1, "May I heat it? And should we bake rye?");
+        assert!(asks.stated(1, std::slice::from_ref(&heat)));
+        assert_eq!(ids(&asks), [("Q1".into(), 1)]);
+        assert_eq!(asks.open()[0].answered("yes"), "Q1: yes");
+
+        // It keeps the place where it was asked, also after you wrote.
+        asks.told(&Sender::You);
+        assert!(asks.open().is_empty());
+        assert!(asks.stated(5, &[heat.clone(), flour.clone()]));
+        assert_eq!(ids(&asks), [("Q1".into(), 1), ("Q2".into(), 5)]);
+        assert_eq!(asks.open()[1].text, "Which flour?");
+
+        // Dismissed stays dismissed, unless the agent asks something else.
+        let first = asks.open()[0].clone();
+        asks.dismiss(&first);
+        assert!(!asks.stated(7, &[heat, flour]));
+        assert_eq!(ids(&asks), [("Q2".into(), 5)]);
+        asks.stated(8, &[question("Q1", "Heat oven 3?", &[])]);
+        assert_eq!(ids(&asks), [("Q1".into(), 1)]);
+        assert!(!asks.stated(9, &[]));
+        assert!(asks.open().is_empty());
+    }
+
+    #[test]
+    fn a_sentence_about_the_list_asks_nothing() {
+        for reply in [
+            "Allele shows that list in \"Needs you\", with answer buttons.",
+            "1. Bake the rye, with steps 1–3 and \"Needs you\".",
+            "- **Needs you:** lists every question Claude has open for you.",
+            "In this version \"Needs you\" still works out the questions.",
+            "Any reply will end with a numbered “Needs you” list.",
+        ] {
+            assert_eq!(asked(reply), [""; 0], "{reply}");
+        }
+        for (reply, ask) in [
+            (
+                "**Needs you:** may I heat oven 2?",
+                "Needs you: may I heat oven 2?",
+            ),
+            (
+                "- **Needs you:** your yes to the rye.",
+                "Needs you: your yes to the rye.",
+            ),
+            ("The \"rye\" oven needs you.", "The \"rye\" oven needs you."),
+        ] {
+            assert_eq!(asked(reply), [ask]);
+        }
+    }
+
+    #[test]
+    fn a_question_is_in_the_conversation_once() {
+        let question = |id: &str| Question {
+            id: id.into(),
+            text: "Bake?".into(),
+            answers: Vec::new(),
+        };
+        let mut asks = Asks::default();
+        asks.stated(1, &[question("Q1")]);
+        asks.stated(2, &[question("Q1"), question("Q2")]);
+        let both = "Done.\n\n**Needs you**\n- Q1: Bake?\n  Tonight.\n- Q2: Rest?";
+        let left = |block, reply| asks.without_repeats(block, reply);
+        assert_eq!(
+            left(2, both).unwrap(),
+            "Done.\n\n**Needs you**\n- Q2: Rest?"
+        );
+        assert_eq!(left(3, both).unwrap(), "Done.");
+        assert_eq!(left(3, "Done.\n\n**Needs you:** nothing").unwrap(), "Done.");
+        for same in [
+            "Done.\n\n**Needs you**\n- Q9: Not reported?",
+            "Done.\n\n**Needs you**\n- Q1: Bake?\nThanks!",
+            "**Needs you**\n- Q1: Bake?",
+            "```\n**Needs you**\n- Q1: Bake?\n```",
+            "The panel says Needs you.",
+        ] {
+            assert_eq!(left(3, same), None, "{same}");
+        }
+        assert_eq!(left(1, "Done.\n\n**Needs you**\n- Q1: Bake?"), None);
     }
 
     #[test]

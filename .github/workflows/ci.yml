@@ -22,23 +22,18 @@ name: CI
 # re-run of its checks re-validates nothing — only a push, or a rebase onto
 # `master`, tests the tree that would actually be merged.
 #
-# One accepted cost of dropping the `master` push: nothing refreshes the
-# `refs/heads/master`-scoped `Swatinem/rust-cache` entries any more, and a run
-# may restore only caches saved on its own branch or on the default branch. So
-# once those entries age out, or `Cargo.lock` changes their key, each ready
-# pull request pays one cold GPUI/alacritty build instead of sharing a warm
-# one. Free on a public repository, but slower per pull request — and the
-# reason to re-read this trade before copying the rule to a private one.
+# These jobs read the dependency cache and never save one. A pull request can
+# read only its own caches and its base branch's, so cache.yml saves them on
+# `master` (DEV-2053). A pull request that changes dependencies starts from
+# master's cache and compiles the difference on each push.
 #
 # The gate is `github.event_name != 'pull_request' || ... .draft == false`
 # rather than the bare `.draft == false`: on a non-pull-request event the
 # property is missing, and a missing property and `false` both coerce to 0, so
 # the bare form would be accidentally true rather than correct.
 #
-# `rustfmt`, `test`, `architecture`, and `clippy` are all green on the current
-# tree. No branch-protection rule is configured on `master`, so none of these
-# blocks a merge on its own; marking all four as required status checks is what
-# would make them blocking.
+# `rustfmt`, `test`, `architecture` and `clippy` are required checks on
+# `master`, by name: renaming or removing one of these jobs blocks every merge.
 #
 # `clippy` ran advisory-only until DEV-349 cleared its 47 warnings and the
 # deny-level error. It is now blocking, which is the only state in which a
@@ -83,14 +78,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install pinned Rust toolchain
-        run: rustup show
-
-      - name: Cache cargo registry and target
+      - name: Rust and dependency cache
         # GPUI + alacritty_terminal + tree-sitter dominate build time.
-        uses: Swatinem/rust-cache@v2
+        uses: ./.github/actions/rust-setup
         with:
-          key: test
+          cache: test
 
       - name: Run tests
         run: cargo test --all-features
@@ -98,9 +90,10 @@ jobs:
   architecture:
     name: architecture
     # Split out from `test` so a violated ARCHITECTURE.md invariant is obvious
-    # in the status list rather than buried in the full test output.
+    # in the status list rather than buried in the full test output. `test` runs
+    # these too; here they run without building Allele, so Linux will do.
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
-    runs-on: macos-15
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -108,13 +101,8 @@ jobs:
       - name: Install pinned Rust toolchain
         run: rustup show
 
-      - name: Cache cargo registry and target
-        uses: Swatinem/rust-cache@v2
-        with:
-          key: test # share the `test` job's cache; same profile
-
       - name: Architecture fitness tests
-        run: cargo test --test architecture -- --nocapture
+        run: cargo test --locked --manifest-path ci/architecture/Cargo.toml -- --nocapture
 
   clippy:
     name: clippy
@@ -124,13 +112,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install pinned Rust toolchain
-        run: rustup show
-
-      - name: Cache cargo registry and target
-        uses: Swatinem/rust-cache@v2
+      - name: Rust and dependency cache
+        uses: ./.github/actions/rust-setup
         with:
-          key: clippy
+          cache: clippy
 
       - name: Run clippy
         run: cargo clippy --all-targets --all-features -- -D warnings

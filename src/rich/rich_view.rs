@@ -950,6 +950,7 @@ impl RichView {
             merged,
             speaker,
             self.conversation.document.is_note(block_id),
+            self.conversation.document.is_folded_reply(block_id),
             &self.opened,
             cx,
         );
@@ -1160,6 +1161,8 @@ fn render_block(
     speaker: Option<SharedString>,
     // Said on the way to a tool call, so quieter than a reply (DEV-2045).
     is_note: bool,
+    // A reply that is one line, because it tells you nothing new (DEV-2050).
+    is_folded: bool,
     // What the reader opened or closed inside tool calls.
     opened: &Opened,
     cx: &mut Context<RichView>,
@@ -1213,6 +1216,11 @@ fn render_block(
     }
 
     match &block.kind {
+        BlockKind::Text { content, .. } if is_folded => {
+            let content = merged.as_deref().unwrap_or(content);
+            let name = div().child(selection::text("Claude"));
+            wrapper = wrapper.child(one_line(block_id, name, content, font_size, cx));
+        }
         BlockKind::Text { content, streaming } => {
             let content = merged.as_deref().unwrap_or(content);
             // Links in agent prose are clickable but routed as agent-origin:
@@ -2725,6 +2733,46 @@ fn sender_name(sender: &Sender) -> String {
     }
 }
 
+/// A message as one line: who said it and how it begins. A click opens it.
+fn one_line(
+    block_id: BlockId,
+    name: impl Styled + IntoElement,
+    text: &str,
+    font_size: f32,
+    cx: &mut Context<RichView>,
+) -> AnyElement {
+    let begins = text.split_whitespace().take(40);
+    let begins = begins.collect::<Vec<_>>().join(" ").replace("**", "");
+    div()
+        .w_full()
+        .min_w_0()
+        .px(px(10.0))
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .text_size(px(font_size - 1.0))
+        .text_color(theme().text_secondary)
+        .child(chevron(true))
+        .child(name.flex_shrink_0().font_weight(FontWeight::BOLD))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .child(selection::text(begins)),
+        )
+        .id(("message-line", block_id))
+        .debug_selector(move || format!("line-{block_id}"))
+        .cursor_pointer()
+        .hover(|s| s.text_color(theme().text_primary))
+        .on_click(
+            cx.listener(move |this: &mut RichView, _: &ClickEvent, _, cx| {
+                this.toggle_block(block_id, cx);
+            }),
+        )
+        .into_any_element()
+}
+
 /// A prompt, headed by who sent it. Yours stands out and is shown whole; the
 /// others are one line until you open them.
 fn render_prompt(
@@ -2744,31 +2792,7 @@ fn render_prompt(
         this.toggle_block(block_id, cx);
     });
     if collapsed {
-        let begins = prompt.text.split_whitespace().take(40);
-        let begins = begins.collect::<Vec<_>>().join(" ");
-        return div()
-            .w_full()
-            .min_w_0()
-            .px(px(10.0))
-            .flex()
-            .items_center()
-            .gap(px(6.0))
-            .text_size(px(font_size - 1.0))
-            .text_color(theme().text_secondary)
-            .child(chevron(true))
-            .child(name.flex_shrink_0().font_weight(FontWeight::BOLD))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .child(selection::text(begins)),
-            )
-            .id(("prompt-line", block_id))
-            .cursor_pointer()
-            .hover(|s| s.text_color(theme().text_primary))
-            .on_click(toggle)
-            .into_any_element();
+        return one_line(block_id, name, &prompt.text, font_size, cx);
     }
     let name = match yours {
         true => name,

@@ -1,0 +1,62 @@
+name: Dependency cache
+
+# Saves the dependency caches that pull requests read (DEV-2053). A pull request
+# can read only its own caches and those of its base branch, so one has to be
+# saved on `master`. This runs no checks: those ran on the pull request (DEV-961).
+#
+# It runs when something in the cache key may have changed. Most of those merges
+# are releases, which only change Allele's own version: the cache is then found
+# and the job stops there. The daily run replaces a cache GitHub has deleted
+# (unused for 7 days, or over the repository's 10 GB).
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - Cargo.toml
+      - Cargo.lock
+      - 'crates/**/Cargo.toml'
+      - rust-toolchain.toml
+      - .cargo/config.toml
+      - .github/actions/rust-setup/**
+      - .github/workflows/cache.yml
+  schedule:
+    - cron: '17 16 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cache-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  save:
+    name: save (${{ matrix.cache }})
+    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        # The same commands as in ci.yml, so the same dependencies are built.
+        include:
+          - cache: test
+            build: cargo test --all-features --no-run
+          - cache: clippy
+            build: cargo clippy --all-targets --all-features -- -D warnings
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Rust and cache lookup
+        id: rust
+        uses: ./.github/actions/rust-setup
+        with:
+          cache: ${{ matrix.cache }}
+          save: 'true'
+          # Always build from nothing, so old output never piles up in the cache.
+          lookup-only: 'true'
+
+      - name: Build
+        if: steps.rust.outputs.cache-hit != 'true'
+        run: ${{ matrix.build }}

@@ -14,11 +14,6 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 Changes on `master` awaiting the next tagged release.
 
 ### Added
-- **A Time view in the Session tab's side panel** (DEV-1919). It lists what is worth going
-  back to, newest first and with the time: your messages, the questions Claude asked and
-  your answers, commits, pull requests, test runs, and notices from the Floor that led to
-  something. Click one to go to it in the conversation. It works for a session on another
-  Mac too. The panel still opens on Now.
 - **One list of projects across paired Macs** (DEV-2029). A session on another Mac now shows
   in the matching project, among this Mac's own, with a short coloured tag for its Mac.
   Search, folding, groups, "active only" and dragging work on every row. When a Mac can't be
@@ -27,19 +22,38 @@ Changes on `master` awaiting the next tagged release.
 - **Each paired Mac has a tag** (DEV-2029): one or two letters and a colour. Pairing suggests
   one, and Settings → Machines changes it. It is kept on this Mac only.
 
-### Fixed
-- **Many alerts at once play one sound** (DEV-2065). Allele started a sound player for every
-  alert, and enough of them can overload macOS's sound service and take the sound away from
-  the whole Mac. An alert that arrives while a sound still plays is now silent. Its
-  notification still appears.
+## [0.28.0] - 2026-12-28
+
+### Added
+- **A Time view in the Session tab's side panel** (DEV-1919). It lists what is worth going
+  back to, newest first and with the time: your messages, the questions Claude asked and
+  your answers, commits, pull requests, test runs, and notices from the Floor that led to
+  something. Click one to go to it in the conversation. It works for a session on another
+  Mac too. The panel still opens on Now.
+- **"Made so far" lists what it counts** (DEV-2063). A click on "Earlier pull requests"
+  lists them with title and state, and each opens on GitHub. "Rulebook" says how many
+  rules the session followed and how many got in its way, and lists them with what the
+  session wrote. It leads to the Rulebook's page, no longer to raw data.
 
 ### Changed
+- **"Needs you" shows what the agent says it needs** (DEV-2050), instead of a guess, when
+  the session runs a Locus that reports it. Each question has its number and its own
+  answer buttons, and is in the conversation only where it was asked. A reply to another
+  agent that tells you nothing new is one line.
 - **What other agents say is one line** (DEV-2049): who sent it and how it begins. A click
   opens it. The side panel has an Agents tab with each talk, both ways, newest first.
 - **Finished work is one line** (DEV-2048): "Worked 12m · 14 calls · 3 notes · 4 files
   changed · 1 failed" stands between your message and the reply. A click opens it.
   Work that is going on stays open, and so does what you are reading. Files that shell
   commands change are counted too.
+
+### Fixed
+- **A sentence about "Needs you" is no longer listed in it** (DEV-2091), as if Claude asked
+  you something.
+- **Many alerts at once play one sound** (DEV-2065). Allele started a sound player for every
+  alert, and enough of them can overload macOS's sound service and take the sound away from
+  the whole Mac. An alert that arrives while a sound still plays is now silent. Its
+  notification still appears.
 
 ## [0.27.0] - 2026-12-28
 
@@ -1043,7 +1057,8 @@ merge batch. Core proof-of-concept complete and runnable.
   browser with merge/delete actions.
 - Per-session drawer terminal panel and auto-naming of sessions from the first prompt.
 
-[Unreleased]: https://github.com/devergehq/allele/compare/v0.27.0...HEAD
+[Unreleased]: https://github.com/devergehq/allele/compare/v0.28.0...HEAD
+[0.28.0]: https://github.com/devergehq/allele/compare/v0.27.0...v0.28.0
 [0.27.0]: https://github.com/devergehq/allele/compare/v0.26.0...v0.27.0
 [0.26.0]: https://github.com/devergehq/allele/compare/v0.25.0...v0.26.0
 [0.25.0]: https://github.com/devergehq/allele/compare/v0.24.0...v0.25.0

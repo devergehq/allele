@@ -27,7 +27,7 @@ impl ConversationPane {
             facts: &facts,
             wants: &wants,
             conversation: Some(self.rich.clone()),
-            ui: self.panel_ui,
+            ui: self.panel_ui.clone(),
             cannot: self.cannot_answer(),
             files: None,
             typing: None,

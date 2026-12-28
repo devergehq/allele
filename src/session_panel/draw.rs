@@ -6,7 +6,7 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 
 use super::facts::{OpenMenu, PanelFacts};
-use super::made::{Opens, Row, Tone};
+use super::made::{Item, Opens, Row, Tone};
 use super::{floor, now, WIDTH};
 use crate::catch_up::facts::{clock_time, day_name, TerminalAsk, WantsNow};
 use crate::decisions::{ago, Decision};
@@ -37,7 +37,7 @@ pub(crate) enum View {
     Time,
 }
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(super) struct Unfolded {
     /// The notice shown in full.
     notice: Option<BlockId>,
@@ -51,10 +51,12 @@ pub(super) struct Unfolded {
     milestones: bool,
     /// The talk shown whole, by its oldest message.
     talk: Option<BlockId>,
+    /// The row of "Made so far" whose list is open.
+    made: Option<String>,
 }
 
 /// What the user is looking at in the panel.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) struct Ui {
     pub(crate) view: View,
     pub(super) unfolded: Unfolded,
@@ -206,11 +208,10 @@ pub(crate) fn render_panel<V: PanelHost>(shown: Shown, cx: &mut Context<V>) -> A
         .child(
             section()
                 .child(heading("Made so far", theme().text_secondary))
-                .children(
-                    rows.into_iter()
-                        .enumerate()
-                        .map(|(ix, row)| render_row(ix, row, cx)),
-                )
+                .children(rows.into_iter().enumerate().map(|(ix, row)| {
+                    let open = shown.ui.unfolded.made.as_ref() == Some(&row.label);
+                    render_row(ix, row, open, cx)
+                }))
                 .children(note.map(|note| div().text_color(theme().text_dim).child(note))),
         )
         .children(line.map(|line| render_floor_line(line, cx)))
@@ -978,18 +979,28 @@ fn render_asked<V: PanelHost>(
         .skip(hidden)
         .map(|(ix, ask)| {
             let (block, dismissed) = (ask.block, ask.clone());
-            div()
+            let number = match &ask.id {
+                Some(id) => Some(id.clone()),
+                None => (count > 1).then(|| format!("{}.", ix + 1)),
+            };
+            let answers = ask.answers.iter().filter(|_| cannot.is_none());
+            let answers = answers.enumerate().map(|(n, answer)| {
+                let selector = format!("answer-{ix}-{n}");
+                offer(selector, answer.clone(), ask.answered(answer), cx)
+            });
+            let answers: Vec<_> = answers.collect();
+            let row = div()
                 .w_full()
                 .flex()
                 .flex_row()
                 .items_start()
                 .gap(px(6.0))
-                .children((count > 1).then(|| {
+                .children(number.map(|number| {
                     div()
                         .flex_shrink_0()
                         .text_size(px(13.0))
                         .text_color(theme().attention)
-                        .child(format!("{}.", ix + 1))
+                        .child(number)
                 }))
                 .child(
                     asked_for(ask.text.clone())
@@ -1021,36 +1032,44 @@ fn render_asked<V: PanelHost>(
                                 cx.notify();
                             }
                         })),
-                )
+                );
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(row)
+                .children(offered(answers))
         });
     let rows: Vec<_> = rows.collect();
     let offers = asked.offers().iter().filter(|_| cannot.is_none());
-    let offers = offers.enumerate().map(|(ix, offer)| {
-        let text = offer.clone();
-        button(("panel-offer", ix), format!("Answer “{offer}”"), true)
-            .debug_selector(move || format!("offer-{ix}"))
-            .on_click(cx.listener(move |this: &mut V, _e, window, cx| {
-                if let Some(bar) = this.message_box(cx) {
-                    bar.update(cx, |bar, cx| bar.write_answer(&text, window, cx));
-                }
-            }))
+    let offers = offers.enumerate().map(|(ix, text)| {
+        let label = format!("Answer “{text}”");
+        offer(format!("offer-{ix}"), label, text.clone(), cx)
     });
     let offers: Vec<_> = offers.collect();
     needs_you((count > 1).then(|| format!("{count} open")))
         .children(earlier)
         .children(rows)
-        .when(!offers.is_empty(), |ask| {
-            ask.child(
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_row()
-                    .flex_wrap()
-                    .gap(px(6.0))
-                    .children(offers),
-            )
-        })
+        .children(offered(offers))
         .into_any_element()
+}
+
+/// A button that writes `text` in the message box.
+fn offer<V: PanelHost>(id: String, label: String, text: String, cx: &mut Context<V>) -> AnyElement {
+    button(SharedString::from(id.clone()), label, true)
+        .debug_selector(move || id)
+        .on_click(cx.listener(move |this: &mut V, _e, window, cx| {
+            if let Some(bar) = this.message_box(cx) {
+                bar.update(cx, |bar, cx| bar.write_answer(&text, window, cx));
+            }
+        }))
+        .into_any_element()
+}
+
+fn offered(buttons: Vec<AnyElement>) -> Option<Div> {
+    let row = div().w_full().flex().flex_row().flex_wrap().gap(px(6.0));
+    (!buttons.is_empty()).then(|| row.children(buttons))
 }
 
 fn render_question<V: PanelHost>(
@@ -1093,15 +1112,15 @@ fn render_question<V: PanelHost>(
         .into_any_element()
 }
 
-fn render_row<V: PanelHost>(ix: usize, row: Row, cx: &mut Context<V>) -> AnyElement {
-    let colour = match row.tone {
-        Tone::Plain => theme().text_secondary,
-        Tone::Good => theme().success,
-        Tone::Attention => theme().attention,
-        Tone::Bad => theme().danger,
-    };
-    div()
+/// A row of "Made so far". One with a list opens it on a click, and what the
+/// row itself leads to is then below the list.
+fn render_row<V: PanelHost>(ix: usize, row: Row, open: bool, cx: &mut Context<V>) -> AnyElement {
+    let folds = !row.items.is_empty();
+    let name = row.label.clone();
+    let (label, label_at) = (row.label.clone(), row.label.clone());
+    let line = div()
         .id(("session-panel-row", ix))
+        .debug_selector(move || format!("made-{label_at}"))
         .w_full()
         .flex()
         .flex_row()
@@ -1117,20 +1136,116 @@ fn render_row<V: PanelHost>(ix: usize, row: Row, cx: &mut Context<V>) -> AnyElem
             div()
                 .min_w_0()
                 .text_right()
-                .text_color(colour)
-                .child(row.value),
+                .text_color(tone_colour(row.tone))
+                .child(match (folds, open) {
+                    (false, _) => row.value,
+                    (true, false) => format!("{} ▸", row.value),
+                    (true, true) => format!("{} ▾", row.value),
+                }),
+        );
+    if !folds {
+        return opening(line, row.opens, cx).into_any_element();
+    }
+    let line = line
+        .cursor_pointer()
+        .hover(|s| s.bg(theme().bg_hover))
+        .on_click(cx.listener(move |this: &mut V, _e, _w, cx| {
+            this.ui().unfolded.made = (!open).then(|| label.clone());
+            cx.notify();
+        }));
+    if !open {
+        return line.into_any_element();
+    }
+    let items = row.items.into_iter().enumerate();
+    let items: Vec<_> = items
+        .map(|(at, item)| render_item(ix, at, item, cx))
+        .collect();
+    let page = row.opens.map(|opens| {
+        // "Open Rulebook".
+        link(
+            "panel-made-page",
+            format!("Open {name}"),
+            cx,
+            move |this: &mut V, _w, cx| this.open_made(&opens, cx),
         )
-        .when_some(row.opens, |d, opens| {
-            d.cursor_pointer()
-                .hover(|s| s.bg(theme().bg_hover))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this: &mut V, _e, _w, cx| {
-                        this.open_made(&opens, cx);
-                    }),
-                )
-        })
+        .debug_selector(|| "made-page".into())
+        .text_color(theme().accent)
+    });
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .child(line)
+        .child(
+            div()
+                .pl(px(10.0))
+                .ml(px(2.0))
+                .border_l_1()
+                .border_color(theme().border_default)
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .children(items)
+                .children(page),
+        )
         .into_any_element()
+}
+
+fn render_item<V: PanelHost>(row: usize, at: usize, item: Item, cx: &mut Context<V>) -> AnyElement {
+    let line = div()
+        .id(("session-panel-item", row * 1000 + at))
+        .debug_selector(move || format!("made-item-{at}"))
+        .w_full()
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .flex_row()
+                .justify_between()
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_color(theme().text_primary)
+                        .child(item.title),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .max_w(px(130.0))
+                        .text_right()
+                        .text_color(tone_colour(item.tone))
+                        .child(item.value),
+                ),
+        )
+        .children(item.note.map(|note| wrapped(note, theme().text_secondary)));
+    opening(line, item.opens, cx).into_any_element()
+}
+
+fn tone_colour(tone: Tone) -> Hsla {
+    match tone {
+        Tone::Plain => theme().text_secondary,
+        Tone::Good => theme().success,
+        Tone::Attention => theme().attention,
+        Tone::Bad => theme().danger,
+    }
+}
+
+/// `line`, opening `opens` on a click if there is something to open.
+fn opening<V: PanelHost>(
+    line: Stateful<Div>,
+    opens: Option<Opens>,
+    cx: &mut Context<V>,
+) -> Stateful<Div> {
+    line.when_some(opens, |d, opens| {
+        d.cursor_pointer()
+            .hover(|s| s.bg(theme().bg_hover))
+            .on_click(cx.listener(move |this: &mut V, _e, _w, cx| this.open_made(&opens, cx)))
+    })
 }
 
 #[cfg(test)]
@@ -1140,8 +1255,11 @@ mod tests {
         VisualTestContext, Window,
     };
 
+    use super::super::facts::{Made, PanelFacts};
+    use super::super::floor::Posts;
     use super::{
-        milestone_text, render_panel, ComposeBar, Opens, PanelHost, RichView, Shown, Ui, View, What,
+        milestone_text, render_panel, ComposeBar, Item, Opens, PanelHost, RichView, Row, Shown,
+        Tone, Ui, View, What,
     };
     use crate::rich::Conversation;
     use crate::settings::AgentKind;
@@ -1151,6 +1269,8 @@ mod tests {
         ui: Ui,
         rich: Entity<RichView>,
         cannot: Option<String>,
+        facts: PanelFacts,
+        opened: Vec<Opens>,
     }
 
     impl PanelHost for Host {
@@ -1169,16 +1289,18 @@ mod tests {
         fn pick(&mut self, _: u64, _: usize, _: &mut Window, _: &mut Context<Self>) {}
         fn answer_question(&mut self, _: &str, _: usize, _: &mut Context<Self>) {}
         fn open_terminal(&mut self, _: &mut Window, _: &mut Context<Self>) {}
-        fn open_made(&mut self, _: &Opens, _: &mut Context<Self>) {}
+        fn open_made(&mut self, opens: &Opens, _: &mut Context<Self>) {
+            self.opened.push(opens.clone());
+        }
     }
 
     impl Render for Host {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let shown = Shown {
-                facts: &Default::default(),
+                facts: &self.facts,
                 wants: &Default::default(),
                 conversation: Some(self.rich.clone()),
-                ui: self.ui,
+                ui: self.ui.clone(),
                 cannot: self.cannot.clone(),
                 files: None,
                 typing: None,
@@ -1199,6 +1321,8 @@ mod tests {
                 RichView::new(cx, "s".into(), 13.0, Default::default(), AgentKind::Claude)
             }),
             cannot,
+            facts: PanelFacts::default(),
+            opened: Vec::new(),
         });
         let mut c = Conversation::new(Default::default());
         c.push_user_prompt("bake".into());
@@ -1233,6 +1357,45 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_row_with_a_list_opens_it_and_its_lines_lead_somewhere(cx: &mut TestAppContext) {
+        let (host, cx) = host(&[], None, cx);
+        let url = |at: &str| Some(Opens::Url(format!("https://bakery.test/{at}")));
+        let item = Item {
+            title: "7 · Bake".into(),
+            value: "Merged".into(),
+            tone: Tone::Good,
+            note: Some("Warm".into()),
+            opens: url("7"),
+        };
+        let row = |label: &str, items| Row {
+            label: label.into(),
+            value: "1".into(),
+            tone: Tone::Plain,
+            opens: url(label),
+            items,
+        };
+        host.update(cx, |host, cx| {
+            host.facts.made = Some(Made {
+                rows: vec![row("Plain", vec![]), row("Listed", vec![item])],
+                posts: Posts::NotInstalled,
+            });
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click("made-Plain", cx);
+        assert!(cx.debug_bounds("made-item-0").is_none(), "folded at first");
+        click("made-Listed", cx);
+        click("made-item-0", cx);
+        click("made-page", cx);
+        let opened = cx.read(|cx| host.read(cx).opened.clone());
+        let expected = [url("Plain"), url("7"), url("Listed")];
+        assert_eq!(opened.into_iter().map(Some).collect::<Vec<_>>(), expected);
+        click("made-Listed", cx);
+        let open = cx.read(|cx| host.read(cx).ui.unfolded.made.clone());
+        assert_eq!(open, None, "folded again");
+    }
+
+    #[gpui::test]
     fn an_offered_answer_is_written_below_your_unsent_words(cx: &mut TestAppContext) {
         let reply = "May I slice it? Shall I clean the oven? Just write \"yes to both\".";
         let (host, cx) = host(&[reply.into()], None, cx);
@@ -1242,6 +1405,24 @@ mod tests {
         let written = cx.read(|cx| bar.read(cx).unsent().0);
         assert_eq!(written, "Thin slices.\nyes to both");
         assert_eq!(open(&host, cx), 2, "open until it is sent");
+    }
+
+    #[gpui::test]
+    fn an_answer_names_the_question_it_is_for(cx: &mut TestAppContext) {
+        let (host, cx) = host(&["Shall I?".into()], None, cx);
+        let rich = cx.read(|cx| host.read(cx).rich.clone());
+        let json = r#"{"agent.status": {"contract": "agent.status/1", "reply": {"kind": "asks",
+            "open": [{"id": "Q4", "text": "Flour?"},
+                     {"id": "Q5", "text": "Slice it?", "answers": ["thin", "thick"]}]}}}"#;
+        let outcome = crate::rich::locus_status::parse_stdout(json).unwrap();
+        rich.update(cx, |view, cx| {
+            view.apply_event(RichEvent::AgentStatus { outcome }, cx)
+        });
+        host.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        click("answer-1-1", cx);
+        let bar = cx.read(|cx| rich.read(cx).compose_bar().clone());
+        assert_eq!(cx.read(|cx| bar.read(cx).unsent().0), "Q5: thick");
     }
 
     #[gpui::test]
