@@ -25,6 +25,8 @@ Changes on `master` awaiting the next tagged release.
   session wrote. It leads to the Rulebook's page, no longer to raw data.
 
 ### Fixed
+- **A sentence about "Needs you" is no longer listed in it** (DEV-2091), as if Claude asked
+  you something.
 - **Many alerts at once play one sound** (DEV-2065). Allele started a sound player for every
   alert, and enough of them can overload macOS's sound service and take the sound away from
   the whole Mac. An alert that arrives while a sound still plays is now silent. Its
