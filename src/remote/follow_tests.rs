@@ -17,6 +17,7 @@
 //! | criterion | test |
 //! | -- | -- |
 //! | the client learns its grant from the host's hello | `the_client_learns_its_grant_from_the_hosts_hello` |
+//! | a changed grant reaches it without a reconnect | `a_changed_grant_reaches_the_client_at_once` |
 //! | an op reaches the host and its answer comes back | `an_op_reaches_the_host_and_its_answer_comes_back` |
 //! | the host's grant check reaches the client as an answer | `a_create_without_control_is_answered_permission_denied` |
 //! | no live stream: unreachable, at once | `an_op_for_a_host_with_no_stream_is_unreachable` |
@@ -682,6 +683,48 @@ async fn the_client_learns_its_grant_from_the_hosts_hello() {
         Some(PeerPermissions::NEW_PEER),
         "a new pairing is view only, and the host says so"
     );
+}
+
+/// The user turns on control on the desk while the laptop is connected, as
+/// Settings → Machines asks them to.
+#[tokio::test]
+async fn a_changed_grant_reaches_the_client_at_once() {
+    let net = MemNet::new();
+    let (desk, laptop) = desk_and_laptop(&net).await;
+    until(&laptop, &desk, |h| {
+        h.reachability() == Reachability::Connected
+    })
+    .await;
+    let mut redraws = laptop.svc.hosts().subscribe_changes();
+    let connections = desk.accepted().len();
+    let id = laptop.id;
+    type Change<'a> = &'a dyn Fn();
+    let steps: [(Change, (bool, bool)); 4] = [
+        (&|| desk.svc.set_control(id, true).unwrap(), (true, false)),
+        (
+            &|| desk.svc.set_add_projects(id, true).unwrap(),
+            (true, true),
+        ),
+        (
+            &|| desk.svc.set_add_projects(id, false).unwrap(),
+            (true, false),
+        ),
+        (&|| desk.svc.set_control(id, false).unwrap(), (false, false)),
+    ];
+    for (change, want) in steps {
+        change();
+        let there = timeout(Duration::from_secs(5), async {
+            loop {
+                let grant = laptop.svc.hosts().grant(desk.id).expect("greeted");
+                if (grant.control, grant.may_add_projects()) == want {
+                    return;
+                }
+                redraws.changed().await.unwrap();
+            }
+        });
+        assert!(there.await.is_ok(), "the laptop never heard of {want:?}");
+    }
+    assert_eq!(desk.accepted().len(), connections, "without a reconnect");
 }
 
 #[tokio::test]

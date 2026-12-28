@@ -182,11 +182,21 @@ async fn hello(conn: &Arc<dyn PeerConnection>, protocol: u32) -> (PeerStream, Fr
     (stream, reply)
 }
 
+/// The next frame that is not the host saying what the peer may do now.
+async fn read_answer(stream: &mut PeerStream) -> Frame {
+    loop {
+        match read(stream).await {
+            Frame::Hello { .. } => {}
+            other => return other,
+        }
+    }
+}
+
 async fn call(stream: &mut PeerStream, id: u64, op: Request) -> Response {
     write_frame(&mut stream.send, &Frame::Request { id, op })
         .await
         .unwrap();
-    match read(stream).await {
+    match read_answer(stream).await {
         Frame::Response { id: got, result } => {
             assert_eq!(got, id, "the answer names its request");
             result
@@ -595,7 +605,7 @@ async fn revoking_control_stops_a_create_still_waiting_for_a_slot() {
 
     let mut denied = Vec::new();
     for _ in 0..=max {
-        if let Frame::Response { id, result } = read(&mut stream).await {
+        if let Frame::Response { id, result } = read_answer(&mut stream).await {
             if is_denied(&result) {
                 denied.push(id);
             }

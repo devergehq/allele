@@ -171,8 +171,8 @@ pub enum Frame {
     // ── control stream (DEV-1161) ─────────────────────────────────────────
     /// Both ways, once, to open a control stream. The client sends it without
     /// `permissions`; the host answers with what the client may do *right
-    /// now*. Permissions can change mid-connection and every request is
-    /// checked again, so a client should treat this as a hint for its UI.
+    /// now*, and sends it again when that changes. Every request is checked
+    /// again, so a client should treat this as a hint for its UI.
     Hello {
         protocol: u32,
         machine_name: String,

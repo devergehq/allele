@@ -36,6 +36,9 @@ Changes on `master` awaiting the next tagged release.
   (DEV-2030).
 
 ### Fixed
+- **A paired Mac notices at once what it may do** (DEV-2030). Turning on control for a Mac
+  that was already connected had no effect there until it connected again: "Add to another
+  Mac…" and New Session kept saying "view only".
 - **A working session no longer uses most of a CPU core** (DEV-2081). The pulsing status
   dots and the turning marks redrew the whole window on every display frame. They now move
   eight times a second, and not at all while the window is covered or hidden. A redraw also
