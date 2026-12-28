@@ -438,6 +438,12 @@ mod tests {
         assert_eq!(remove(&folder, &[], |_| false), Err(Kept::InUse));
         assert!(folder.join("debug/deps/bread").exists());
         drop(build);
-        assert_eq!(remove(&folder, &[], |_| false), Ok(()));
+        // A program that another test starts holds a copy of the lock for a
+        // moment, until it runs.
+        let removed = (0..100).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            remove(&folder, &[], |_| false) == Ok(())
+        });
+        assert!(removed && !folder.exists());
     }
 }
