@@ -402,7 +402,7 @@ impl RichView {
         &self.selection
     }
 
-    pub(super) fn last_jump(&self) -> Option<BlockId> {
+    pub(crate) fn last_jump(&self) -> Option<BlockId> {
         self.last_jump_seq
     }
 
@@ -422,9 +422,21 @@ impl RichView {
         &self.conversation.pull_requests
     }
 
-    /// The question Claude ended a reply with and you have not answered.
-    pub fn open_question(&self) -> Option<String> {
-        super::open_question::open_question(self.conversation.document.blocks())
+    /// What Claude has asked and you have not answered.
+    pub fn asks(&self) -> super::asks::Asks {
+        self.conversation.asks()
+    }
+
+    /// Take away one that needs no answer.
+    pub fn dismiss_ask(&mut self, ask: &super::asks::Ask, cx: &mut Context<Self>) {
+        self.conversation.dismiss(ask);
+        cx.notify();
+    }
+
+    /// Put a block at the top, for the panel.
+    pub fn show_from_top(&mut self, id: BlockId, cx: &mut Context<Self>) {
+        self.go_to(id);
+        cx.notify();
     }
 
     /// The last status the session's agent sent about itself, if any.
@@ -454,7 +466,6 @@ impl RichView {
         cx.notify();
     }
 
-    #[cfg(test)]
     pub fn compose_bar(&self) -> &Entity<ComposeBar> {
         &self.compose_bar
     }

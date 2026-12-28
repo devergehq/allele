@@ -209,6 +209,11 @@ impl RemoteSessionView {
         }
     }
 
+    /// Whether Claude has asked something that is still open.
+    pub fn asks_you(&self, cx: &App) -> bool {
+        self.conversation.read(cx).asks_you(cx)
+    }
+
     /// Whether the side panel belongs on screen, and what its button says.
     pub fn show_panel(&mut self, shown: bool, label: &'static str, cx: &mut Context<Self>) {
         self.panel_label = label;
