@@ -489,9 +489,19 @@ mod tests {
             &[(old_id, NOW - 20 * DAY), (new_id, NOW - DAY)],
         )];
         let pid = projects[0].id.clone();
+        let scratches = unique_tmp("scratch");
+        let [old_scratch, new_scratch] =
+            [old_id, new_id].map(|id| scratches.join(scratch::name(id)));
+        for s in [&old_scratch, &new_scratch] {
+            fs::create_dir_all(s).unwrap();
+        }
 
-        let outcome = execute(&plan(&projects, at(NOW), retention(14)), Some(&trash), None);
+        let planned = plan(&projects, at(NOW), retention(14));
+        let outcome = execute(&planned, Some(&trash), Some(&scratches));
 
+        assert!(!old_scratch.exists(), "goes with its archive");
+        assert!(new_scratch.exists());
+        fs::remove_dir_all(&scratches).unwrap();
         assert_eq!(outcome.deleted, vec![(pid, old_id.to_string())]);
         assert_eq!(outcome.failed, 0);
         assert_eq!(outcome.archive_trash_removed, 1);

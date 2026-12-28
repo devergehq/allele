@@ -43,17 +43,24 @@ fn root_from(settings: &[u8], env: Option<std::ffi::OsString>, user: u32) -> Opt
 /// The folder of the session `id` in `root`, if it has one.
 pub fn folder(root: &Path, id: &str) -> Option<PathBuf> {
     uuid::Uuid::parse_str(id).ok()?;
-    let hash = Sha256::digest(id.as_bytes());
-    let number = hash[..8].iter().fold(0u64, |n, b| n << 8 | u64::from(*b)) % 1_000_000_000_000;
-    let folder = root.join(format!("{number:012}"));
+    let folder = root.join(name(id));
     // A link would lead somewhere else.
     std::fs::symlink_metadata(&folder)
         .is_ok_and(|m| m.is_dir())
         .then_some(folder)
 }
 
+/// What Claude Code calls the folder of the conversation `id`.
+pub(crate) fn name(id: &str) -> String {
+    let hash = Sha256::digest(id.as_bytes());
+    let number = hash[..8].iter().fold(0u64, |n, b| n << 8 | u64::from(*b));
+    format!("{:012}", number % 1_000_000_000_000)
+}
+
 /// The build folders of the app copies in the scratch folder `scratch`,
-/// inside and outside it. `source` is the project's own checkout.
+/// inside and outside it. `source` is the project's own checkout. For a copy
+/// of another project only the inside ones count: a folder elsewhere may be
+/// shared with checkouts nobody asked about.
 pub fn build_folders_in(
     scratch: &Path,
     source: &Path,
@@ -63,8 +70,9 @@ pub fn build_folders_in(
     let mut look_in = vec![(scratch.to_path_buf(), 0)];
     while let Some((dir, depth)) = look_in.pop() {
         if dir.join("Cargo.toml").is_file() || dir.join(".git").exists() {
+            let same = same_project(&dir, source);
             for folder in build_folders::of_copy(&dir, source, &ask) {
-                if !found.contains(&folder) {
+                if (same || folder.starts_with(scratch)) && !found.contains(&folder) {
                     found.push(folder);
                 }
             }
@@ -81,6 +89,29 @@ pub fn build_folders_in(
         }
     }
     found
+}
+
+/// Whether the repository `copy` began with a commit that `source` has.
+fn same_project(copy: &Path, source: &Path) -> bool {
+    let git = |dir: &Path, args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .ok()?;
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    };
+    // Without this, git would answer for a repository further up.
+    if !copy.join(".git").exists() {
+        return false;
+    }
+    git(copy, &["rev-list", "--max-parents=0", "HEAD"]).is_some_and(|first| {
+        first
+            .lines()
+            .any(|c| git(source, &["cat-file", "-e", &format!("{c}^{{commit}}")]).is_some())
+    })
 }
 
 /// Remove the scratch folders of `ids`, whose archives are gone. One that a
@@ -164,31 +195,74 @@ mod tests {
         assert!(other.exists());
     }
 
+    /// A repository with one commit of its own.
+    fn project(dir: &Path, name: &str) {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(dir.join("Cargo.toml"), name).unwrap();
+        git(dir, &["init", "-q"]);
+        git(dir, &["add", "-A"]);
+        let who = [
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "-c",
+            "commit.gpgsign=false",
+        ];
+        git(dir, &[&who[..], &["commit", "-qm", name]].concat());
+    }
+
+    fn git(dir: &Path, args: &[&str]) {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+    }
+
     #[test]
-    fn build_folders_of_copies_are_found_inside_and_outside() {
+    fn a_shared_folder_of_another_project_is_not_taken() {
         let tmp = tempfile::tempdir().unwrap();
-        let scratch = tmp.path().join("scratch");
-        let copy = scratch.join("scratchpad/next/app");
-        let report = scratch.join("scratchpad/report");
-        for dir in [&copy, &report] {
-            fs::create_dir_all(dir).unwrap();
-        }
-        fs::write(copy.join("Cargo.toml"), "").unwrap();
-        let source = tmp.path().join("source");
-        let shared = tmp.path().join("shared");
-        let (inside, outside) = (copy.join("target"), tmp.path().join("builds/1"));
-        let found = build_folders_in(&scratch, &source, |dir| {
-            let own = if dir == source {
+        let (source, scratch) = (tmp.path().join("source"), tmp.path().join("scratch"));
+        let pad = scratch.join("scratchpad");
+        project(&source, "ours");
+        fs::create_dir_all(pad.join("next")).unwrap();
+        fs::create_dir_all(pad.join("report")).unwrap();
+        let ours = pad.join("next/app");
+        git(
+            tmp.path(),
+            &[
+                "clone",
+                "-q",
+                source.to_str().unwrap(),
+                ours.to_str().unwrap(),
+            ],
+        );
+        let other = pad.join("other");
+        project(&other, "theirs");
+        let builds = tmp.path().join("builds");
+        let shared = builds.join("shared");
+        let mut found = build_folders_in(&scratch, &source, |dir| {
+            let folders = if dir == source {
                 vec![source.join("target"), shared.clone()]
             } else {
-                assert_eq!(dir, copy);
-                vec![inside.clone(), outside.clone(), shared.clone()]
+                assert!(dir == ours || dir == other, "{dir:?}");
+                let elsewhere = builds.join(dir.file_name().unwrap());
+                vec![dir.join("target"), elsewhere, shared.clone()]
             };
             Some(build_folders::Workspace {
                 members: vec![dir.to_path_buf()],
-                folders: own,
+                folders,
             })
         });
-        assert_eq!(found, [inside.clone(), outside.clone()]);
+        found.sort();
+        let mut expected = [
+            ours.join("target"),
+            builds.join("app"),
+            other.join("target"),
+        ];
+        expected.sort();
+        assert_eq!(found, expected);
     }
 }
