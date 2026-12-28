@@ -586,6 +586,12 @@ remote alerts, keep-awake, and the app-scope action handlers.
   `open_windows::others(cx)`, which leaves the caller out.
 - **Each window publishes its own part of the status feed** (`feed_part`), and
   its part is removed when the window is released.
+- **A project's Git remote is read in the background and kept on `Project`**
+  (`startup::project_remotes`, DEV-2028), because the feed and the project list
+  are built on the foreground thread. Only `sync::identity::shareable_remote`'s
+  form is kept, so nothing sent to a paired Mac holds credentials or a local
+  path, and `sync::identity::resolve` is the one place that matches two Macs'
+  projects.
 - **Quit is for every window.** Each records an orderly quit and writes what
   it has before `startup::actions::exit` ends the process. One dialog totals
   every window's sessions, its answers apply to them all, and the workspaces

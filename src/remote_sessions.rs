@@ -29,6 +29,8 @@ use crate::remote::follow::CallError;
 use crate::remote::peers::{PeerPermissions, TrustedPeer};
 use crate::remote::PeerId;
 use crate::status_feed::client::Reachability;
+use crate::sync::identity::{resolve, Candidate};
+use crate::sync::ProjectIdentity;
 
 /// One session on one host.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -137,12 +139,26 @@ pub(crate) fn picker_hosts(
         .collect()
 }
 
-/// Which of a host's projects to preselect: the one named like the local
-/// project the modal was opened from (ignoring case), else the first.
-pub(crate) fn default_project(projects: &[ProjectSummary], local_name: &str) -> usize {
-    projects
+/// Which of a host's projects to preselect: the same project as the one the
+/// modal was opened from ([`crate::sync::identity::resolve`]), else the first.
+pub(crate) fn default_project(projects: &[ProjectSummary], local: &ProjectIdentity) -> usize {
+    let identities: Vec<ProjectIdentity> = projects
         .iter()
-        .position(|p| p.name.eq_ignore_ascii_case(local_name))
+        .map(|p| ProjectIdentity {
+            name: p.name.clone(),
+            git_remote: p.git_remote.clone(),
+        })
+        .collect();
+    let candidates: Vec<Candidate> = projects
+        .iter()
+        .zip(&identities)
+        .map(|(p, identity)| Candidate {
+            project_id: &p.id,
+            identity,
+        })
+        .collect();
+    resolve(local, &candidates)
+        .and_then(|id| projects.iter().position(|p| p.id == id))
         .unwrap_or(0)
 }
 
@@ -245,11 +261,16 @@ impl AppState {
                 |id| feeds.grant(id),
             ),
             remote: self.remote.clone(),
-            project_name: self
-                .projects
-                .get(project_idx)
-                .map(|p| p.name.clone())
-                .unwrap_or_default(),
+            project: self.projects.get(project_idx).map_or_else(
+                || ProjectIdentity {
+                    name: String::new(),
+                    git_remote: None,
+                },
+                |p| ProjectIdentity {
+                    name: p.name.clone(),
+                    git_remote: p.git_remote.clone(),
+                },
+            ),
         }
     }
 
@@ -403,10 +424,35 @@ mod tests {
             name: name.into(),
             source_path: String::new(),
             session_count: 0,
+            git_remote: None,
         };
         let list = [project("web"), project("Allele"), project("api")];
-        assert_eq!(default_project(&list, "allele"), 1);
-        assert_eq!(default_project(&list, "elsewhere"), 0);
+        let local = |name: &str| ProjectIdentity {
+            name: name.into(),
+            git_remote: None,
+        };
+        assert_eq!(default_project(&list, &local("allele")), 1);
+        assert_eq!(default_project(&list, &local("elsewhere")), 0);
+    }
+
+    #[test]
+    fn the_same_repository_is_preselected_though_another_project_has_the_name() {
+        let project = |id: &str, name: &str, remote: &str| ProjectSummary {
+            id: id.into(),
+            name: name.into(),
+            source_path: String::new(),
+            session_count: 0,
+            git_remote: Some(remote.into()),
+        };
+        let list = [
+            project("1", "web", "github.com/other/web"),
+            project("2", "website", "github.com/org/web"),
+        ];
+        let local = ProjectIdentity {
+            name: "web".into(),
+            git_remote: Some("github.com/org/web".into()),
+        };
+        assert_eq!(default_project(&list, &local), 1);
     }
 
     #[test]

@@ -479,6 +479,7 @@ mod tests {
             name: name.into(),
             source_path: format!("/tmp/{name}"),
             session_count: 0,
+            git_remote: None,
         };
         let joined = merge_list(
             R::Projects {

@@ -2176,7 +2176,8 @@ impl AppState {
                     }
                     Ok(PullOutcome::ProjectMissing(name)) => {
                         this.sync_notice = Some(format!(
-                            "Add the project \u{201c}{name}\u{201d} on this Mac first."
+                            "No single project on this Mac matches \u{201c}{name}\u{201d}. Add it, or \
+                             rename one if two projects here share the name."
                         ));
                     }
                     Ok(PullOutcome::Vanished) => {

@@ -213,6 +213,12 @@ pub struct ProjectSummary {
     pub source_path: String,
     /// Live sessions in this project, dispatched or not.
     pub session_count: usize,
+    /// Which repository this is, as `host/path` with no user name, password or
+    /// token (DEV-2028). Absent when the project has no remote that another Mac
+    /// could use, and from a Mac on an older version. Match it with
+    /// [`crate::sync::identity::resolve`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_remote: Option<String>,
 }
 
 /// What `sessions.create` returns.

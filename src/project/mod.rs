@@ -35,6 +35,11 @@ pub struct Project {
     /// than derived from the sessions, which is what lets a group that empties
     /// and refills come back in its old position instead of jumping to the end.
     pub group_order: GroupOrder,
+    /// The project's Git remote in the form that may leave this Mac
+    /// ([`crate::sync::identity::shareable_remote`]). `None` until
+    /// `startup::project_remotes` has read it, or when there is none to send.
+    /// Never saved.
+    pub git_remote: Option<String>,
 }
 
 impl Project {
@@ -48,6 +53,7 @@ impl Project {
             archives: Vec::new(),
             settings: ProjectSettings::default(),
             group_order: GroupOrder::default(),
+            git_remote: None,
         }
     }
 
