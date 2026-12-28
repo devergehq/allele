@@ -260,7 +260,7 @@ impl AppState {
         let panel = &mut self.session_panel;
         if panel.ui_of != id {
             panel.ui_of = id;
-            panel.ui.unfolded = Default::default();
+            panel.ui.opened();
         }
         let shown = Shown {
             facts: &facts,
@@ -375,6 +375,7 @@ impl AppState {
     pub(crate) fn toggle_session_panel(&mut self) {
         let shown = &mut self.user_settings.session_panel_visible;
         *shown = !*shown;
+        self.session_panel.ui.opened();
         self.mark_settings_dirty();
     }
 }

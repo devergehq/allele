@@ -3,10 +3,13 @@
 //! It is plain data, so a long one can be built on another thread and handed
 //! to [`super::RichView`] whole.
 
+use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
-use super::asks::Asks;
+use super::asks::{Ask, Asks};
 use super::document::{BlockId, BlockKind, RichDocument};
+use super::milestones::{milestones, Milestone};
 use super::reader::{JumpKind, NarrativeIndex};
 use super::rich_view::block_index_text;
 use crate::stream::{NoticeKind, Prompt, RichEvent, Said, Sender};
@@ -23,12 +26,16 @@ pub struct Conversation {
     asks: Asks,
     /// A text that may be a reply: nothing says, and more may come.
     unsure: Option<BlockId>,
+    /// Everything Claude asked you, answered or not, oldest first.
+    asked: Vec<Ask>,
     /// The pull requests that have their line, by address or else by name.
     named: HashSet<String>,
     /// The pull requests it names, oldest first.
     pub(super) pull_requests: Vec<String>,
     /// The model, branch, context and mode it last named.
     pub vitals: super::vitals::Vitals,
+    /// Found when asked for, and kept until something is added.
+    milestones: OnceCell<Arc<[Milestone]>>,
 }
 
 impl Conversation {
@@ -41,10 +48,29 @@ impl Conversation {
             unindexed: Vec::new(),
             asks: Asks::default(),
             unsure: None,
+            asked: Vec::new(),
             named: HashSet::new(),
             pull_requests: Vec::new(),
             vitals: Default::default(),
+            milestones: OnceCell::new(),
         }
+    }
+
+    /// When the lines that come next were written.
+    pub fn set_clock(&mut self, at: Option<u64>) {
+        self.document.set_clock(at);
+    }
+
+    /// The moments worth going back to, newest first.
+    pub fn milestones(&self) -> Arc<[Milestone]> {
+        let found = || {
+            let mut asked = self.asked.clone();
+            if let Some(id) = self.unsure {
+                asked.extend(self.asks().of(id).cloned());
+            }
+            milestones(&self.document, asked).into()
+        };
+        self.milestones.get_or_init(found).clone()
     }
 
     /// What came from a transcript, in order.
@@ -53,12 +79,14 @@ impl Conversation {
             match event {
                 TranscriptEvent::Rich(event) => self.apply_event(event),
                 TranscriptEvent::Vitals(now) => self.vitals = now,
+                TranscriptEvent::At(at) => self.set_clock(at),
                 TranscriptEvent::UserPrompt(prompt) => self.push_user_prompt(prompt),
             }
         }
     }
 
     pub fn apply_event(&mut self, event: RichEvent) {
+        self.milestones.take();
         if let RichEvent::Notice {
             kind: NoticeKind::PullRequest,
             text,
@@ -92,9 +120,9 @@ impl Conversation {
     }
 
     pub fn push_user_prompt(&mut self, prompt: Prompt) {
-        self.asks = self.asks();
-        self.unsure = None;
+        self.settle();
         self.asks.told(&prompt.sender);
+        self.milestones.take();
         let id = self.document.push_user_prompt(prompt);
         self.index_block(id);
     }
@@ -116,6 +144,7 @@ impl Conversation {
             Said::Unknown => self.unsure = Some(id),
             Said::Reply => {
                 if self.asks.heard(id, content) {
+                    self.asked.extend(self.asks.of(id).cloned());
                     self.document.keep_turn_of(id);
                 }
             }
@@ -132,9 +161,16 @@ impl Conversation {
         asks
     }
 
-    pub fn dismiss(&mut self, ask: &super::asks::Ask) {
+    /// Take the last reply for one, though the transcript doesn't say so.
+    fn settle(&mut self) {
         self.asks = self.asks();
-        self.unsure = None;
+        if let Some(id) = self.unsure.take() {
+            self.asked.extend(self.asks.of(id).cloned());
+        }
+    }
+
+    pub fn dismiss(&mut self, ask: &Ask) {
+        self.settle();
         self.asks.dismiss(ask);
     }
 

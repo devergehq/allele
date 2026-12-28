@@ -330,6 +330,9 @@ impl ConversationPane {
     }
 
     pub fn show_panel(&mut self, shown: bool, cx: &App) {
+        if shown && !self.panel_shown {
+            self.panel_ui.opened();
+        }
         self.panel_shown = shown;
         self.watch_panel(cx);
     }
@@ -475,17 +478,12 @@ impl ConversationPane {
         }
         self.rich.update(cx, |rv, cx| {
             for event in events {
-                match event {
-                    TranscriptEvent::Rich(event) => rv.apply_event(event, cx),
-                    TranscriptEvent::Vitals(now) => rv.set_vitals(now, cx),
-                    TranscriptEvent::UserPrompt(prompt) => {
-                        // Nothing answers this one.
-                        let interrupted = prompt.text.starts_with(crate::interrupted::MARKER);
-                        rv.push_user_prompt(prompt, cx);
-                        if !interrupted {
-                            rv.show_awaiting(cx);
-                        }
-                    }
+                // Nothing answers an interruption.
+                let gets_a_reply = matches!(&event, TranscriptEvent::UserPrompt(prompt)
+                    if !prompt.text.starts_with(crate::interrupted::MARKER));
+                rv.add(event, cx);
+                if gets_a_reply {
+                    rv.show_awaiting(cx);
                 }
             }
         });
