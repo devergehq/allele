@@ -677,6 +677,87 @@ impl AppState {
         root
     }
 
+    /// "Add to another Mac…" in a project's menu, and the Macs to choose from
+    /// once it was clicked (DEV-2030). Nothing when no Mac is paired.
+    fn add_to_mac_items(&self, p_idx: usize, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        if self.remote.paired().is_empty() {
+            return Vec::new();
+        }
+        let Some(project_id) = self.projects.get(p_idx).map(|p| p.id.clone()) else {
+            return Vec::new();
+        };
+        let row = |id: SharedString, text: String, color: Hsla| {
+            div()
+                .id(id)
+                .px(px(14.0))
+                .py(px(6.0))
+                .text_size(px(12.0))
+                .text_color(color)
+                .child(text)
+        };
+        if !self.remote_ui.picking_host {
+            let item = row(
+                "project-ctx-add-to-mac".into(),
+                "Add to another Mac…".to_string(),
+                theme().text_primary,
+            )
+            .cursor_pointer()
+            .hover(|s| s.bg(theme().bg_hover))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this: &mut Self, _event, _window, cx| {
+                    cx.stop_propagation();
+                    this.remote_ui.picking_host = true;
+                    cx.notify();
+                }),
+            );
+            return vec![item.into_any_element()];
+        }
+        let hosts = self.connected_hosts();
+        if hosts.is_empty() {
+            let text = "No paired Mac is connected".to_string();
+            return vec![
+                row("project-ctx-no-mac".into(), text, theme().text_faint).into_any_element()
+            ];
+        }
+        hosts
+            .into_iter()
+            .enumerate()
+            .map(|(i, host)| {
+                let id = SharedString::from(format!("project-ctx-add-to-{i}"));
+                if !host.can_create {
+                    let text = format!("Add to {} (view only)", host.name);
+                    return row(id, text, theme().text_faint).into_any_element();
+                }
+                let project_id = project_id.clone();
+                row(id, format!("Add to {}", host.name), theme().text_primary)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme().bg_hover))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this: &mut Self, _event, _window, cx| {
+                            cx.stop_propagation();
+                            this.project_context_menu = None;
+                            let add = crate::remote_adds::RemoteAdd {
+                                peer: host.id,
+                                host_name: host.name.clone(),
+                                project_id: project_id.clone(),
+                                then: None,
+                            };
+                            this.pending_action = Some(
+                                SessionAction::Remote(
+                                    crate::remote_sessions::RemoteSessionAction::Add(add),
+                                )
+                                .into(),
+                            );
+                            cx.notify();
+                        }),
+                    )
+                    .into_any_element()
+            })
+            .collect()
+    }
+
     /// Floating right-click menu for a project header. Returns an empty
     /// `Div` when closed, so callers can attach unconditionally.
     fn render_project_context_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -788,6 +869,7 @@ impl AppState {
                         }),
                     ),
             )
+            .children(self.add_to_mac_items(p_idx, cx))
             .child(separator())
             .child(
                 menu_item("project-ctx-remove", "Remove Project…", theme().danger).on_mouse_down(

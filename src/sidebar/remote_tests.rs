@@ -514,20 +514,20 @@ fn a_starting_session_is_drawn_last_in_its_project(cx: &mut TestAppContext) {
             &[
                 "row-a",
                 "row-x",
-                "starting-here",
+                "Starting “here”…",
                 "row-b",
                 "machine-MacBook Pro",
-                "starting-elsewhere"
+                "Starting “elsewhere”…"
             ],
             cx
         ),
         [
             "row-a",
             "row-x",
-            "starting-here",
+            "Starting “here”…",
             "row-b",
             "machine-MacBook Pro",
-            "starting-elsewhere"
+            "Starting “elsewhere”…"
         ]
     );
 }

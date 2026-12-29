@@ -174,6 +174,7 @@ impl Host {
             .insert("s-1".into(), term.clone());
         let viewers = Viewers::default();
         let control = ControlContext {
+            project_adds: crate::project_adds::ProjectAdds::unavailable(),
             dispatch: Arc::new(Lists),
             host_name: HostName::new(Some("Studio".into()), || None),
             screens: screens.clone(),
@@ -225,10 +226,12 @@ const VIEW: PeerPermissions = PeerPermissions::NEW_PEER;
 const CONTROL: PeerPermissions = PeerPermissions {
     view: true,
     control: true,
+    add_projects: false,
 };
 const NOTHING: PeerPermissions = PeerPermissions {
     view: false,
     control: false,
+    add_projects: false,
 };
 
 async fn read(stream: &mut PeerStream) -> Frame {

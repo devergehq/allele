@@ -14,7 +14,7 @@ use super::transport::PeerId;
 /// What a paired machine may do on this one.
 ///
 /// `view` is status and screen; `control` is input, create, interrupt and
-/// discard. A newly paired machine gets [`PeerPermissions::NEW_PEER`]: view
+/// discard; `add_projects` is adding a project. A newly paired machine gets [`PeerPermissions::NEW_PEER`]: view
 /// only. `control` is granted by a separate, explicit toggle on this machine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PeerPermissions {
@@ -24,6 +24,12 @@ pub struct PeerPermissions {
     /// the field fails closed.
     #[serde(default)]
     pub control: bool,
+    /// Add projects to this machine (DEV-2030). Counts only together with
+    /// `control`, and is a switch of its own because a project's commands run
+    /// here. Absent, and so off, for every Mac paired before it existed.
+    /// Left out while off, so what an older Allele reads does not change.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub add_projects: bool,
 }
 
 impl PeerPermissions {
@@ -31,7 +37,12 @@ impl PeerPermissions {
     pub const NEW_PEER: Self = Self {
         view: true,
         control: false,
+        add_projects: false,
     };
+
+    pub fn may_add_projects(self) -> bool {
+        self.control && self.add_projects
+    }
 }
 
 /// One machine this one trusts.

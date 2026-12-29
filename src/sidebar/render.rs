@@ -815,6 +815,7 @@ pub(crate) fn build_sidebar_items(
                         this.session_context_menu = None;
                         this.remote_ui.menu = None;
                         this.project_context_menu = Some((p_idx, event.position));
+                        this.remote_ui.picking_host = false;
                         cx.notify();
                     },
                 ),

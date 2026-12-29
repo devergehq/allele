@@ -14,6 +14,12 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 Changes on `master` awaiting the next tagged release.
 
 ### Added
+- **Add a project to another Mac** (DEV-2030). Right-click a project and choose "Add to
+  another Mac…", or pick a Mac in New Session that doesn't have the project yet: it clones
+  the repository, and then the session starts. The other Mac signs in to the repository by
+  itself, over SSH or HTTPS, and the sidebar shows how far the clone is. Turn it on for each
+  paired Mac with "Add projects" under Settings → Machines, on the Mac that gets the
+  project. It is off until you do. The folder for these projects is a setting there too.
 - **Build folders left behind are removed once a day** (DEV-1903): those in cargo's
   one-folder-per-workspace layout whose session or scratch copy is gone, and that did not
   change for a day. Settings → Sessions shows how many went and how much space that gave
@@ -24,7 +30,14 @@ Changes on `master` awaiting the next tagged release.
   sessions started by other sessions and those carrying on after a restart wait; *Start them
   anyway* lets them go. You can always start one yourself, and Allele ends no program.
 
+### Changed
+- New Session no longer picks an unrelated project when the chosen Mac doesn't have this one
+  (DEV-2030).
+
 ### Fixed
+- **A paired Mac notices at once what it may do** (DEV-2030). Turning on control for a Mac
+  that was already connected had no effect there until it connected again: "Add to another
+  Mac…" and New Session kept saying "view only".
 - **A working session no longer uses most of a CPU core** (DEV-2081). The pulsing status
   dots and the turning marks redrew the whole window on every display frame. They now move
   eight times a second, and not at all while the window is covered or hidden. A redraw also

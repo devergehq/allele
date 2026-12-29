@@ -47,6 +47,8 @@ pub mod files;
 pub mod follow;
 mod follow_tests;
 // Test-only: the file gates itself with `#![cfg(test)]`.
+mod project_add_tests;
+// Test-only: the file gates itself with `#![cfg(test)]`.
 mod control_tests;
 pub mod endpoint;
 pub mod identity;

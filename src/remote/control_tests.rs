@@ -109,6 +109,7 @@ impl Host {
         let registry = PeerRegistry::load(Arc::new(InMemoryPeersRepository::default()));
         let pairing = Arc::new(HostPairing::default());
         let control = ControlContext {
+            project_adds: crate::project_adds::ProjectAdds::unavailable(),
             dispatch,
             host_name: HostName::new(Some("Studio".into()), || None),
             status_feed: crate::status_feed::StatusFeed::new(),
@@ -153,6 +154,7 @@ const VIEW: PeerPermissions = PeerPermissions::NEW_PEER;
 const CONTROL: PeerPermissions = PeerPermissions {
     view: true,
     control: true,
+    add_projects: false,
 };
 
 async fn read(stream: &mut PeerStream) -> Frame {
@@ -179,11 +181,21 @@ async fn hello(conn: &Arc<dyn PeerConnection>, protocol: u32) -> (PeerStream, Fr
     (stream, reply)
 }
 
+/// The next frame that is not the host saying what the peer may do now.
+async fn read_answer(stream: &mut PeerStream) -> Frame {
+    loop {
+        match read(stream).await {
+            Frame::Hello { .. } => {}
+            other => return other,
+        }
+    }
+}
+
 async fn call(stream: &mut PeerStream, id: u64, op: Request) -> Response {
     write_frame(&mut stream.send, &Frame::Request { id, op })
         .await
         .unwrap();
-    match read(stream).await {
+    match read_answer(stream).await {
         Frame::Response { id: got, result } => {
             assert_eq!(got, id, "the answer names its request");
             result
@@ -293,6 +305,7 @@ async fn a_control_only_peer_cannot_list() {
             PeerPermissions {
                 view: false,
                 control: true,
+                add_projects: false,
             },
         )
         .await;
@@ -591,7 +604,7 @@ async fn revoking_control_stops_a_create_still_waiting_for_a_slot() {
 
     let mut denied = Vec::new();
     for _ in 0..=max {
-        if let Frame::Response { id, result } = read(&mut stream).await {
+        if let Frame::Response { id, result } = read_answer(&mut stream).await {
             if is_denied(&result) {
                 denied.push(id);
             }

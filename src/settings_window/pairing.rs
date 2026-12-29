@@ -213,10 +213,54 @@ fn peer_row(
                 .child(access)
                 .child(remove),
         );
+    let mut body = div().flex().flex_col().gap(px(6.0));
+    // Only means something together with control, so it shows with it.
+    if control {
+        body = body.child(add_projects_switch(
+            i,
+            id,
+            peer.permissions.add_projects,
+            cx,
+        ));
+    }
     if editing {
-        row = row.body(tag_editor(section, id, cx));
+        body = body.child(tag_editor(section, id, cx));
+    }
+    if control || editing {
+        row = row.body(body);
     }
     row.into_any_element()
+}
+
+/// Whether a Mac that has control may also add projects here (DEV-2030).
+fn add_projects_switch(
+    i: usize,
+    peer: PeerId,
+    on: bool,
+    cx: &mut Context<SettingsWindowState>,
+) -> Div {
+    row()
+        .child(switch(
+            SharedString::from(format!("peer-add-projects-{i}")),
+            on,
+            cx.listener(move |this, _, _, cx| {
+                this.push_settings(
+                    SettingsAction::SetPeerAddProjects { peer, allowed: !on },
+                    cx,
+                );
+            }),
+        ))
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.0))
+                .text_size(px(11.0))
+                .text_color(theme().text_secondary)
+                .child(
+                    "Add projects. It can have this Mac clone a repository, and a cloned \
+                     project can run its own commands here.",
+                ),
+        )
 }
 
 /// Choose the letters and colour that mark a Mac's sessions in the sidebar.

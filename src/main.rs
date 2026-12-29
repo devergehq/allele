@@ -51,8 +51,10 @@ mod pending_actions;
 mod platform;
 mod proc;
 mod project;
+mod project_adds;
 mod reader;
 mod remote;
+mod remote_adds;
 mod remote_attention;
 mod remote_browser;
 mod remote_conversation;
@@ -1171,6 +1173,12 @@ impl AppState {
                     new_session_modal::NewSessionModalEvent::CreateRemote(create) => {
                         this.new_session_modal = None;
                         let action = remote_sessions::RemoteSessionAction::Create(create.clone());
+                        this.pending_action = Some(SessionAction::Remote(action).into());
+                        cx.notify();
+                    }
+                    new_session_modal::NewSessionModalEvent::AddRemote(add) => {
+                        this.new_session_modal = None;
+                        let action = remote_sessions::RemoteSessionAction::Add(add.clone());
                         this.pending_action = Some(SessionAction::Remote(action).into());
                         cx.notify();
                     }

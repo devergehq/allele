@@ -17,6 +17,7 @@
 //! | criterion | test |
 //! | -- | -- |
 //! | the client learns its grant from the host's hello | `the_client_learns_its_grant_from_the_hosts_hello` |
+//! | a changed grant reaches it without a reconnect | `a_changed_grant_reaches_the_client_at_once` |
 //! | an op reaches the host and its answer comes back | `an_op_reaches_the_host_and_its_answer_comes_back` |
 //! | the host's grant check reaches the client as an answer | `a_create_without_control_is_answered_permission_denied` |
 //! | no live stream: unreachable, at once | `an_op_for_a_host_with_no_stream_is_unreachable` |
@@ -110,6 +111,17 @@ impl Mac {
         allow: bool,
         dispatch: Arc<dyn RemoteDispatch>,
     ) -> Self {
+        let adds = crate::project_adds::ProjectAdds::unavailable();
+        Self::start_adding(net, name, allow, dispatch, adds).await
+    }
+
+    pub(super) async fn start_adding(
+        net: &Arc<MemNet>,
+        name: &str,
+        allow: bool,
+        dispatch: Arc<dyn RemoteDispatch>,
+        project_adds: crate::project_adds::ProjectAdds,
+    ) -> Self {
         let binder = Arc::new(MemBinder {
             net: Arc::clone(net),
             made: Mutex::default(),
@@ -121,6 +133,7 @@ impl Mac {
             ..Default::default()
         };
         let control = ControlContext {
+            project_adds,
             dispatch,
             host_name: HostName::new(Some(name.into()), || None),
             status_feed: feed.clone(),
@@ -188,7 +201,7 @@ fn host_state(laptop: &Mac, desk: &Mac) -> Option<RemoteHostState> {
 }
 
 /// Wait up to 5 s for `cond` on the laptop's view of the desk.
-async fn until(laptop: &Mac, desk: &Mac, cond: impl Fn(&RemoteHostState) -> bool) {
+pub(super) async fn until(laptop: &Mac, desk: &Mac, cond: impl Fn(&RemoteHostState) -> bool) {
     let waited = timeout(Duration::from_secs(5), async {
         loop {
             if host_state(laptop, desk).is_some_and(|h| cond(&h)) {
@@ -424,6 +437,7 @@ async fn raw_host(
         Arc::new(HostPairing::default()),
         Arc::new(AtomicBool::new(true)),
         ControlContext {
+            project_adds: crate::project_adds::ProjectAdds::unavailable(),
             dispatch: Arc::new(Unavailable),
             host_name: HostName::new(Some("Desk".into()), || None),
             status_feed: feed.clone(),
@@ -532,6 +546,7 @@ async fn a_peer_without_view_is_refused_the_feed() {
     let no_view = PeerPermissions {
         view: false,
         control: false,
+        add_projects: false,
     };
     let (_feed, _registry, mut stream, conn) = raw_host(&net, no_view).await;
     assert!(matches!(
@@ -665,6 +680,48 @@ async fn the_client_learns_its_grant_from_the_hosts_hello() {
     );
 }
 
+/// The user turns on control on the desk while the laptop is connected, as
+/// Settings → Machines asks them to.
+#[tokio::test]
+async fn a_changed_grant_reaches_the_client_at_once() {
+    let net = MemNet::new();
+    let (desk, laptop) = desk_and_laptop(&net).await;
+    until(&laptop, &desk, |h| {
+        h.reachability() == Reachability::Connected
+    })
+    .await;
+    let mut redraws = laptop.svc.hosts().subscribe_changes();
+    let connections = desk.accepted().len();
+    let id = laptop.id;
+    type Change<'a> = &'a dyn Fn();
+    let steps: [(Change, (bool, bool)); 4] = [
+        (&|| desk.svc.set_control(id, true).unwrap(), (true, false)),
+        (
+            &|| desk.svc.set_add_projects(id, true).unwrap(),
+            (true, true),
+        ),
+        (
+            &|| desk.svc.set_add_projects(id, false).unwrap(),
+            (true, false),
+        ),
+        (&|| desk.svc.set_control(id, false).unwrap(), (false, false)),
+    ];
+    for (change, want) in steps {
+        change();
+        let there = timeout(Duration::from_secs(5), async {
+            loop {
+                let grant = laptop.svc.hosts().grant(desk.id).expect("greeted");
+                if (grant.control, grant.may_add_projects()) == want {
+                    return;
+                }
+                redraws.changed().await.unwrap();
+            }
+        });
+        assert!(there.await.is_ok(), "the laptop never heard of {want:?}");
+    }
+    assert_eq!(desk.accepted().len(), connections, "without a reconnect");
+}
+
 #[tokio::test]
 async fn an_op_reaches_the_host_and_its_answer_comes_back() {
     let net = MemNet::new();
@@ -758,6 +815,7 @@ async fn an_op_for_a_host_that_refused_the_feed_is_unreachable() {
     no_view.permissions = PeerPermissions {
         view: false,
         control: true,
+        add_projects: false,
     };
     desk.svc.registry().add_paired(no_view).unwrap();
     laptop.trust(&desk, "Desk");

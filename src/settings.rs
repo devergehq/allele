@@ -539,6 +539,45 @@ pub struct RemoteSettings {
     /// still works while it is off.
     #[serde(default)]
     pub allow_connections: bool,
+    /// Where projects that a paired Mac adds here are cloned to (DEV-2030).
+    /// `None` means [`Self::DEFAULT_PROJECTS_FOLDER`] in the home folder, or
+    /// in this Allele's own root when it runs in one. Only
+    /// this Mac decides it; a request can't name a folder.
+    #[serde(default)]
+    pub projects_folder: Option<std::path::PathBuf>,
+}
+
+impl RemoteSettings {
+    pub const DEFAULT_PROJECTS_FOLDER: &'static str = "Projects";
+
+    /// The folder a person typed: blank for the default, `~` for the home
+    /// folder. `Err` is why it can't be used.
+    pub fn parse_projects_folder(
+        typed: &str,
+    ) -> std::result::Result<Option<std::path::PathBuf>, &'static str> {
+        let typed = typed.trim();
+        if typed.is_empty() {
+            return Ok(None);
+        }
+        let folder = match typed.strip_prefix('~') {
+            Some(rest) if rest.is_empty() || rest.starts_with('/') => dirs::home_dir()
+                .ok_or("there is no home folder")?
+                .join(rest.trim_start_matches('/')),
+            _ => std::path::PathBuf::from(typed),
+        };
+        folder
+            .is_absolute()
+            .then_some(Some(folder))
+            .ok_or("Enter a full path, such as ~/Projects")
+    }
+
+    /// The folder in use. `None` when there is no home folder to put the
+    /// default in.
+    pub fn resolved_projects_folder(&self) -> Option<std::path::PathBuf> {
+        self.projects_folder
+            .clone()
+            .or_else(|| Some(crate::paths::root()?.join(Self::DEFAULT_PROJECTS_FOLDER)))
+    }
 }
 
 /// Session-sync store configuration. All plain strings — no credentials are

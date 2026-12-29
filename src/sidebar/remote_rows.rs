@@ -428,12 +428,12 @@ pub(super) fn render_starting_row(starting: &Starting, machine: &MachineView) ->
                 .whitespace_nowrap()
                 .text_size(px(12.0))
                 .text_color(theme().text_faint)
-                .child(format!("Starting \u{201c}{}\u{201d}…", starting.label)),
+                .child(starting.text.clone()),
         )
         .child(tag_chip(&machine.tag, machine.is_stale()))
         .debug_selector({
-            let label = starting.label.clone();
-            move || drawn_as(format!("starting-{label}"))
+            let text = starting.text.clone();
+            move || drawn_as(text.clone())
         })
         .into_any_element()
 }

@@ -177,13 +177,26 @@ impl PeerRegistry {
     /// Grant or withdraw `control`. Takes effect on open connections at once,
     /// because permissions are read live.
     pub fn set_control(&self, id: PeerId, allowed: bool) -> Result<()> {
+        self.change_permissions(id, |p| p.control = allowed)
+    }
+
+    /// Let `id` add projects here, or stop it. Read live, as `control` is.
+    pub fn set_add_projects(&self, id: PeerId, allowed: bool) -> Result<()> {
+        self.change_permissions(id, |p| p.add_projects = allowed)
+    }
+
+    fn change_permissions(
+        &self,
+        id: PeerId,
+        change: impl FnOnce(&mut PeerPermissions),
+    ) -> Result<()> {
         let mut inner = self.lock();
         let mut peers = inner.peers.clone();
         let peer = peers
             .iter_mut()
             .find(|p| p.id == id)
             .ok_or_else(|| AlleleError::Remote(format!("{} is not paired", id.short())))?;
-        peer.permissions.control = allowed;
+        change(&mut peer.permissions);
         self.commit(&mut inner, peers)?;
         drop(inner);
         self.bump();

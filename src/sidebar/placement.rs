@@ -35,11 +35,11 @@ pub(crate) struct Placed {
     pub session: RemoteSessionView,
 }
 
-/// A session being created on a paired Mac.
+/// A session, or the project itself, being created on a paired Mac.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Starting {
     pub machine: usize,
-    pub label: String,
+    pub text: String,
 }
 
 /// One row of a project, as an index into where its session is held.
@@ -179,7 +179,7 @@ pub(crate) fn place(
         };
         let row = Starting {
             machine,
-            label: s.label.clone(),
+            text: s.text.clone(),
         };
         match find(&s.project) {
             Some(at) => starting_here[at].push(row),

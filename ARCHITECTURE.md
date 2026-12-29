@@ -94,6 +94,7 @@ src/
 ├── pending_actions.rs      # dispatch_pending_action + 8 family handlers
 ├── session_ops.rs          # add/resume/close/remove/navigate session + config
 ├── hook_events.rs          # apply_hook_event + trigger_auto_naming
+├── project_adds/           # adding a project because a paired Mac asked (DEV-2030)
 ├── remote/                 # multi-machine transport (DEV-1159)
 │   ├── identity.rs         # per-data-root secret key (Keychain) + machine name
 │   ├── transport.rs        # PeerTransport / PeerConnection seam, PeerId, config
@@ -872,6 +873,14 @@ than proceeded with. A prompt nobody can answer is a hang, and a hang is
 the failure this whole surface exists to avoid — see
 `ErrorCode::AlleleNotRunning`, which allele can never send because a
 refused `connect()` is what makes "not running" legible.
+
+**Adding a project is not for agents** (DEV-2030). `projects_add` is refused on
+`control.sock`. A paired Mac's reaches `remote::control`, which needs `control`
+and `add_projects` for that peer and hands it to `project_adds`, never to the
+dispatch handler. The request says which repository, and never a folder or how to
+sign in. One clone runs per repository, on its own thread: a second request, or
+the first one after a lost connection, follows it. It is cloned into a temporary
+folder and renamed when complete.
 
 The same holds for **paired machines** (DEV-1161). `remote::control` hands a
 peer's request to the very drain `control.sock` feeds, so it meets the same
