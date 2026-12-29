@@ -182,7 +182,45 @@ fn clone_top_level(source: &Path, dest: &Path, exclude: &[String]) -> crate::err
 /// Clone `src` to `dst` without following links. A subtree within the
 /// chunk budget is one `clonefile(2)` call; a larger directory is
 /// recreated and its children cloned one by one.
+///
+/// Walks with an explicit list, as [`remove_paced`] does and for the same
+/// reason: a call per level can overflow a small thread's stack.
 fn clone_chunked(src: &Path, dst: &Path, pacer: &mut Pacer) -> crate::errors::Result<()> {
+    if clone_within_budget(src, dst, pacer)? {
+        return Ok(());
+    }
+    // Directories over the budget: source, destination, and whether the
+    // destination has been filled.
+    let mut todo = vec![(src.to_path_buf(), dst.to_path_buf(), false)];
+    while let Some((src, dst, filled)) = todo.pop() {
+        // Created with default permissions and given the source's only once
+        // filled: a read-only source directory (e.g. Go's module cache) would
+        // otherwise refuse its own children.
+        if filled {
+            copy_permissions(&src, &dst)?;
+            continue;
+        }
+        fs::create_dir(&dst)?;
+        pacer.account(1);
+        let entries = fs::read_dir(&src)
+            .map_err(|e| AlleleError::Clone(format!("cannot read {}: {e}", src.display())))?;
+        // Below its children in the list, so it comes up again after them.
+        todo.push((src, dst.clone(), true));
+        for entry in entries {
+            let entry = entry.map_err(|e| AlleleError::Clone(format!("read_dir error: {e}")))?;
+            let (from, to) = (entry.path(), dst.join(entry.file_name()));
+            if !clone_within_budget(&from, &to, pacer)? {
+                todo.push((from, to, false));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Clone `src` to `dst` in one `clonefile(2)` call if it is a file, a link or
+/// a subtree within the chunk budget. Returns false, having done nothing, for
+/// a directory over the budget.
+fn clone_within_budget(src: &Path, dst: &Path, pacer: &mut Pacer) -> crate::errors::Result<bool> {
     let is_dir = fs::symlink_metadata(src)
         .map_err(|e| AlleleError::Clone(format!("cannot stat {}: {e}", src.display())))?
         .is_dir();
@@ -192,24 +230,12 @@ fn clone_chunked(src: &Path, dst: &Path, pacer: &mut Pacer) -> crate::errors::Re
     } else {
         0
     };
-    if count <= CLONE_CHUNK_ENTRIES {
-        clonefile_path(src, dst, CLONE_NOFOLLOW)?;
-        pacer.account(count + 1);
-        return Ok(());
+    if count > CLONE_CHUNK_ENTRIES {
+        return Ok(false);
     }
-
-    // Created with default permissions and given the source's only once
-    // filled: a read-only source directory (e.g. Go's module cache) would
-    // otherwise refuse its own children.
-    fs::create_dir(dst)?;
-    pacer.account(1);
-    let entries = fs::read_dir(src)
-        .map_err(|e| AlleleError::Clone(format!("cannot read {}: {e}", src.display())))?;
-    for entry in entries {
-        let entry = entry.map_err(|e| AlleleError::Clone(format!("read_dir error: {e}")))?;
-        clone_chunked(&entry.path(), &dst.join(entry.file_name()), pacer)?;
-    }
-    copy_permissions(src, dst)
+    clonefile_path(src, dst, CLONE_NOFOLLOW)?;
+    pacer.account(count + 1);
+    Ok(true)
 }
 
 /// Number of entries beneath `dir`, not following links. Stops counting
@@ -255,30 +281,45 @@ pub fn remove_tree_paced(path: &Path) -> std::io::Result<()> {
     remove_paced(path, &mut pacer)
 }
 
+/// Walks with an explicit list, not a call per level: the depth of the tree is
+/// not ours to choose, and 235 levels filled a background thread's 544 KB
+/// stack, which ends the whole app (DEV-2168).
 fn remove_paced(path: &Path, pacer: &mut Pacer) -> std::io::Result<()> {
-    let meta = fs::symlink_metadata(path)?;
-    if !meta.is_dir() {
-        fs::remove_file(path)?;
-        pacer.account(1);
-        return Ok(());
-    }
-    // A read-only directory (e.g. Go's module cache) refuses unlinks of its
-    // children until its owner can write to it.
-    let mode = meta.permissions().mode();
-    if mode & 0o700 != 0o700 {
-        fs::set_permissions(path, fs::Permissions::from_mode(mode | 0o700))?;
-    }
-    for entry in fs::read_dir(path)? {
-        let entry = entry?;
-        if entry.file_type()?.is_dir() {
-            remove_paced(&entry.path(), pacer)?;
-        } else {
-            fs::remove_file(entry.path())?;
+    // Paths still to remove, and whether a directory has been emptied.
+    let mut todo = vec![(path.to_path_buf(), false)];
+    while let Some((path, emptied)) = todo.pop() {
+        if emptied {
+            fs::remove_dir(&path)?;
             pacer.account(1);
+            continue;
+        }
+        // Looked at again here, not trusted from the listing: a directory
+        // replaced by a link since then is unlinked, never followed.
+        let meta = fs::symlink_metadata(&path)?;
+        if !meta.is_dir() {
+            fs::remove_file(&path)?;
+            pacer.account(1);
+            continue;
+        }
+        // A read-only directory (e.g. Go's module cache) refuses unlinks of its
+        // children until its owner can write to it.
+        let mode = meta.permissions().mode();
+        if mode & 0o700 != 0o700 {
+            fs::set_permissions(&path, fs::Permissions::from_mode(mode | 0o700))?;
+        }
+        let entries = fs::read_dir(&path)?;
+        // Below its children in the list, so it comes up again after them.
+        todo.push((path, true));
+        for entry in entries {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() {
+                todo.push((entry.path(), false));
+            } else {
+                fs::remove_file(entry.path())?;
+                pacer.account(1);
+            }
         }
     }
-    fs::remove_dir(path)?;
-    pacer.account(1);
     Ok(())
 }
 
@@ -874,6 +915,156 @@ mod tests {
         assert!(!doomed.exists());
         assert!(keep.join("precious").exists());
         remove_tree_paced(&base).unwrap();
+    }
+
+    // ── Trees nested deeper than a small stack allows (DEV-2168) ──────
+
+    /// Levels in the folder that crashed Allele.
+    const DEEP_LEVELS: usize = 400;
+    /// A little less than the 544 KB of the thread that overflowed.
+    const SMALL_STACK: usize = 512 * 1024;
+    /// Tells the re-run test binary which [`DeepTree`] to work on.
+    const DEEP_ENV: &str = "ALLELE_DEV2168_BASE";
+
+    /// A folder holding `src`, nested many levels deep. Dropping it
+    /// deletes it with `rm`, not with the code under test: a deep folder
+    /// left behind is what crashed the app.
+    struct DeepTree(PathBuf);
+
+    impl DeepTree {
+        fn new(tag: &str, levels: usize, files_at_the_bottom: usize) -> Self {
+            let tree = Self(unique_tmp(tag));
+            let mut dir = tree.0.join("src");
+            fs::create_dir(&dir).unwrap();
+            for _ in 0..levels {
+                dir.push("d");
+                fs::create_dir(&dir).unwrap();
+            }
+            for i in 0..files_at_the_bottom {
+                fs::write(dir.join(format!("f{i}")), b"x").unwrap();
+            }
+            tree
+        }
+
+        /// Run the ignored test `name` on this tree in a process of its own.
+        /// A stack overflow aborts the whole process, so in this one it would
+        /// end every other test, and skip the clean-up too.
+        fn run_alone(&self, name: &str) {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    &format!("clone::tests::{name}"),
+                    "--exact",
+                    "--ignored",
+                    "--nocapture",
+                ])
+                .env(DEEP_ENV, &self.0)
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            // A filter that matched nothing also exits 0; make sure it ran.
+            assert!(
+                out.status.success() && stdout.contains("1 passed"),
+                "{}\n{stdout}\n{}",
+                out.status,
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+    }
+
+    impl Drop for DeepTree {
+        fn drop(&mut self) {
+            let _ = std::process::Command::new("/bin/rm")
+                .arg("-rf")
+                .arg(&self.0)
+                .status();
+        }
+    }
+
+    /// Run `work` on the [`DeepTree`] named by [`DEEP_ENV`], on a thread with
+    /// a small stack. Does nothing when the test was started by hand.
+    fn on_a_small_stack(stack: usize, work: fn(&Path)) {
+        let Some(base) = std::env::var_os(DEEP_ENV) else {
+            return;
+        };
+        std::thread::Builder::new()
+            .stack_size(stack)
+            .spawn(move || work(Path::new(&base)))
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[test]
+    fn a_deeply_nested_tree_is_removed_on_a_small_stack() {
+        let tree = DeepTree::new("deep-remove", DEEP_LEVELS, 1);
+        tree.run_alone("remove_deep_tree_in_isolation");
+        assert!(!tree.0.join("src").exists());
+    }
+
+    #[test]
+    #[ignore = "run in its own process by a_deeply_nested_tree_is_removed_on_a_small_stack"]
+    fn remove_deep_tree_in_isolation() {
+        on_a_small_stack(SMALL_STACK, |base| {
+            remove_tree_paced(&base.join("src")).unwrap()
+        });
+    }
+
+    #[test]
+    fn a_deeply_nested_tree_is_cloned_on_a_small_stack() {
+        // Over the budget at the bottom, so no level is cloned in one call.
+        // Every level counts what is below it, so this uses a quarter of the
+        // levels, and of the stack, to stay quick.
+        let (levels, files) = (DEEP_LEVELS / 4, CLONE_CHUNK_ENTRIES + 1);
+        let tree = DeepTree::new("deep-clone", levels, files);
+        tree.run_alone("clone_deep_tree_in_isolation");
+        assert_eq!(
+            count_entries_up_to(&tree.0.join("dst"), usize::MAX - 1),
+            levels + files
+        );
+    }
+
+    #[test]
+    #[ignore = "run in its own process by a_deeply_nested_tree_is_cloned_on_a_small_stack"]
+    fn clone_deep_tree_in_isolation() {
+        on_a_small_stack(SMALL_STACK / 4, |base| {
+            clone_chunked(&base.join("src"), &base.join("dst"), &mut Pacer::new()).unwrap()
+        });
+    }
+
+    #[test]
+    fn a_deeply_nested_tree_is_stripped_on_a_small_stack() {
+        let tree = DeepTree::new("deep-strip", DEEP_LEVELS, 1);
+        tree.run_alone("strip_deep_tree_in_isolation");
+        // Only the directory with the name is gone; the deep tree stays.
+        assert_eq!(
+            count_entries_up_to(&tree.0.join("src"), usize::MAX - 1),
+            DEEP_LEVELS + 1
+        );
+        assert!(!tree.0.join("doomed").exists());
+    }
+
+    #[test]
+    #[ignore = "run in its own process by a_deeply_nested_tree_is_stripped_on_a_small_stack"]
+    fn strip_deep_tree_in_isolation() {
+        on_a_small_stack(SMALL_STACK, |base| {
+            fs::create_dir(base.join("doomed")).unwrap();
+            archive_trash::remove_dirs_named(base, "doomed");
+        });
+    }
+
+    #[test]
+    fn paced_removal_empties_read_only_directories() {
+        let base = unique_tmp("paced-read-only");
+        let inner = base.join("doomed/outer/inner");
+        fs::create_dir_all(&inner).unwrap();
+        fs::write(inner.join("f"), b"f").unwrap();
+        for dir in [inner.as_path(), inner.parent().unwrap()] {
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o555)).unwrap();
+        }
+
+        remove_tree_paced(&base).unwrap();
+
+        assert!(!base.exists());
     }
 
     #[test]

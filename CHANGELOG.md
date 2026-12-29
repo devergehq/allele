@@ -41,6 +41,10 @@ Changes on `master` awaiting the next tagged release.
   (DEV-2030).
 
 ### Fixed
+- **Deleting a deeply nested folder no longer crashes Allele** (DEV-2168). Deleting an
+  archive whose scratch folder held a few hundred folders inside each other ended the whole
+  app. Copying such a folder for a new session, or discarding a session that held one,
+  could do the same, and is fixed too.
 - **A paired Mac notices at once what it may do** (DEV-2030). Turning on control for a Mac
   that was already connected had no effect there until it connected again: "Add to another
   Mac…" and New Session kept saying "view only".
