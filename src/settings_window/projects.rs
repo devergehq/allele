@@ -46,6 +46,7 @@ const PROJECT_OWN: SettingSpec = SettingSpec {
         "allele.json",
         "startup",
         "shutdown",
+        "ready",
     ],
 };
 
@@ -328,6 +329,7 @@ fn own_settings_count(s: &crate::settings::ProjectSettings) -> usize {
         !s.terminals.is_empty(),
         s.startup.is_some(),
         s.shutdown.is_some(),
+        s.ready.is_some(),
         !s.env.is_empty(),
         !s.path_prepend.is_empty(),
         !s.session_cleanup_paths.is_empty(),
@@ -348,6 +350,7 @@ fn locked_count(c: &crate::config::ProjectConfig) -> usize {
         c.agent.is_some(),
         c.startup.is_some(),
         c.shutdown.is_some(),
+        c.ready.is_some(),
         !c.env.is_empty(),
         !c.path_prepend.is_empty(),
     ]

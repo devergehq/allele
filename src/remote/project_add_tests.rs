@@ -34,7 +34,8 @@ const WAIT: Duration = Duration::from_secs(20);
 /// A desk that `world` answers for, and a laptop that follows it.
 async fn desk_and_laptop(net: &Arc<MemNet>, world: &World) -> (Mac, Mac) {
     let adds = world.adds.clone();
-    let desk = Mac::start_adding(net, "Desk", true, Arc::new(Unavailable), adds).await;
+    let checks = crate::ready::ReadyChecks::unavailable();
+    let desk = Mac::start_hosting(net, "Desk", true, Arc::new(Unavailable), adds, checks).await;
     let laptop = Mac::start(net, "Laptop", false).await;
     desk.trust(&laptop, "Laptop");
     laptop.trust(&desk, "Desk");

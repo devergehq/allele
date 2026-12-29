@@ -48,6 +48,7 @@ impl FakeHost {
                 source_path: path.display().to_string(),
                 session_count: 0,
                 git_remote: git_remote.map(Into::into),
+                readiness: None,
             },
             source_path: path.to_path_buf(),
             prefs: RepoPrefs::default(),

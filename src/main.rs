@@ -53,11 +53,13 @@ mod proc;
 mod project;
 mod project_adds;
 mod reader;
+mod ready;
 mod remote;
 mod remote_adds;
 mod remote_attention;
 mod remote_browser;
 mod remote_conversation;
+mod remote_ready;
 mod remote_sessions;
 mod remote_tab;
 mod render;
@@ -1664,6 +1666,7 @@ impl AppState {
         // Remove the project from the list immediately. The terminal entities
         // are dropped, which kills the PTYs.
         let project = self.projects.remove(project_idx);
+        crate::ready::forget_output(&project.id);
 
         // Collect all clone paths for background deletion
         let clone_paths: Vec<PathBuf> = project

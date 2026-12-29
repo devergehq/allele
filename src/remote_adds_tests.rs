@@ -28,6 +28,24 @@ fn ask(dir: &Path) -> Result<AddProject, String> {
 }
 
 /// R-9: no credential, no environment and no folder of this Mac.
+/// After an add: what is wrong is said, and nothing else is.
+#[test]
+fn only_a_problem_is_said_after_an_add() {
+    let found = |reason: Option<&str>| {
+        Ok(Some(crate::ready::Readiness {
+            ready: reason.is_none(),
+            reason: reason.map(Into::into),
+            checked_at_ms: 1,
+        }))
+    };
+    assert_eq!(added_problem("app", "Desk", &Ok(None)), None);
+    assert_eq!(added_problem("app", "Desk", &found(None)), None);
+    let why = added_problem("app", "Desk", &found(Some("no .env"))).expect("said");
+    assert!(why.contains("not ready on Desk: no .env"), "{why}");
+    let why = added_problem("app", "Desk", &Err("Desk timed out.".into())).expect("said");
+    assert!(why.contains("couldn't be checked"), "{why}");
+}
+
 #[test]
 fn only_the_repository_its_name_and_base_branch_are_sent() {
     let dir = tempfile::tempdir().unwrap();

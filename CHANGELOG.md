@@ -20,6 +20,12 @@ Changes on `master` awaiting the next tagged release.
   itself, over SSH or HTTPS, and the sidebar shows how far the clone is. Turn it on for each
   paired Mac with "Add projects" under Settings → Machines, on the Mac that gets the
   project. It is off until you do. The folder for these projects is a setting there too.
+- **A project can say whether a Mac is ready for it** (DEV-2031). Set a "Ready check"
+  command in the project's settings, or `ready` in its `allele.json`. Exit code 0 means
+  ready; otherwise the last line it prints is the reason, such as "no .env file". It runs
+  after a project is added from another Mac, and when you ask: from the project's menu, its
+  settings, or New Session for a paired Mac. Both Macs show the reason. You can still start
+  a session there. The command's full output stays on the Mac that ran it.
 - **Build folders left behind are removed once a day** (DEV-1903): those in cargo's
   one-folder-per-workspace layout whose session or scratch copy is gone, and that did not
   change for a day. Settings → Sessions shows how many went and how much space that gave

@@ -364,6 +364,12 @@ pub fn project_scripts_dir(project_name: &str) -> Option<PathBuf> {
     allele_dir().map(|d| d.join("projects").join(project_name).join("scripts"))
 }
 
+/// `<root>/.allele/ready` — what each project's last ready check said
+/// (DEV-2031).
+pub fn ready_output_dir() -> Option<PathBuf> {
+    allele_dir().map(|d| d.join("ready"))
+}
+
 /// `<root>/.allele/browsers` — removed at startup; kept only so the stale
 /// sweep can find it.
 pub fn legacy_browsers_dir() -> Option<PathBuf> {

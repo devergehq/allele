@@ -95,6 +95,7 @@ src/
 ├── session_ops.rs          # add/resume/close/remove/navigate session + config
 ├── hook_events.rs          # apply_hook_event + trigger_auto_naming
 ├── project_adds/           # adding a project because a paired Mac asked (DEV-2030)
+├── ready/                  # a project's own check whether this Mac can work on it (DEV-2031)
 ├── remote/                 # multi-machine transport (DEV-1159)
 │   ├── identity.rs         # per-data-root secret key (Keychain) + machine name
 │   ├── transport.rs        # PeerTransport / PeerConnection seam, PeerId, config
@@ -881,6 +882,12 @@ dispatch handler. The request says which repository, and never a folder or how t
 sign in. One clone runs per repository, on its own thread: a second request, or
 the first one after a lost connection, follows it. It is cloned into a temporary
 folder and renamed when complete.
+
+**A ready check runs outside any session** (DEV-2031), so `projects_check` is refused
+on `control.sock` too. A paired Mac needs `control`. `ready` runs the project's own
+command on a thread, one per project, and kills its process group after 60 seconds.
+What it can't find out is "not ready", never a pass. Only the reason and the time go
+to another Mac; the output stays in a file that only this user can read.
 
 The same holds for **paired machines** (DEV-1161). `remote::control` hands a
 peer's request to the very drain `control.sock` feeds, so it meets the same

@@ -49,6 +49,7 @@ use super::wire::{self, write_frame, Frame, StreamRefusal, MAX_PEER_FRAME, PROTO
 use crate::dispatch::protocol::{ErrorCode, Request, Response};
 use crate::dispatch::server::{forward, ControlRequest};
 use crate::project_adds::{AddUpdate, Asked, ProjectAdds};
+use crate::ready::ReadyChecks;
 use crate::status_feed::StatusFeed;
 
 /// Requests one connection may have in flight. Past this the host stops
@@ -82,7 +83,9 @@ pub fn need(op: &Request) -> Need {
             Need::View
         }
         Request::ProjectsAdd(_) => Need::AddProjects,
-        Request::SessionsCreate(_)
+        // It runs the project's command, as a session's `startup` does.
+        Request::ProjectsCheck { .. }
+        | Request::SessionsCreate(_)
         | Request::SessionsInterrupt { .. }
         | Request::SessionsPrompt { .. }
         | Request::SessionsDiscard { .. } => Need::Control,
@@ -106,6 +109,7 @@ pub fn op_name(op: &Request) -> &'static str {
     match op {
         Request::ProjectsList => "projects_list",
         Request::ProjectsAdd(_) => "projects_add",
+        Request::ProjectsCheck { .. } => "projects_check",
         Request::SessionsList => "sessions_list",
         Request::SessionsStatus { .. } => "sessions_status",
         Request::SessionsCreate(_) => "sessions_create",
@@ -257,6 +261,8 @@ pub struct ControlContext {
     pub viewers: super::viewers::Viewers,
     /// Projects being added to this Mac (DEV-2030).
     pub project_adds: ProjectAdds,
+    /// Whether this Mac's projects are ready (DEV-2031).
+    pub ready_checks: ReadyChecks,
 }
 
 impl ControlContext {
@@ -271,6 +277,7 @@ impl ControlContext {
             conversations: Arc::new(super::conversation::NoConversations),
             viewers: Default::default(),
             project_adds: ProjectAdds::unavailable(),
+            ready_checks: ReadyChecks::unavailable(),
         }
     }
 }
@@ -488,6 +495,18 @@ async fn run(
                     if let Some(asked) = asked {
                         pushes.spawn(push_add(asked, out.clone()));
                     }
+                    continue;
+                }
+                if let Request::ProjectsCheck { project } = op {
+                    let (out, asked) = (out.clone(), ctx.ready_checks.ask(&project));
+                    tokio::spawn(async move {
+                        let result = match asked.answer().await {
+                            Ok(readiness) => Response::ProjectChecked { readiness },
+                            Err(message) => internal(&message),
+                        };
+                        let _ = out.send(Frame::Response { id, result }).await;
+                        drop(permit);
+                    });
                     continue;
                 }
                 let (out, dispatch) = (out.clone(), Arc::clone(&ctx.dispatch));
@@ -951,6 +970,7 @@ mod tests {
                 source_path: "/Users/someone/code/allele".into(),
                 session_count: 1,
                 git_remote: Some("github.com/org/allele".into()),
+                readiness: None,
             }],
         });
         let Response::Projects { projects } = projects else {

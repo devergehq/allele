@@ -77,6 +77,7 @@ pub(crate) fn start(cx: &mut App, settings: &Settings, hooks_settings_path: Opti
         )),
         status_feed.clone(),
         crate::project_adds::app::start(cx, settings.remote.resolved_projects_folder()),
+        crate::ready::app::start(cx),
         {
             let shell = crate::platform::global().shell.clone();
             move || shell.computer_name()

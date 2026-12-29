@@ -151,33 +151,93 @@ impl AppState {
             };
             let _ = this.update(cx, |this, cx| {
                 this.remote_ui.finish(token);
-                match (end, then) {
-                    (Err(why), _) => this.pull_warning = Some(why),
-                    (Ok((project, _)), Some(request)) => this.create_remote_session(
-                        RemoteCreate {
-                            peer,
-                            host_name,
-                            project: ProjectIdentity {
-                                name: project.name,
-                                git_remote: project.git_remote,
-                            },
-                            request: CreateRequest {
-                                project: project.id,
-                                ..request
-                            },
-                        },
-                        cx,
-                    ),
-                    (Ok((_, already)), None) => {
-                        let is = if already { "is already" } else { "is now" };
-                        this.sync_notice =
-                            Some(format!("\u{201c}{name}\u{201d} {is} on {host_name}."));
+                match end {
+                    Err(why) => this.pull_warning = Some(why),
+                    Ok((project, already)) => {
+                        this.check_added(peer, &host_name, &project, cx);
+                        this.after_add(peer, host_name, &name, project, already, then, cx);
                     }
                 }
                 cx.notify();
             });
         })
         .detach();
+    }
+}
+
+impl AppState {
+    /// Start the session the add was for, or say that the project is there.
+    #[allow(clippy::too_many_arguments)]
+    fn after_add(
+        &mut self,
+        peer: PeerId,
+        host_name: String,
+        name: &str,
+        project: ProjectSummary,
+        already: bool,
+        then: Option<CreateRequest>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(request) = then else {
+            let is = if already { "is already" } else { "is now" };
+            self.sync_notice = Some(format!("\u{201c}{name}\u{201d} {is} on {host_name}."));
+            return;
+        };
+        let create = RemoteCreate {
+            peer,
+            host_name,
+            project: ProjectIdentity {
+                name: project.name,
+                git_remote: project.git_remote,
+            },
+            request: CreateRequest {
+                project: project.id,
+                ..request
+            },
+        };
+        self.create_remote_session(create, cx);
+    }
+
+    /// Ask whether an added project is ready there, and say so when it isn't.
+    /// The session doesn't wait for it: the user chose that Mac (DEV-2031).
+    fn check_added(
+        &self,
+        peer: PeerId,
+        host: &str,
+        project: &ProjectSummary,
+        cx: &mut Context<Self>,
+    ) {
+        let (remote, host) = (self.remote.clone(), host.to_string());
+        let (id, name) = (project.id.clone(), project.name.clone());
+        cx.spawn(async move |this, cx| {
+            let answer = crate::remote_ready::check(&remote, peer, &host, id).await;
+            let Some(problem) = added_problem(&name, &host, &answer) else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.pull_warning = Some(problem);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}
+
+/// What to say about the check that follows an add, if anything.
+fn added_problem(
+    name: &str,
+    host: &str,
+    answer: &Result<Option<crate::ready::Readiness>, String>,
+) -> Option<String> {
+    match answer {
+        Ok(found) => {
+            let why = found.as_ref()?.problem()?;
+            Some(crate::ready::app::not_ready_text(name, host, why))
+        }
+        Err(why) => Some(format!(
+            "\u{201c}{name}\u{201d} is on {host}, but it couldn't be checked whether it is \
+             ready: {why}"
+        )),
     }
 }
 

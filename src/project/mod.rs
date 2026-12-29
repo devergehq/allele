@@ -44,6 +44,9 @@ pub struct Project {
     /// `startup::project_remotes` has read it, or when there is none to send.
     /// Never saved.
     pub git_remote: Option<String>,
+    /// What this project's last ready check on this Mac found (DEV-2031).
+    /// `None` before the first one, and when it has no check. Never saved.
+    pub readiness: Option<crate::ready::Readiness>,
 }
 
 impl Project {
@@ -59,6 +62,7 @@ impl Project {
             group_order: GroupOrder::default(),
             row_order: RowOrder::default(),
             git_remote: None,
+            readiness: None,
         }
     }
 

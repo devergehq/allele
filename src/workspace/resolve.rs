@@ -160,6 +160,7 @@ pub const REPO_KEYS: &[&str] = &[
     "terminals",
     "startup",
     "shutdown",
+    "ready",
     "env",
     "path_prepend",
     "default_agent",

@@ -525,6 +525,7 @@ impl Host {
         );
         let control = ControlContext {
             project_adds: crate::project_adds::ProjectAdds::unavailable(),
+            ready_checks: crate::ready::ReadyChecks::unavailable(),
             dispatch: Arc::new(NoRequests),
             host_name: HostName::new(Some("Studio".into()), || None),
             screens: Arc::new(NoScreens),

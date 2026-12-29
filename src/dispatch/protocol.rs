@@ -32,6 +32,10 @@ pub enum Request {
     /// [`crate::project_adds`] answers. Refused on `control.sock`: adding a
     /// project is for a person, not for an agent.
     ProjectsAdd(crate::project_adds::AddProject),
+    /// Run a project's ready check on this Mac (DEV-2031), named by its id.
+    /// Only a paired Mac may ask, as for `ProjectsAdd`: it runs the project's
+    /// own command outside any session. [`crate::ready`] answers.
+    ProjectsCheck { project: String },
     /// Every session this allele knows about, dispatched or not.
     SessionsList,
     /// One session, by its stable allele id.
@@ -174,6 +178,12 @@ pub enum Response {
     ProjectAdding {
         repository: String,
     },
+    /// `projects_check`: what it found. Without a result, the project has no
+    /// check.
+    ProjectChecked {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        readiness: Option<crate::ready::Readiness>,
+    },
     Sessions {
         sessions: Vec<SessionSummary>,
     },
@@ -229,6 +239,10 @@ pub struct ProjectSummary {
     /// [`crate::sync::identity::resolve`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub git_remote: Option<String>,
+    /// What its last ready check on that Mac found (DEV-2031). Absent before
+    /// the first one, without a check, and from a Mac on an older version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub readiness: Option<crate::ready::Readiness>,
 }
 
 /// What `sessions.create` returns.
