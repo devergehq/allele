@@ -31,6 +31,8 @@
 //!   carrying sessions on, the next launch carries none on (DEV-1501), so a
 //!   session whose work takes Allele down is not prompted straight back
 //!   into it. One launch only; see [`crash_loop_suspected`].
+//! - **Not into a freeze.** While macOS stands still over a permission question
+//!   nothing is sent; it goes on by itself afterwards ([`crate::freeze`]).
 //! - **Your choice.** The setting *Continue interrupted sessions after a
 //!   restart*, on by default, and a tick on the ⌘Q banner for one quit.
 //!   Quit and update always continues, because its confirmation promises the
@@ -200,6 +202,16 @@ impl CarryOn {
         if let Some(j) = self.job_mut(id) {
             if j.phase == Phase::Starting {
                 j.phase = Phase::Ready { not_before: now };
+            }
+        }
+    }
+
+    /// Nothing is sent for now (DEV-2077): the wait does not count against
+    /// [`READY_TIMEOUT`].
+    pub fn postpone(&mut self, now: Instant) {
+        for j in &mut self.jobs {
+            if matches!(j.phase, Phase::Starting | Phase::Ready { .. }) {
+                j.since = now;
             }
         }
     }
@@ -405,6 +417,19 @@ mod tests {
     }
 
     // --- the queue ---
+
+    #[test]
+    fn time_in_a_freeze_does_not_use_up_the_two_minutes() {
+        let start = Instant::now();
+        let mut c = ready(&["a"], start);
+        let after = start + READY_TIMEOUT * 5;
+        c.postpone(after);
+        c.expire(after);
+        assert_eq!(c.take_next(after), Some("a".to_string()));
+        // One already being sent is not touched.
+        c.postpone(after);
+        assert_eq!(c.sending(), 1);
+    }
 
     #[test]
     fn nothing_is_sent_before_the_agent_is_up() {

@@ -82,7 +82,37 @@ pub(crate) fn spawn(
     .detach();
 }
 
+/// How long a request waits for a frozen macOS before it is refused (DEV-2077).
+/// With [`PROMPT_CONFIRM_TIMEOUT`] it stays under the socket's
+/// [`REPLY_TIMEOUT`](super::server::REPLY_TIMEOUT): a session started after its
+/// caller has given up would be started a second time by the caller.
+const HOLD_LIMIT: Duration = Duration::from_secs(150);
+
+/// Wait while macOS stands still. False if it still does after [`HOLD_LIMIT`].
+/// Only an agent's request waits: one without a calling session is a person's,
+/// from another Mac or a shell.
+async fn may_start(request: &CreateRequest, cx: &mut AsyncApp) -> bool {
+    let mut waited = Duration::ZERO;
+    while request.caller_session_id.is_some() && cx.update(|cx| crate::freeze::watch::holds(cx)) {
+        if waited >= HOLD_LIMIT {
+            return false;
+        }
+        cx.background_executor().timer(POLL_INTERVAL).await;
+        waited += POLL_INTERVAL;
+    }
+    true
+}
+
 async fn run(request: CreateRequest, this: &WeakEntity<AppState>, cx: &mut AsyncApp) -> Response {
+    if !may_start(&request, cx).await {
+        return error(
+            ErrorCode::CapacityExceeded,
+            "macOS on this Mac stands still, probably over an unanswered permission \
+             question, so Allele starts no sessions by itself. Nothing was started. \
+             The user has been told; try again in a few minutes"
+                .to_string(),
+        );
+    }
     let started = match update_in_main_window(this, cx, |state, window, cx| {
         begin(&request, state, window, cx)
     }) {
@@ -707,6 +737,69 @@ mod tests {
         let message = depth_limit_message(1, &admission::DispatchLimits::default());
         assert!(!message.contains("settings"), "{message}");
         assert!(!message.contains("max_depth"), "{message}");
+    }
+
+    // ── A frozen macOS (DEV-2077) ──────────────────────────────────────
+
+    #[test]
+    fn a_held_request_still_answers_before_its_caller_gives_up() {
+        assert!(HOLD_LIMIT + PROMPT_CONFIRM_TIMEOUT < crate::dispatch::server::REPLY_TIMEOUT);
+    }
+
+    /// Whether a request may start, asked for in a freeze that ends after
+    /// `ends`, or never; and how long the answer took.
+    fn asked_in_a_freeze(
+        caller: Option<&str>,
+        ends: Option<Duration>,
+        cx: &mut gpui::TestAppContext,
+    ) -> (bool, Duration) {
+        let request = CreateRequest {
+            project: "alpha".into(),
+            name: "worker".into(),
+            prompt: "go".into(),
+            orchestration: Default::default(),
+            caller_session_id: caller.map(str::to_string),
+            caller_reply_to: None,
+            group: None,
+        };
+        cx.update(|cx| crate::freeze::watch::set_for_test(true, cx));
+        let answer = std::rc::Rc::new(std::cell::Cell::new(None));
+        let slot = answer.clone();
+        cx.spawn(|mut cx| async move { slot.set(Some(may_start(&request, &mut cx).await)) })
+            .detach();
+        let mut waited = Duration::ZERO;
+        loop {
+            cx.run_until_parked();
+            if let Some(may) = answer.get() {
+                return (may, waited);
+            }
+            assert!(waited < Duration::from_secs(600), "never answered");
+            if ends.is_some_and(|at| waited >= at) {
+                cx.update(|cx| crate::freeze::watch::set_for_test(false, cx));
+            }
+            cx.executor().advance_clock(Duration::from_secs(1));
+            waited += Duration::from_secs(1);
+        }
+    }
+
+    #[gpui::test]
+    fn a_dispatched_session_waits_for_the_freeze_to_end(cx: &mut gpui::TestAppContext) {
+        let ends = Duration::from_secs(40);
+        let (may, waited) = asked_in_a_freeze(Some("boss"), Some(ends), cx);
+        assert!(may);
+        assert!(waited >= ends, "{waited:?}");
+    }
+
+    #[gpui::test]
+    fn a_freeze_that_goes_on_refuses_it(cx: &mut gpui::TestAppContext) {
+        let (may, waited) = asked_in_a_freeze(Some("boss"), None, cx);
+        assert!(!may);
+        assert!(waited >= HOLD_LIMIT, "{waited:?}");
+    }
+
+    #[gpui::test]
+    fn a_persons_own_request_does_not_wait(cx: &mut gpui::TestAppContext) {
+        assert_eq!(asked_in_a_freeze(None, None, cx), (true, Duration::ZERO));
     }
 
     #[test]

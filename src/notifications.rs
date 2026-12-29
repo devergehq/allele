@@ -1,9 +1,9 @@
 //! What Allele's macOS notifications say, and what clicking one does
 //! (DEV-1191).
 //!
-//! Three things post one: a local session ([`crate::hook_events`]), a session
-//! on a paired Mac ([`crate::remote_attention`]) and a pairing request
-//! ([`crate::pairing_alert`]). All read the same way:
+//! Four things post one: a local session ([`crate::hook_events`]), a session
+//! on a paired Mac ([`crate::remote_attention`]) a pairing request
+//! ([`crate::pairing_alert`]) and a frozen Mac ([`crate::freeze`]). All read the same way:
 //!
 //! ```text
 //! fix-login-redirect            title: the session
@@ -43,6 +43,8 @@ pub(crate) enum Target {
     Remote { peer: PeerId, session_id: String },
     /// The pairing approval card in Settings.
     Pairing,
+    /// The Mac itself stands still (DEV-2077). Its banner is in every window.
+    Freeze,
 }
 
 /// One notification, ready to post.
@@ -70,6 +72,7 @@ impl Notice {
             Target::Session { id, .. } => id.clone(),
             Target::Remote { peer, session_id } => format!("{peer}-{session_id}"),
             Target::Pairing => "pairing".to_string(),
+            Target::Freeze => "freeze".to_string(),
         };
         let target = match serde_json::to_string(&self.target) {
             Ok(target) => target,
@@ -164,6 +167,7 @@ pub(crate) fn open(cx: &mut App, target: Target) {
         Target::Session { id, workspace } => open_session(cx, &id, workspace),
         Target::Remote { peer, session_id } => open_remote(cx, peer, session_id),
         Target::Pairing => cx.dispatch_action(&crate::pairing_alert::OpenPairingApproval),
+        Target::Freeze => {}
     }
     cx.activate(true);
 }
