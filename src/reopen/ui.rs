@@ -430,8 +430,10 @@ impl AppState {
         queue.expire(now);
 
         // One action at a time: a resume in the foreground queues FocusActive,
-        // and the picker is a person's question. Wait for both.
-        while self.pending_action.is_none() && self.conversation_picker.is_none() {
+        // and the picker is a person's question. Wait for both, and for a
+        // frozen macOS (DEV-2077).
+        let held = crate::freeze::watch::holds(cx);
+        while !held && self.pending_action.is_none() && self.conversation_picker.is_none() {
             let Some(id) = queue.take_next(now) else {
                 break;
             };
@@ -540,9 +542,13 @@ impl AppState {
                 },
             }
         });
+        let held = crate::freeze::watch::holds(cx);
+        if held {
+            c.postpone(now);
+        }
         c.expire(now);
         let mut sent = false;
-        while let Some(id) = c.take_next(now) {
+        while let Some(id) = (!held).then(|| c.take_next(now)).flatten() {
             sent = true;
             tracing::info!("reopen: prompting {id} to carry on after the restart");
             #[cfg(test)]
@@ -1843,6 +1849,44 @@ mod tests {
                     "{id}: {response:?}"
                 );
             }
+        });
+    }
+
+    /// While macOS stands still nothing is reopened or prompted; afterwards
+    /// both go on by themselves (DEV-2077).
+    #[gpui::test]
+    fn a_frozen_mac_holds_reopening_and_carrying_on(cx: &mut TestAppContext) {
+        let fx = fleet(cx);
+        launch_carrying(&fx, Some(true), cx);
+        let frozen = |on, cx: &mut TestAppContext| {
+            cx.update(|cx| crate::freeze::watch::set_for_test(on, cx));
+        };
+        frozen(true, cx);
+        fx.update(cx, |state, window, cx| {
+            state.reopen.fake_resume = true;
+            state.drive_reopen(window, cx);
+            assert_eq!(
+                state.projects[0].sessions[0].status,
+                SessionStatus::Suspended
+            );
+            assert!(state.reopen.is_reopening(), "still to come");
+        });
+        frozen(false, cx);
+        fx.update(cx, |state, window, cx| {
+            state.drive_reopen(window, cx);
+            assert_eq!(state.projects[0].sessions[0].status, SessionStatus::Running);
+        });
+        frozen(true, cx);
+        fx.update(cx, |state, window, cx| {
+            state.apply_hook_event(hook("run", "session_start"), cx);
+            state.drive_reopen(window, cx);
+            assert!(state.reopen.carry_on_sent.is_empty());
+            assert!(state.reopen.is_carrying_on("run"));
+        });
+        frozen(false, cx);
+        fx.update(cx, |state, window, cx| {
+            state.drive_reopen(window, cx);
+            assert_eq!(state.reopen.carry_on_sent, ids(&["run"]));
         });
     }
 

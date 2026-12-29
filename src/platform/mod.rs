@@ -12,6 +12,8 @@
 //!   out of idle sleep (macOS) vs a logged no-op (DEV-1156).
 //! - [`Presence`] — how long since the keyboard or mouse was used (macOS) vs
 //!   "unknown" (DEV-1817).
+//! - [`Permissions`] — whether macOS is asking a question, and how busy its
+//!   permission checks are (macOS) vs "no question, unknown" (DEV-2077).
 //!
 //! Adapters DELEGATE to existing `crate::clone`, `crate::browser`,
 //! `crate::hooks` modules rather than duplicating logic. This is
@@ -27,6 +29,8 @@ use std::sync::{Arc, OnceLock};
 pub(crate) mod apple;
 #[cfg(target_os = "macos")]
 pub(crate) mod apple_notifier;
+#[cfg(target_os = "macos")]
+pub(crate) mod apple_permissions;
 #[cfg(target_os = "macos")]
 pub(crate) mod apple_power;
 #[cfg(target_os = "macos")]
@@ -197,6 +201,17 @@ pub(crate) trait Presence: Send + Sync {
     fn idle_for(&self) -> Option<std::time::Duration>;
 }
 
+/// The OS's own permission questions and checks (DEV-2077). Both calls can take
+/// a while: never on the foreground thread.
+pub(crate) trait Permissions: Send + Sync {
+    /// Whether a question of the OS itself waits for an answer.
+    fn question_open(&self) -> bool;
+
+    /// How many permission checks the OS made in the last `span`, or `None`
+    /// if it does not say.
+    fn checks_in_last(&self, span: std::time::Duration) -> Option<usize>;
+}
+
 /// Bundle of trait objects representing the current platform's
 /// adapters. Stored once globally via [`Platform::install_global`];
 /// subsystems get cheap `Arc` clones to pass into background tasks.
@@ -210,6 +225,7 @@ pub(crate) struct Platform {
     pub(crate) power: Arc<dyn PowerManagement>,
     pub(crate) notifier: Arc<dyn Notifier>,
     pub(crate) presence: Arc<dyn Presence>,
+    pub(crate) permissions: Arc<dyn Permissions>,
 }
 
 impl Platform {
@@ -227,6 +243,7 @@ impl Platform {
                 power: Arc::new(apple_power::ApplePower::default()),
                 notifier: Arc::new(apple_notifier::AppleNotifier::default()),
                 presence: Arc::new(apple_presence::ApplePresence),
+                permissions: Arc::new(apple_permissions::ApplePermissions),
             }
         }
         #[cfg(not(target_os = "macos"))]
@@ -239,6 +256,7 @@ impl Platform {
                 power: Arc::new(unsupported::UnsupportedPower::default()),
                 notifier: Arc::new(unsupported::NoNotifier),
                 presence: Arc::new(unsupported::NoPresence),
+                permissions: Arc::new(unsupported::NoPermissions),
             }
         }
     }
@@ -283,6 +301,7 @@ impl Platform {
             power: Arc::clone(&self.power),
             notifier: Arc::clone(&self.notifier),
             presence: Arc::clone(&self.presence),
+            permissions: Arc::clone(&self.permissions),
         }
     }
 }

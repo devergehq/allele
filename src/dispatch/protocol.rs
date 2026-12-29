@@ -409,7 +409,8 @@ pub enum ErrorCode {
     AgentNotConfigured,
     /// The dispatched-session cap is full. Counts dispatched sessions only;
     /// human-started ones are uncapped, because a human can see what they
-    /// are doing and an orchestrator in a loop cannot.
+    /// are doing and an orchestrator in a loop cannot. Also sent while macOS
+    /// stands still (DEV-2077): either way, wait and ask again.
     CapacityExceeded,
     /// Dispatch depth limit reached. Bounds *dispatch* recursion only —
     /// a session can still shell out to other tooling that allele cannot see.

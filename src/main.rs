@@ -27,6 +27,7 @@ mod drawer;
 mod errors;
 mod fd_limit;
 mod file_search;
+mod freeze;
 mod git;
 mod hook_events;
 mod hooks;

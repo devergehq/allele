@@ -30,6 +30,11 @@ Changes on `master` awaiting the next tagged release.
   one-folder-per-workspace layout whose session or scratch copy is gone, and that did not
   change for a day. Settings → Sessions shows how many went and how much space that gave
   back. The same switch turns it off, and further places can be added there.
+- **Allele says when macOS itself stands still** (DEV-2077): a macOS question has waited a
+  minute for your answer, many working sessions report nothing for five minutes, or a flood
+  of permission checks follows. A banner and a notification say which. Until it is over,
+  sessions started by other sessions and those carrying on after a restart wait; *Start them
+  anyway* lets them go. You can always start one yourself, and Allele ends no program.
 
 ### Changed
 - New Session no longer picks an unrelated project when the chosen Mac doesn't have this one

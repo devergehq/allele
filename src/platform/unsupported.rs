@@ -219,6 +219,18 @@ impl super::PowerManagement for UnsupportedPower {
     }
 }
 
+/// The OS's permission questions are not read here.
+pub(crate) struct NoPermissions;
+
+impl super::Permissions for NoPermissions {
+    fn question_open(&self) -> bool {
+        false
+    }
+    fn checks_in_last(&self, _span: std::time::Duration) -> Option<usize> {
+        None
+    }
+}
+
 /// No idle counter off macOS, so nobody is assumed to be looking.
 pub(crate) struct NoPresence;
 
