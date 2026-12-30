@@ -304,6 +304,12 @@ fn remove_listed_files(root: &Path, paths: &[PathBuf]) -> usize {
 pub(super) fn remove_dirs_named(root: &Path, name: &str) {
     let mut todo = vec![root.to_path_buf()];
     while let Some(dir) = todo.pop() {
+        // Looked at again here, not trusted from the listing: `read_dir`
+        // follows links, so a directory replaced by one since then would lead
+        // the walk, and what it deletes, outside `root`.
+        if !std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
+            continue;
+        }
         let Ok(read) = std::fs::read_dir(&dir) else {
             continue;
         };

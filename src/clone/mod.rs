@@ -200,6 +200,15 @@ fn clone_chunked(src: &Path, dst: &Path, pacer: &mut Pacer) -> crate::errors::Re
             copy_permissions(&src, &dst)?;
             continue;
         }
+        // Looked at again here, not trusted from the listing: a directory
+        // replaced by a link since then is cloned as a link, not followed.
+        let meta = fs::symlink_metadata(&src)
+            .map_err(|e| AlleleError::Clone(format!("cannot stat {}: {e}", src.display())))?;
+        if !meta.is_dir() {
+            clonefile_path(&src, &dst, CLONE_NOFOLLOW)?;
+            pacer.account(1);
+            continue;
+        }
         fs::create_dir(&dst)?;
         pacer.account(1);
         let entries = fs::read_dir(&src)
@@ -1050,6 +1059,91 @@ mod tests {
             fs::create_dir(base.join("doomed")).unwrap();
             archive_trash::remove_dirs_named(base, "doomed");
         });
+    }
+
+    /// As soon as `pick` names a directory, replace it by a link to `outside`.
+    /// Gives up after a while, so a failing walk can't hang the test.
+    fn swap_for_link(
+        pick: impl Fn() -> Option<PathBuf> + Send + 'static,
+        outside: PathBuf,
+    ) -> std::thread::JoinHandle<bool> {
+        std::thread::spawn(move || {
+            let begun = std::time::Instant::now();
+            while begun.elapsed() < Duration::from_secs(10) {
+                if let Some(victim) = pick() {
+                    return fs::rename(&victim, victim.with_extension("moved")).is_ok()
+                        && std::os::unix::fs::symlink(&outside, &victim).is_ok();
+                }
+                std::thread::yield_now();
+            }
+            false
+        })
+    }
+
+    #[test]
+    fn strip_does_not_follow_a_directory_swapped_for_a_link() {
+        let base = unique_tmp("strip-swap");
+        let (root, outside) = (base.join("root"), base.join("outside"));
+        let precious = outside.join("node_modules/precious");
+        fs::create_dir_all(precious.parent().unwrap()).unwrap();
+        fs::write(&precious, b"p").unwrap();
+        fs::create_dir_all(root.join("victim")).unwrap();
+        // Deleting this one takes long enough to swap `victim`, which is on
+        // the list by then or about to be.
+        let slow = root.join("node_modules");
+        fs::create_dir(&slow).unwrap();
+        for i in 0..(2 * CLONE_CHUNK_ENTRIES) {
+            fs::write(slow.join(format!("f{i}")), b"x").unwrap();
+        }
+        let victim = root.join("victim");
+        let pick = move || {
+            let left = fs::read_dir(&slow).map_or(0, |d| d.count());
+            (left < 2 * CLONE_CHUNK_ENTRIES).then(|| victim.clone())
+        };
+        let swap = swap_for_link(pick, outside);
+
+        archive_trash::remove_dirs_named(&root, "node_modules");
+
+        let swapped = swap.join().unwrap();
+        let kept = precious.exists();
+        remove_tree_paced(&base).unwrap();
+        assert!(swapped, "the directory was never swapped");
+        assert!(kept, "the strip deleted something outside its root");
+    }
+
+    #[test]
+    fn clone_does_not_follow_a_directory_swapped_for_a_link() {
+        let base = unique_tmp("clone-swap");
+        let (src, dst) = (base.join("src"), base.join("dst"));
+        let outside = base.join("outside");
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join("secret"), b"s").unwrap();
+        // Both over the budget, so both are listed. Whichever is cloned
+        // first, the other is swapped meanwhile.
+        for name in ["a", "b"] {
+            fs::create_dir_all(src.join(name)).unwrap();
+            for i in 0..(CLONE_CHUNK_ENTRIES + 1) {
+                fs::write(src.join(name).join(format!("f{i}")), b"x").unwrap();
+            }
+        }
+        let (from, to) = (src.clone(), dst.clone());
+        let pick = move || match (to.join("a").exists(), to.join("b").exists()) {
+            (true, false) => Some(from.join("b")),
+            (false, true) => Some(from.join("a")),
+            _ => None,
+        };
+        let swap = swap_for_link(pick, outside);
+
+        let _ = clone_chunked(&src, &dst, &mut Pacer::new());
+
+        let leaked = ["a", "b"].map(|name| {
+            fs::symlink_metadata(dst.join(name)).is_ok_and(|m| m.is_dir())
+                && dst.join(name).join("secret").exists()
+        });
+        let swapped = swap.join().unwrap();
+        remove_tree_paced(&base).unwrap();
+        assert!(swapped, "no directory was swapped");
+        assert_eq!(leaked, [false, false], "a linked folder was copied");
     }
 
     #[test]
