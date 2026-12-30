@@ -211,12 +211,9 @@ async fn waiting_ends_at_the_limit(cx: &mut TestAppContext) {
     let background = cx.executor();
     let quick = in_time(std::future::ready(Some("no")), &background).await;
     assert_eq!(quick, Some("no"));
-    let clock = background.clone();
-    let late = background
-        .clone()
-        .spawn(async move { in_time(std::future::pending(), &clock).await });
-    background.run_until_parked();
-    background.advance_clock(GIT_LIMIT);
-    assert_eq!(late.await, None);
+    // The test's clock runs ahead by itself, so what counts is how far.
+    let start = background.now();
+    assert_eq!(in_time(std::future::pending(), &background).await, None);
+    assert_eq!(background.now() - start, GIT_LIMIT);
     assert!(GIT_LIMIT < crate::runner::ANSWER_LIMIT);
 }
