@@ -579,26 +579,24 @@ async fn a_pair_hello_from_a_trusted_peer_still_reaches_pairing() {
 /// cap being full) comes back unchanged.
 #[tokio::test]
 async fn the_control_queue_hands_requests_to_the_socket_drain_unchanged() {
-    let (tx, rx) = std::sync::mpsc::channel::<crate::dispatch::server::ControlRequest>();
-    let drain = std::thread::spawn(move || {
-        let req = rx.recv().unwrap();
-        let _ = req.reply.send(Response::Error {
-            code: ErrorCode::CapacityExceeded,
-            message: "full".into(),
+    use crate::dispatch::server::Origin;
+    let full = || Response::Error {
+        code: ErrorCode::CapacityExceeded,
+        message: "full".into(),
+    };
+    // An older Allele doesn't say who asked. That is still not this Mac.
+    for by in [Some(AskedBy::Person), Some(AskedBy::Agent), None] {
+        let (tx, rx) = std::sync::mpsc::channel::<crate::dispatch::server::ControlRequest>();
+        let drain = std::thread::spawn(move || {
+            let req = rx.recv().unwrap();
+            let _ = req.reply.send(full());
+            (req.request, req.origin)
         });
-        (req.request, req.origin)
-    });
-    let queue = ControlQueue::new(tx);
-    let answer = queue.call(create(None), Some(AskedBy::Person)).await;
-    assert_eq!(
-        answer,
-        Response::Error {
-            code: ErrorCode::CapacityExceeded,
-            message: "full".into()
-        }
-    );
-    let origin = crate::dispatch::server::Origin::PairedMac(Some(AskedBy::Person));
-    assert_eq!(drain.join().unwrap(), (create(None), origin));
+        let answer = ControlQueue::new(tx).call(create(None), by).await;
+        assert_eq!(answer, full());
+        let received = drain.join().unwrap();
+        assert_eq!(received, (create(None), Origin::PairedMac(by)));
+    }
 }
 
 /// A dispatcher whose drain is gone answers rather than hangs.

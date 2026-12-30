@@ -59,6 +59,35 @@ fn a_listed_session_names_its_mac() {
     );
 }
 
+/// An agent must learn that its worker over there waits for a person.
+#[test]
+fn every_state_arrives_as_what_it_is() {
+    use crate::dispatch::protocol::SessionState as Old;
+    use allele_contract::State;
+    for (there, new, old) in [
+        (FeedStatus::Running, State::Running, Old::Running),
+        (FeedStatus::Idle, State::Idle, Old::Idle),
+        (FeedStatus::Done, State::Done, Old::Done),
+        (FeedStatus::Suspended, State::Suspended, Old::Suspended),
+        (
+            FeedStatus::AwaitingInput,
+            State::AwaitingInput,
+            Old::AwaitingInput,
+        ),
+        (
+            FeedStatus::ResponseReady,
+            State::ResponseReady,
+            Old::ResponseReady,
+        ),
+    ] {
+        let mut host = RemoteHostState::new();
+        host.apply_snapshot(snapshot(vec![session("s", there)]), UNIX_EPOCH);
+        let entry = entries("Desk", &host, RemoteHostState::sessions, UNIX_EPOCH).remove(0);
+        assert_eq!(entry.state, new);
+        assert_eq!(summary(entry).state, old);
+    }
+}
+
 #[test]
 fn a_mac_that_answers_comes_before_one_that_is_gone() {
     let remote = RemoteService::offline(&Default::default());
