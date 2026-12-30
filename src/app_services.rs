@@ -160,7 +160,7 @@ pub(crate) fn pair_for_test(cx: &mut App, machine: &str, ids: &[&str]) {
         dispatched: true,
         last_activity_ms: 1,
     };
-    for ids in [&["left"], ids] {
+    for ids in [&["left"][..], ids] {
         let sessions = ids.iter().map(session).collect();
         let snapshot = StatusSnapshot { seq: 1, sessions };
         remote.hosts().snapshot(id, snapshot);
