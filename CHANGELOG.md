@@ -17,6 +17,11 @@ Changes on `master` awaiting the next tagged release.
 - **The alert about a flood of permission checks says what to do** (DEV-2076): if it lasts
   more than ten minutes, save your work and restart the Mac.
 
+### Fixed
+- **A file path with spaces in it can be clicked in the Session tab** (DEV-2196), when it
+  stands in quotes, or starts with `/` or `~/` and is set as code. In plain words nothing
+  says where such a path ends.
+
 ## [0.30.0] - 2026-12-30
 
 ### Added
