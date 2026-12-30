@@ -44,6 +44,8 @@ Changes on `master` awaiting the next tagged release.
 - **Quitting Allele no longer empties its list on a paired Mac** (DEV-2193). The other Mac
   keeps showing the last known sessions, marked as unreachable, also while Allele starts
   again. The Mac that quits needs this version.
+- **An interrupted session no longer shows as running on a paired Mac** (DEV-2193). It did
+  until something else happened in its workspace. The Mac it runs on needs this version.
 - **A first prompt that starts with a dash reaches Claude** (DEV-1194), such as a list. It
   could be read as an option of the command.
 

@@ -515,6 +515,35 @@ mod tests {
         );
     }
 
+    /// Claude Code sends no hook for an interrupted turn, so no hook handler
+    /// publishes it.
+    #[gpui::test]
+    fn an_interrupted_turn_is_a_delta(cx: &mut TestAppContext) {
+        let mut project = project("alpha", &["s1"]);
+        project.sessions[0].status = SessionStatus::Running;
+        let fx = Fixture::with_projects(vec![project], cx);
+        let mut sub = subscribe(&fx, cx);
+
+        fx.update(cx, |state, _w, _cx| {
+            crate::interrupted::stop(state, &["s1".to_string()])
+        });
+
+        let deltas = drain(&mut sub);
+        assert!(
+            matches!(
+                deltas.as_slice(),
+                [StatusDelta {
+                    change: StatusChange::StatusChanged {
+                        status: FeedStatus::ResponseReady,
+                        ..
+                    },
+                    ..
+                }]
+            ),
+            "got {deltas:?}"
+        );
+    }
+
     // AC: a session renamed on the host shows the new name on the client.
     #[gpui::test]
     fn renaming_a_session_is_a_renamed_delta(cx: &mut TestAppContext) {
