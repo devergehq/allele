@@ -771,6 +771,7 @@ impl Inner {
                     self.follow_policy,
                     self.feeds.clone(),
                     Arc::clone(&self.control.host_name),
+                    self.registry.clone(),
                 )
             });
             lock(&self.ops).insert(id, follower.ops());

@@ -71,6 +71,10 @@ pub(crate) struct MemTransport {
 }
 
 impl MemTransport {
+    pub(crate) fn id(&self) -> PeerId {
+        self.id
+    }
+
     /// `dial`, unwrapped.
     pub(crate) async fn dial_mem(&self, peer: PeerId) -> Arc<dyn PeerConnection> {
         self.dial(peer).await.expect("dial")

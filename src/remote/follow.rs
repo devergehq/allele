@@ -42,8 +42,10 @@ use super::control::HostName;
 use super::link::{LinkState, PeerLink, ReconnectPolicy};
 use super::pairing::host::HELLO_TIMEOUT;
 use super::peers::PeerPermissions;
+use super::registry::PeerRegistry;
 use super::screen::{PendingAttach, ScreenClient};
 use super::transport::{PathInfo, PeerConnection, PeerId, PeerStream, PeerTransport};
+use super::unstick;
 use super::wire::{read_frame_within, write_frame, Frame, MAX_PEER_FRAME, PROTOCOL_VERSION};
 use crate::dispatch::protocol::{Request, Response};
 use crate::project_adds::AddUpdate;
@@ -356,6 +358,7 @@ impl HostFeeds {
 pub(crate) struct Follower {
     link: PeerLink,
     task: JoinHandle<()>,
+    unstick: JoinHandle<()>,
     ops: mpsc::Sender<OpCall>,
 }
 
@@ -367,6 +370,7 @@ impl Follower {
         policy: ReconnectPolicy,
         feeds: HostFeeds,
         name: Arc<HostName>,
+        registry: PeerRegistry,
     ) -> Self {
         // Listed from the start, as Connecting, so a host that never answers
         // still shows up.
@@ -374,7 +378,19 @@ impl Follower {
         let link = PeerLink::spawn(rt, transport, peer, policy);
         let (ops, queue) = mpsc::channel(OPS_QUEUE);
         let task = rt.spawn(follow(link.subscribe(), peer, feeds, name, queue));
-        Self { link, task, ops }
+        let unstick = rt.spawn(unstick::watch(
+            link.subscribe(),
+            link.redial(),
+            registry,
+            peer,
+            unstick::STUCK_FOR,
+        ));
+        Self {
+            link,
+            task,
+            unstick,
+            ops,
+        }
     }
 
     /// Where to queue an op for this host. Answered with
@@ -385,6 +401,7 @@ impl Follower {
 
     pub(crate) async fn stop(self) {
         self.task.abort();
+        self.unstick.abort();
         self.link.shutdown().await;
     }
 }

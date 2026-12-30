@@ -38,6 +38,9 @@ Changes on `master` awaiting the next tagged release.
 - **A file path with spaces in it can be clicked in the Session tab** (DEV-2196), when it
   stands in quotes, or starts with `/` or `~/` and is set as code. In plain words nothing
   says where such a path ends.
+- **A paired Mac that restarts quickly is reached again by itself** (DEV-2206). It could
+  stay "not connected" on this Mac although it was connected, until you restarted Allele
+  here. It now comes back within about half a minute.
 
 ## [0.30.0] - 2026-12-30
 
