@@ -35,6 +35,7 @@ use crate::rich::attachments::Attachment;
 use crate::rich::column::framed;
 use crate::rich::compose_bar::{ComposeBar, ComposeBarEvent};
 use crate::rich::{Conversation, RichView, RichViewEvent};
+use crate::session_panel::plan::Draft;
 use crate::settings::AgentKind;
 use crate::theme::{theme, with_alpha};
 use crate::transcript::{LineFeeds, TranscriptEvent};
@@ -150,6 +151,8 @@ pub enum ConversationEvent {
 struct Sending {
     text: String,
     attachments: Vec<Attachment>,
+    /// What the user said about the plan, when that is what it says.
+    draft: Option<Draft>,
     /// The stream it went on, which is the one that answers.
     stream: u64,
 }
@@ -173,6 +176,9 @@ pub struct ConversationPane {
     /// the panel and there is room.
     pub(super) panel_shown: bool,
     pub(super) panel_ui: crate::session_panel::draw::Ui,
+    /// How wide the side panel may get.
+    pub(super) panel_widest: f32,
+    pub(super) draft: Draft,
     /// A prompt on its way, put back if it does not go.
     sending: Option<Sending>,
     notice: Option<(SharedString, Instant)>,
@@ -281,6 +287,8 @@ impl ConversationPane {
             can_control: false,
             panel_shown: false,
             panel_ui: Default::default(),
+            panel_widest: 0.0,
+            draft: Draft::default(),
             sending: None,
             notice: None,
             _redraw: redraw,
@@ -306,8 +314,13 @@ impl ConversationPane {
         cx.subscribe(
             &rich,
             |this: &mut Self, _rich, event: &RichViewEvent, cx| {
-                let RichViewEvent::OpenLink { url } = event else {
-                    return;
+                let url = match event {
+                    RichViewEvent::OpenLink { url } => url,
+                    RichViewEvent::OpenPlan => {
+                        this.panel_ui.view = crate::session_panel::draw::View::Plan;
+                        return cx.notify();
+                    }
+                    _ => return,
                 };
                 if url.starts_with("https://") || url.starts_with("http://") {
                     cx.open_url(url);
@@ -329,7 +342,8 @@ impl ConversationPane {
         self.can_control = can_control;
     }
 
-    pub fn show_panel(&mut self, shown: bool, cx: &App) {
+    pub fn show_panel(&mut self, shown: bool, widest: f32, cx: &App) {
+        self.panel_widest = widest;
         if shown && !self.panel_shown {
             self.panel_ui.opened();
         }
@@ -554,6 +568,10 @@ impl ConversationPane {
     }
 
     fn give_back(&mut self, sent: Sending, cx: &mut Context<Self>) {
+        if let Some(draft) = sent.draft {
+            self.draft.give_back(draft);
+            return cx.notify();
+        }
         self.compose.update(cx, |bar, cx| {
             bar.restore(&sent.text, cx);
             bar.restore_attachments(sent.attachments, cx);
@@ -561,15 +579,27 @@ impl ConversationPane {
     }
 
     fn send_prompt(&mut self, text: String, attachments: Vec<Attachment>, cx: &mut Context<Self>) {
+        self.send(text, attachments, None, cx);
+    }
+
+    /// Whether it is on its way. If not, it was given back.
+    pub(super) fn send(
+        &mut self,
+        text: String,
+        attachments: Vec<Attachment>,
+        draft: Option<Draft>,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let sending = Sending {
             text,
             attachments,
+            draft,
             stream: self.conversation.stream(),
         };
         // The box refuses to submit while locked; this is the last word.
         if self.lock().is_some() {
             self.give_back(sending, cx);
-            return;
+            return false;
         }
         let files = sending.attachments.iter().map(|a| Outgoing {
             path: a.path.clone(),
@@ -582,6 +612,7 @@ impl ConversationPane {
             let text = sending.text.clone();
             self.conversation.send_with_files(text, files)
         };
+        let is_sent = went.is_ok();
         match went {
             Ok(()) => self.sending = Some(sending),
             Err(e) => {
@@ -590,6 +621,18 @@ impl ConversationPane {
             }
         }
         cx.notify();
+        is_sent
+    }
+
+    /// As if a message about the plan were on its way.
+    #[cfg(test)]
+    pub(super) fn sent_for_test(&mut self, text: &str, draft: Draft) {
+        self.sending = Some(Sending {
+            text: text.into(),
+            attachments: Vec::new(),
+            draft: Some(draft),
+            stream: self.conversation.stream(),
+        });
     }
 
     pub(super) fn answer(&mut self, allow: bool, cx: &mut Context<Self>) {
@@ -705,8 +748,11 @@ impl Render for ConversationPane {
         // The host's own words. An old one would count on for ever.
         let working = self.conversation.panel().and_then(|facts| facts.working);
         let working = working.filter(|_| live && !around);
-        self.rich
-            .update(cx, |rich, cx| rich.set_working(working, cx));
+        let plan = self.plan_card(cx).filter(|_| !around);
+        self.rich.update(cx, |rich, cx| {
+            rich.set_working(working, cx);
+            rich.set_plan(plan, cx);
+        });
 
         let caption = div()
             .text_size(px(11.5))

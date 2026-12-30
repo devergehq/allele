@@ -69,6 +69,8 @@ pub enum RichViewEvent {
     /// destination. The parent routes it as an agent-origin deep link, which
     /// confines file targets to this session's clone (DEV-1252).
     OpenLink { url: String },
+    /// User clicked the plan that waits for them. The side panel shows it.
+    OpenPlan,
 }
 
 // ── View ──────────────────────────────────────────────────────────
@@ -123,6 +125,7 @@ pub struct RichView {
     working: Option<Working>,
     /// What Claude Code suggests saying next, one click from being sent.
     suggestion: Option<SharedString>,
+    pub(super) plan: Option<super::PlanCard>,
     /// How many tokens fit in the session's context, once Claude Code said.
     context_window: Option<u64>,
     pub(super) pictures: super::pictures::Pictures,
@@ -224,6 +227,7 @@ impl RichView {
             busy: false,
             working: None,
             suggestion: None,
+            plan: None,
             context_window: None,
             pictures: Default::default(),
             copied: None,
@@ -1115,6 +1119,7 @@ impl Render for RichView {
             .children(self.search_open.then(|| self.render_search_bar(cx)))
             .child(self.under_pin(feed, cx))
             .children(self.render_picture_problem(cx))
+            .children(self.render_plan(cx))
             .children(self.render_working(cx))
             .when(self.compose_visible, |d| {
                 d.children(self.render_suggestion(cx))

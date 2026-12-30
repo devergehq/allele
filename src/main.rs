@@ -569,6 +569,7 @@ impl AppState {
                         this.send_suggestion(text, cx);
                     }
                 }
+                rich::RichViewEvent::OpenPlan => this.open_plan(cx),
                 rich::RichViewEvent::OpenLink { url } => {
                     // The agent wrote this link, so it is confined to the clone
                     // of the session the view belongs to — not whichever
