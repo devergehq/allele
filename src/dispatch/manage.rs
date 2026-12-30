@@ -1755,13 +1755,18 @@ mod prompt_tests {
 
         // Tests share this hub, so another one's view can come first.
         let mut waiting = Vec::new();
-        let elsewhere = rig.until(cx, || {
+        let view = rig.until(cx, || {
             waiting.push(Hub::global().query());
-            let views = waiting.iter().filter_map(|v| v.try_recv().ok());
-            views
-                .flat_map(|v| v.elsewhere.clone())
-                .find(|e| e.session_id == "over-there")
+            let mut views = waiting.iter().filter_map(|v| v.try_recv().ok());
+            views.find(|v| v.elsewhere.iter().any(|e| e.session_id == "over-there"))
         });
+        let ids = |of: &[_]| -> Vec<String> {
+            let id = |e: &allele_contract::SessionEntry| e.session_id.clone();
+            of.iter().map(id).collect()
+        };
+        assert_eq!(ids(&view.elsewhere), ["by-hand", "over-there"]);
+        assert_eq!(ids(&view.unlisted), ["left"]);
+        let elsewhere = &view.elsewhere[0];
         assert_eq!(elsewhere.machine.as_deref(), Some("Desk"));
 
         rig.draw(&with_box(&[PLACEHOLDER], 2), cx);

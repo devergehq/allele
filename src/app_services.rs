@@ -139,7 +139,7 @@ pub(crate) fn get(cx: &App) -> &AppServices {
 }
 
 /// Set services that are paired with a Mac called `machine`, which has a
-/// session under each of `ids`. For tests in `src/dispatch/`, which may not
+/// session under each of `ids`, and had one called `left`. For tests in `src/dispatch/`, which may not
 /// name what this is made of (`tests/architecture.rs`).
 #[cfg(test)]
 pub(crate) fn pair_for_test(cx: &mut App, machine: &str, ids: &[&str]) {
@@ -160,9 +160,10 @@ pub(crate) fn pair_for_test(cx: &mut App, machine: &str, ids: &[&str]) {
         dispatched: true,
         last_activity_ms: 1,
     };
-    let sessions = ids.iter().map(session).collect();
-    remote
-        .hosts()
-        .snapshot(id, StatusSnapshot { seq: 1, sessions });
+    for ids in [&["left"], ids] {
+        let sessions = ids.iter().map(session).collect();
+        let snapshot = StatusSnapshot { seq: 1, sessions };
+        remote.hosts().snapshot(id, snapshot);
+    }
     cx.set_global(AppServices::with_remote(remote));
 }

@@ -326,13 +326,14 @@ mod tests {
         h.unlisted().iter().map(|s| s.id.as_str()).collect()
     }
 
-    /// A discard and a closed window look alike here, and each session counts
-    /// as live again as soon as it is listed, by a delta or a snapshot.
+    fn idle(ids: &[&str]) -> Vec<SessionEntry> {
+        ids.iter().map(|id| entry(id, FeedStatus::Idle)).collect()
+    }
+
+    /// A discard and a closed window look alike here.
     #[test]
-    fn a_session_that_left_the_list_is_remembered_until_it_is_back() {
-        let of =
-            |ids: &[&str]| -> Vec<_> { ids.iter().map(|id| entry(id, FeedStatus::Idle)).collect() };
-        let mut h = connected(of(&["a", "b", "c"]));
+    fn a_session_that_left_the_list_is_remembered_until_it_is_added_again() {
+        let mut h = connected(idle(&["a", "b", "c"]));
         assert!(unlisted(&h).is_empty());
         let change = |seq, change| StatusDelta { seq, change };
         let removed = |id: &str| StatusChange::Removed { id: id.into() };
@@ -343,21 +344,27 @@ mod tests {
         let session = entry("a", FeedStatus::Running);
         h.apply_delta(change(13, StatusChange::Added { session }), at(3));
         assert_eq!((ids(&h), unlisted(&h)), (vec!["b", "c", "a"], vec![]));
+    }
 
-        // Allele restarts there: at first no window is open, then one is.
+    /// Allele restarts there: at first no window is open, then one is.
+    #[test]
+    fn a_new_snapshot_says_who_left_and_who_is_back() {
+        let mut h = connected(idle(&["b", "c", "a"]));
         h.connection_lost(at(4));
-        assert!(unlisted(&h).is_empty());
+        assert!(unlisted(&h).is_empty(), "nothing is known yet");
         h.apply_snapshot(snap(1, Vec::new()), at(5));
         assert_eq!(unlisted(&h), ["b", "c", "a"]);
-        h.apply_snapshot(snap(1, of(&["c"])), at(6));
+        h.apply_snapshot(snap(1, idle(&["c"])), at(6));
         assert_eq!((ids(&h), unlisted(&h)), (vec!["c"], vec!["b", "a"]));
+    }
 
+    #[test]
+    fn only_so_many_that_left_are_remembered() {
         let many: Vec<String> = (0..UNLISTED_MAX + 5).map(|n| format!("n{n}")).collect();
         let many: Vec<&str> = many.iter().map(String::as_str).collect();
-        h.apply_snapshot(snap(1, of(&many)), at(7));
+        let mut h = connected(idle(&many));
         h.apply_snapshot(snap(1, Vec::new()), at(8));
-        assert_eq!(unlisted(&h).len(), UNLISTED_MAX);
-        assert_eq!(unlisted(&h).last(), many.last());
+        assert_eq!(unlisted(&h), many[5..], "the oldest went");
     }
 
     // AC: a client's subscription receives every host session in the snapshot.
