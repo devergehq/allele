@@ -31,6 +31,8 @@ Changes on `master` awaiting the next tagged release.
   more than ten minutes, save your work and restart the Mac.
 
 ### Fixed
+- **The lines that stand for folded work can be selected and copied** (DEV-2197), such as
+  "12 reads, 3 searches" and "Worked 12m · 3 calls". A drag over them no longer opens them.
 - **Clicking away closes the right-click menu of a session on another Mac** (DEV-2203), as it
   does for a session on this one. The file menu in the Reader tab closes the same way.
 
