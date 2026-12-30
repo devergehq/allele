@@ -13,6 +13,10 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+### Changed
+- **The alert about a flood of permission checks says what to do** (DEV-2076): if it lasts
+  more than ten minutes, save your work and restart the Mac.
+
 ## [0.30.0] - 2026-12-30
 
 ### Added
