@@ -49,8 +49,9 @@ impl Row {
     }
 
     /// What is known of it: that it was started, or without a time in
-    /// `started_at`, that it may have been.
-    pub(crate) fn entry(&self) -> SessionEntry {
+    /// `started_at`, that it may have been, and `state_age_secs` ago.
+    pub(crate) fn entry(&self, now: SystemTime) -> SessionEntry {
+        let now = now.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
         SessionEntry {
             session_id: self.session_id.clone(),
             name: self.name.clone(),
@@ -61,6 +62,7 @@ impl Row {
             depth: 1,
             machine: Some(self.machine.clone()),
             started_at: if self.unsure { 0 } else { self.at },
+            state_age_secs: now.saturating_sub(self.at),
             ..SessionEntry::default()
         }
     }

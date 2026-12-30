@@ -519,6 +519,19 @@ fn an_unclear_start_is_settled_by_its_macs_list(cx: &mut gpui::TestAppContext) {
     let (code, text) = code_and_text(crate::dispatch::ext::unlisted(&unlisted[0]));
     assert_eq!(code, ErrorCode::SessionNotListed);
     assert!(text.contains("no clear answer"), "{text}");
+    assert!(text.contains("still be starting"), "{text}");
+    let mut later = unlisted[0].clone();
+    for (age, says) in [
+        (599, "still be starting"),
+        (600, "most likely didn't start"),
+    ] {
+        let row = placed.rows().remove(0);
+        later.state_age_secs = row
+            .entry(std::time::UNIX_EPOCH + Duration::from_secs(row.at + age))
+            .state_age_secs;
+        let (_, text) = code_and_text(crate::dispatch::ext::unlisted(&later));
+        assert!(text.contains(says), "{age}: {text}");
+    }
 
     let there = serde_json::from_value::<SessionEntry>(serde_json::json!({
         "id": "new", "label": "Worker", "project_id": "p", "project_name": "app", "status": "running",

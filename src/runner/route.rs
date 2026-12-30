@@ -150,7 +150,7 @@ fn known(services: &AppServices) -> (Vec<(PeerId, SessionEntry)>, Vec<SessionEnt
             }
             continue;
         }
-        let mut entry = row.entry();
+        let mut entry = row.entry(now);
         let peer = peers.iter().find(|p| p.id.to_string() == row.peer);
         let host = peer.and_then(|p| remote.hosts().get(p.id));
         let connected = host.is_some_and(|h| h.reachability() == Reachability::Connected);

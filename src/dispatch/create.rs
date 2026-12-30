@@ -531,7 +531,11 @@ fn check_id(
     let ours = uuid::Uuid::parse_str(id).is_ok_and(|uuid| uuid.to_string() == id);
     let has = |state: &AppState| {
         let mut starting = state.projects.iter().flat_map(|p| &p.loading_sessions);
-        find_session(state, id).is_some() || starting.any(|s| s.id == id)
+        // An archive is kept in git under its session's id.
+        let mut archived = state.projects.iter().flat_map(|p| &p.archives);
+        find_session(state, id).is_some()
+            || starting.any(|s| s.id == id)
+            || archived.any(|a| a.id == id)
     };
     let others = crate::open_windows::others(cx);
     if ours && !has(state) && !others.iter().any(|o| has(o.read(cx))) {
@@ -1254,6 +1258,14 @@ mod tests {
     fn only_a_paired_macs_agent_chooses_the_id_and_only_a_free_one(cx: &mut TestAppContext) {
         let mut project = crate::project::Project::new("app".into(), "/src/app".into());
         let (taken, free) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4().to_string());
+        let archived = uuid::Uuid::new_v4().to_string();
+        project.archives.push(crate::state::ArchivedSession {
+            id: archived.clone(),
+            project_id: project.id.clone(),
+            label: String::new(),
+            archived_at: 0,
+            orchestration: None,
+        });
         project
             .loading_sessions
             .push(crate::project::LoadingSession {
@@ -1271,7 +1283,7 @@ mod tests {
         };
         assert_eq!(check(&free, cx), Ok(()));
         let shouted = free.to_uppercase();
-        for bad in [&*taken.to_string(), "", "../../x", &*shouted] {
+        for bad in [&*taken.to_string(), &*archived, "", "../../x", &*shouted] {
             assert_eq!(check(bad, cx), Err(ErrorCode::BadRequest), "{bad}");
         }
 
