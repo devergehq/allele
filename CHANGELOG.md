@@ -59,6 +59,8 @@ Changes on `master` awaiting the next tagged release.
   could lose the note that Claude may trust its folder, and end at once.
 - **An agent hears at once when the session it started has ended** (DEV-2211). It waited two
   minutes and was told that the session was alive.
+- **A session that has ended on a paired Mac says so** (DEV-2211), with a link to its screen.
+  One that ended before its first answer was an empty page.
 
 ## [0.30.0] - 2026-12-30
 
