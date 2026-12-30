@@ -1289,7 +1289,7 @@ impl AppState {
                     );
                     self.sync_notice = Some(
                         "This session was pulled from another Mac. Configure Settings → Sync \
-                         so its workspace can be rebuilt here."
+                         so its session folder can be rebuilt here."
                             .to_string(),
                     );
                     // DEV-27: also surface an actionable per-row failure so the
