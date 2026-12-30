@@ -494,15 +494,18 @@ nothing on `control.sock` can claim to be a person.
 | `agent` | `control` and `agents` | Dispatched, at the depth of a caller Allele doesn't know, and counted in this Mac's cap | Only sessions that agents started |
 | left out (an older Allele) | `control` | As for an agent | As for an agent |
 
-- `agents` is on until someone turns it off for that Mac, also for one paired
-  before it existed (`remote::peers::AGENTS_BY_DEFAULT`). It never gives more than
+- `agents` is on, also for a Mac paired before it existed
+  (`remote::peers::AGENTS_BY_DEFAULT`). No agent can ask yet; the switch to turn it
+  off comes with the first that can (DEV-1778). It never gives more than
   the pairing does: without `control` it counts for nothing.
 - An agent may send a prompt to any session, whoever started it, as on this Mac
   (`sessions_prompt`).
 - An agent there can't add a project, whatever the grant (§7.9).
 - A person's session is parked in `pending_dispatch_origins` as `Human`. That
   keeps the keyboard and the selection of whoever is at this Mac where they are.
-- Its create is answered once the session exists. Enter is never sent again to
+- A paired Mac's agent is refused at once while macOS stands still. An agent here
+  waits (DEV-2077).
+- A person's create is answered once the session exists. Enter is never sent again to
   confirm the prompt, because the person has the session open.
 
 ### 4.9 `cx.notify()` can flush the dirty flags before you read them

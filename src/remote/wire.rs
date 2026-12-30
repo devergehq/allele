@@ -626,6 +626,11 @@ mod tests {
         };
         assert_eq!(serde_json::to_string(&request).unwrap(), by_agent);
         assert_eq!(serde_json::from_str::<Frame>(by_agent).unwrap(), request);
+        // Someone this Allele doesn't know is refused, not taken for one that
+        // didn't say. The number is there to answer to.
+        let by_other = by_agent.replace("agent", "robot");
+        assert!(decode(by_other.as_bytes()).is_err());
+        assert_eq!(request_id(by_other.as_bytes()), Some(7));
         let response = Frame::Response {
             id: 7,
             result: Response::Error {

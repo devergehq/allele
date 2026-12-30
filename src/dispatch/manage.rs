@@ -1610,6 +1610,103 @@ mod prompt_tests {
         assert_eq!(rig.got(), PASTED);
     }
 
+    /// DEV-1194, through the control loop: who asked reaches every operation it
+    /// changes. A cap of zero and a group name that is too long make a create
+    /// say how far it got, before any folder is made.
+    #[gpui::test]
+    fn the_control_loop_passes_on_who_asked(cx: &mut TestAppContext) {
+        use crate::dispatch::protocol::{CreateRequest, Request};
+        use crate::dispatch::server::ControlRequest;
+
+        let rig = Rig::new("who-asked", cx);
+        rig.fx.update(cx, |state, _w, _cx| {
+            state.user_settings.dispatch.max_sessions = 0;
+            state.user_settings.agents = vec![crate::settings::AgentConfig {
+                id: "stand-in".into(),
+                kind: crate::settings::AgentKind::Generic,
+                display_name: "Stand-in".into(),
+                path: Some("/bin/sh".into()),
+                extra_args: Vec::new(),
+                enabled: true,
+            }];
+        });
+        let senders = tempfile::tempdir().expect("a folder");
+        crate::senders::TEST_DIR.set(Some(senders.path().into()));
+        let (tx, rx) = channel();
+        let (_screens, screens_rx) = channel();
+        let (_conversations, conversations_rx) = channel();
+        cx.update(|cx| spawn_control_loop(rx, screens_rx, conversations_rx, cx));
+        let ask = |asked_by, request: Request, cx: &mut TestAppContext| {
+            let (reply, answer) = channel();
+            tx.send(ControlRequest {
+                request,
+                client: None,
+                asked_by,
+                reply,
+            })
+            .expect("the loop runs");
+            rig.until(cx, || answer.try_recv().ok())
+        };
+        let person = Some(AskedBy::Person);
+        let agent = Some(AskedBy::Agent);
+        let id = || "by-hand".to_string();
+
+        let create = || {
+            Request::SessionsCreate(CreateRequest {
+                project: "alpha".into(),
+                name: "worker".into(),
+                prompt: String::new(),
+                orchestration: Default::default(),
+                caller_session_id: None,
+                caller_reply_to: None,
+                group: Some("g".repeat(200)),
+            })
+        };
+        let refused = |answer| match answer {
+            Response::Error { code, .. } => Some(code),
+            _ => None,
+        };
+        assert_eq!(
+            refused(ask(agent, create(), cx)),
+            Some(ErrorCode::CapacityExceeded)
+        );
+        assert_eq!(
+            refused(ask(person, create(), cx)),
+            Some(ErrorCode::BadRequest)
+        );
+
+        rig.draw(&with_box(&[PLACEHOLDER], 2), cx);
+        let prompt = Request::SessionsPrompt {
+            session_id: id(),
+            prompt: "the build is green".into(),
+        };
+        let answer = ask(person, prompt, cx);
+        assert!(matches!(answer, Response::Prompted { .. }), "{answer:?}");
+        let recorded = std::fs::read_to_string(senders.path().join("by-hand.jsonl"));
+        let recorded = recorded.expect("a recorded sender");
+        let you = serde_json::to_value(crate::stream::Sender::You).unwrap();
+        let entry: serde_json::Value = serde_json::from_str(recorded.trim()).unwrap();
+        assert_eq!(entry["sender"], you);
+
+        rig.status(SessionStatus::ResponseReady, cx);
+        let interrupt = || Request::SessionsInterrupt { session_id: id() };
+        assert_eq!(
+            refused(ask(agent, interrupt(), cx)),
+            Some(ErrorCode::NotDispatched)
+        );
+        let answer = ask(person, interrupt(), cx);
+        assert!(matches!(answer, Response::Interrupted { .. }), "{answer:?}");
+
+        let discard = || Request::SessionsDiscard { session_id: id() };
+        assert_eq!(
+            refused(ask(agent, discard(), cx)),
+            Some(ErrorCode::NotDispatched)
+        );
+        let answer = ask(person, discard(), cx);
+        assert!(matches!(answer, Response::Discarded { .. }), "{answer:?}");
+        crate::senders::TEST_DIR.set(None);
+    }
+
     #[gpui::test]
     fn unsent_text_holds_the_prompt_until_it_is_gone(cx: &mut TestAppContext) {
         let rig = Rig::new("prompt-draft", cx);

@@ -516,7 +516,9 @@ pub fn build_command(agent: &AgentConfig, ctx: &SpawnCtx, resume: bool) -> Optio
     // turn, and handing it another would start it over (DEV-604).
     if !resume && adapter.consumes_initial_prompt() {
         if let Some(prompt) = ctx.initial_prompt.filter(|p| !p.trim().is_empty()) {
-            args.push(prompt.to_string());
+            // A list, say. The agent would read it as an option (DEV-1194).
+            let space = if prompt.starts_with('-') { " " } else { "" };
+            args.push(format!("{space}{prompt}"));
         }
     }
 
@@ -581,6 +583,24 @@ mod tests {
             extra_args: Vec::new(),
             enabled,
         }
+    }
+
+    #[test]
+    fn a_prompt_that_starts_with_a_dash_is_not_an_option() {
+        let agent = cfg("claude", AgentKind::Claude, Some("/bin/true"), true);
+        let last = |prompt| {
+            let ctx = SpawnCtx {
+                session_id: "abc",
+                label: "Claude 1",
+                hooks_settings_path: None,
+                has_history: false,
+                initial_prompt: Some(prompt),
+            };
+            let command = build_command(&agent, &ctx, false).expect("a command");
+            command.args.last().cloned().expect("a prompt")
+        };
+        assert_eq!(last("- one\n- two"), " - one\n- two");
+        assert_eq!(last("one - two"), "one - two");
     }
 
     /// DEV-604: the brief rides the command line, so nothing is typed into a
