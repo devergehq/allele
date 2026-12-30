@@ -1318,6 +1318,16 @@ mod tests {
         assert!(message.ends_with("was not started."), "{message}");
     }
 
+    /// It said that Allele was shutting down, though only a window had closed.
+    #[gpui::test]
+    fn a_closed_window_is_not_called_a_shutdown(cx: &mut TestAppContext) {
+        let gone = gpui::WeakEntity::<AppState>::new_invalid();
+        let looked = update_in_main_window(&gone, &mut cx.to_async(), |_, _, _| ());
+        let why = looked.expect_err("there is no window").to_string();
+        assert!(why.contains("its window was closed"), "{why}");
+        assert!(!why.contains("shutting down"), "{why}");
+    }
+
     /// Its caller would create a second one, reading only that a window is gone.
     #[test]
     fn a_session_whose_window_went_is_not_reported_as_never_started() {
