@@ -11,6 +11,7 @@ use crate::rich::RichView;
 use crate::session_panel::draw::{render_panel, PanelHost, Shown, Ui};
 use crate::session_panel::facts::PanelAnswer;
 use crate::session_panel::made::Opens;
+use crate::session_panel::plan::{self, Draft};
 use crate::session_panel::watched::opens_anywhere;
 
 impl ConversationPane {
@@ -31,13 +32,24 @@ impl ConversationPane {
             cannot: self.cannot_answer(),
             files: None,
             typing: None,
+            draft: self.draft.clone(),
+            widest: self.panel_widest,
         };
         Some(render_panel(shown, cx))
     }
 
     /// Whether Claude has asked something that is still open.
     pub fn asks_you(&self, cx: &App) -> bool {
-        !self.rich.read(cx).asks().open().is_empty()
+        !self.rich.read(cx).asks().open().is_empty() || self.plan_card(cx).is_some()
+    }
+
+    /// The plan the session waits with.
+    pub(super) fn plan_card(&self, cx: &App) -> Option<crate::rich::PlanCard> {
+        let facts = self.conversation.panel()?;
+        let status = self.conversation.status();
+        let wants = status.map_or(WantsNow::default(), |status| status.facts.wants);
+        let said = self.rich.read(cx).milestones();
+        plan::card(facts.plan.as_ref(), &said, &wants)
     }
 
     /// Whether the other Mac has sent what a panel shows.
@@ -104,6 +116,20 @@ impl PanelHost for ConversationPane {
     fn answer_question(&mut self, id: &str, ix: usize, cx: &mut Context<Self>) {
         let (id, choice) = (id.to_string(), ix);
         self.answer_panel(PanelAnswer::Question { id, choice }, cx);
+    }
+
+    fn draft(&mut self) -> &mut Draft {
+        &mut self.draft
+    }
+
+    fn tell(&mut self, text: String, was: Draft, cx: &mut Context<Self>) -> bool {
+        // Given back, this would be there twice.
+        let mine = std::mem::take(&mut self.draft);
+        let went = self.send(text, Vec::new(), Some(was), cx);
+        if went {
+            self.draft = mine;
+        }
+        went
     }
 
     fn open_terminal(&mut self, _w: &mut Window, cx: &mut Context<Self>) {

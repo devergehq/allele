@@ -70,7 +70,10 @@ impl Alert {
     pub(crate) fn body(self) -> String {
         match self {
             Alert::Flood { per_second } => {
-                format!("About {per_second} a second. Sessions may stand still until it settles.")
+                format!(
+                    "About {per_second} a second. Sessions may stand still until it settles. \
+                     If it lasts more than ten minutes, save your work and restart the Mac."
+                )
             }
             Alert::Question => "Sessions may stand still until you give it. Look for its window; \
                  it may be behind others."
