@@ -26,8 +26,9 @@ const FILE_ENDINGS: &[&str] = &[
 
 pub(super) type Found = Vec<(Range<usize>, SharedString)>;
 
-/// The addresses and files in `text`, in order, each with what to open.
-pub(super) fn find(text: &str, files: bool) -> Found {
+/// The addresses and files in `text`, in order, each with what to open. `code`
+/// is where the text is set as code.
+pub(super) fn find(text: &str, files: bool, code: &[Range<usize>]) -> Found {
     if !text.contains(['/', '.']) {
         return Vec::new();
     }
@@ -44,11 +45,13 @@ pub(super) fn find(text: &str, files: bool) -> Found {
         })
         .collect();
     if files {
+        for (bytes, target) in with_spaces(text, code) {
+            if !overlaps(&found, &bytes) {
+                found.push((bytes, target));
+            }
+        }
         for token in row_tokens(&chars) {
-            if urls
-                .iter()
-                .any(|url| url.start <= token.raw_end && token.raw_start < url.end)
-            {
+            if overlaps(&found, &(at[token.raw_start]..at[token.raw_end + 1])) {
                 continue;
             }
             // "@src/main.rs" is how a message names a file.
@@ -61,6 +64,89 @@ pub(super) fn find(text: &str, files: bool) -> Found {
         found.sort_by_key(|(range, _)| range.start);
     }
     found
+}
+
+fn overlaps(found: &Found, bytes: &Range<usize>) -> bool {
+    let mut all = found.iter();
+    all.any(|(at, _)| at.start < bytes.end && bytes.start < at.end)
+}
+
+/// The files whose path has a space in it (DEV-2196). Only quotes and code say
+/// where such a path begins and ends.
+fn with_spaces(text: &str, code: &[Range<usize>]) -> Found {
+    let mut found = Found::new();
+    if !text.contains(' ') || !text.contains('/') {
+        return found;
+    }
+    let mut add = |bytes: Range<usize>, rooted: bool| {
+        let target = spaced_file(&text[bytes.clone()], rooted);
+        found.extend(target.map(|target| (bytes, target.into())));
+    };
+    for bytes in code {
+        add(bytes.clone(), true);
+    }
+    let mut before = None;
+    for (at, c) in text.char_indices() {
+        let opens = !before.replace(c).is_some_and(char::is_alphanumeric);
+        let close = match c {
+            '"' | '\'' | '`' => c,
+            '“' => '”',
+            '‘' => '’',
+            _ => continue,
+        };
+        if opens {
+            let from = at + c.len_utf8();
+            let end = text[from..].find([close, '\n']).map(|len| from + len);
+            if let Some(end) = end.filter(|end| text[*end..].starts_with(close)) {
+                add(from..end, c == '`');
+            }
+        }
+    }
+    found
+}
+
+/// The file that all of `text` names, when it has a space in it. In code it
+/// has to be `rooted`: what else has a space there is mostly a command.
+fn spaced_file(text: &str, rooted: bool) -> Option<String> {
+    let (path, line) = parse_line_col_suffix(text);
+    let known = |c: char| c.is_alphanumeric() || "/._-~+@ ()&,'".contains(c);
+    if !path.contains(' ') || path.trim() != path || is_truncated(path) || path.contains("//") {
+        return None;
+    }
+    let from_root = path.starts_with('/') || path.starts_with("~/");
+    // "see docs/a.md" is words before a path.
+    let (first, _) = path.split_once('/')?;
+    if !path.chars().all(known) || (rooted && !from_root) || first.contains(' ') {
+        return None;
+    }
+    let (_, ending) = path.rsplit('/').next()?.rsplit_once('.')?;
+    let is_ending = |e: &str| {
+        (1..=8).contains(&e.len())
+            && e.chars().all(char::is_alphanumeric)
+            && e.chars().any(|c| c.is_ascii_alphabetic())
+    };
+    // "/bin/cat a.md", "run.sh docs/a.md" and "/x/go -v ./a.md" are commands.
+    let (program, rest) = path.split_once(' ')?;
+    let names_a_file = |word: &str| {
+        let ending = word.trim_end_matches(',').rsplit_once('.');
+        ending.is_some_and(|(_, ending)| FILE_ENDINGS.contains(&ending))
+    };
+    let is_argument = |word: &str| word.len() > 1 && word.starts_with(['-', '/', '~', '.']);
+    let mut words: Vec<&str> = path.split(' ').collect();
+    words.pop();
+    if !is_ending(ending)
+        || program
+            .split('/')
+            .any(|folder| matches!(folder, "bin" | ".bin"))
+        || rest.split(' ').any(is_argument)
+        || words.into_iter().any(names_a_file)
+    {
+        return None;
+    }
+    Some(match line {
+        Some((line, _)) => format!("{path}:{line}"),
+        None => path.to_string(),
+    })
 }
 
 /// The file that `token` names, as `path` or `path:line`.
@@ -109,7 +195,7 @@ pub(super) fn sink(cx: &mut Context<RichView>) -> LinkSink {
 /// `text` in the style around it, with its links underlined and live. `id` is
 /// unique in the conversation.
 pub(super) fn text(id: String, text: String, cx: &mut Context<RichView>) -> AnyElement {
-    let found = find(&text, true);
+    let found = find(&text, true, &[]);
     if found.is_empty() {
         return selection::text(text);
     }
@@ -200,7 +286,7 @@ mod tests {
     use super::find;
 
     fn targets(text: &str) -> Vec<String> {
-        let found = find(text, true);
+        let found = find(text, true, &[]);
         found.into_iter().map(|(_, to)| to.to_string()).collect()
     }
 
@@ -211,7 +297,7 @@ mod tests {
             targets(text),
             ["https://a.b/pull/393", "http://x.y/z?q=1", "https://c.d"]
         );
-        let (at, to) = find(text, false).remove(0);
+        let (at, to) = find(text, false, &[]).remove(0);
         assert_eq!(&text[at], to.as_ref());
     }
 
@@ -229,6 +315,63 @@ mod tests {
                 "/etc/hosts"
             ]
         );
+    }
+
+    #[test]
+    fn quotes_hold_a_path_with_spaces_together() {
+        for (text, wanted) in [
+            (r#"Open "docs/My Notes/a.md" now"#, "docs/My Notes/a.md"),
+            ("in 'src/My App/main.rs:12:3'.", "src/My App/main.rs:12"),
+            ("é “~/My Docs (old)/b, c.pdf”", "~/My Docs (old)/b, c.pdf"),
+            ("`/Users/me/My Docs/a.md`", "/Users/me/My Docs/a.md"),
+        ] {
+            assert_eq!(targets(text), [wanted], "{text}");
+        }
+        let text = r#"é "docs/My Notes/a.md""#;
+        let (at, _) = find(text, true, &[]).remove(0);
+        assert_eq!(&text[at], "docs/My Notes/a.md");
+    }
+
+    #[test]
+    fn code_holds_a_path_with_spaces_together() {
+        let text = "See /Users/me/My Docs/a.md:7 and src/b.rs";
+        let code = 4..28;
+        assert_eq!(&text[code.clone()], "/Users/me/My Docs/a.md:7");
+        let found = find(text, true, &[code]);
+        let to: Vec<_> = found.iter().map(|(_, to)| to.as_ref()).collect();
+        assert_eq!(to, ["/Users/me/My Docs/a.md:7", "src/b.rs"]);
+    }
+
+    #[test]
+    fn a_command_is_not_a_path_with_spaces() {
+        for (command, wanted) in [
+            ("/usr/bin/cat src/a.md", vec!["/usr/bin/cat", "src/a.md"]),
+            ("cat src/a.md", vec!["src/a.md"]),
+            ("/x/run.sh docs/a.md", vec!["/x/run.sh", "docs/a.md"]),
+            ("/x/go -v b/a.md", vec!["/x/go", "b/a.md"]),
+            ("/x/go ./b/a.md", vec!["/x/go", "./b/a.md"]),
+        ] {
+            let all = 0..command.len();
+            let found = find(command, true, &[all]);
+            let to: Vec<_> = found.iter().map(|(_, to)| to.as_ref()).collect();
+            assert_eq!(to, wanted, "{command}");
+            assert_eq!(targets(&format!("`{command}`")), wanted, "{command}");
+        }
+    }
+
+    #[test]
+    fn quoted_words_are_not_a_path() {
+        for (text, wanted) in [
+            (r#""x/.bin/run all b/a.md""#, vec!["b/a.md"]),
+            (r#""see docs/a.md""#, vec!["docs/a.md"]),
+            (r#""src/a.rs and src/b.rs""#, vec!["src/a.rs", "src/b.rs"]),
+            (r#""this and/or that""#, vec![]),
+            ("it's in docs/a.md, isn't it", vec!["docs/a.md"]),
+            ("\"docs/My\nNotes/a.md\"", vec!["Notes/a.md"]),
+            (r#""https://a.b/c d/e.md""#, vec!["https://a.b/c", "d/e.md"]),
+        ] {
+            assert_eq!(targets(text), wanted, "{text}");
+        }
     }
 
     #[test]
@@ -324,6 +467,10 @@ mod click_tests {
         assert_eq!(
             said(cx, "In `src/some/file.rs:12:3`"),
             ["src/some/file.rs:12"]
+        );
+        assert_eq!(
+            said(cx, "In **the** `/w/My Docs/a.md:12` file"),
+            ["/w/My Docs/a.md:12"]
         );
         assert_eq!(said(cx, &format!("[the page]({ADDRESS})")), [ADDRESS]);
         assert_eq!(said(cx, &format!("```\nsaved {ADDRESS}\n```")), [ADDRESS]);

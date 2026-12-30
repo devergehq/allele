@@ -811,6 +811,7 @@ async fn push_status(
     registry: PeerRegistry,
     peer: PeerId,
 ) {
+    feed.first_list_due().await;
     loop {
         let sub = feed.subscribe();
         let mut deltas = sub.deltas;

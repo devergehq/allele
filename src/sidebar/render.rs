@@ -27,9 +27,9 @@ use crate::SimpleTooltip;
 
 /// Left indents matching the rows each confirmation strip sits beneath, so the
 /// prompt lines up with the thing it is about to destroy.
-mod px_indent {
+pub(super) mod px_indent {
     /// Matches the session row's `pl(24)`.
-    pub(super) const SESSION: f32 = 24.0;
+    pub(in crate::sidebar) const SESSION: f32 = 24.0;
     /// Matches the archive row's `pl(24)`.
     pub(super) const ARCHIVE: f32 = 24.0;
     /// Matches the ARCHIVES section header's `px(16)`. Used by the bulk-delete
@@ -54,7 +54,7 @@ type ConfirmHandler = Box<dyn Fn(&mut AppState, &mut Context<AppState>)>;
 /// The owning row keeps its `danger` tint while this is visible — that, not
 /// the copy, is what identifies which row is about to be destroyed, so the
 /// message never has to spell out a path.
-fn confirm_strip(
+pub(super) fn confirm_strip(
     id_prefix: String,
     // Owned rather than `&'static str` so a caller can name what it is about to
     // destroy — the bulk-archive prompt interpolates a count.
@@ -70,6 +70,7 @@ fn confirm_strip(
                   danger: bool,
                   handler: ConfirmHandler,
                   cx: &mut Context<AppState>| {
+        let selector = id.clone();
         let base = div()
             .id(SharedString::from(id))
             .flex_shrink_0()
@@ -78,7 +79,8 @@ fn confirm_strip(
             .py(px(2.0))
             .min_h(px(DENSE_CONTROL_MIN_HEIGHT))
             .rounded(px(6.0))
-            .text_size(px(11.0));
+            .text_size(px(11.0))
+            .debug_selector(move || super::remote_rows::drawn_as(selector));
         let styled = if danger {
             base.bg(theme().tint_danger)
                 .text_color(theme().danger)

@@ -13,11 +13,13 @@ use crate::actions::{DraggedRow, SessionAction, SidebarAction};
 use crate::app_state::AppState;
 use crate::icon::{icon, name as icons};
 use crate::remote::tag::{MachineTag, TagColor};
-use crate::remote_sessions::RemoteSessionKey;
+use crate::remote_sessions::{RemoteSessionAction, RemoteSessionKey};
 use crate::session::SessionStatus;
 use crate::sidebar::machines::{self, MachineLink, MachineView, RemoteSessionView};
 use crate::sidebar::placement::{Placement, Starting};
-use crate::sidebar::render::{session_matches_filter, session_survives_active_only};
+use crate::sidebar::render::{
+    confirm_strip, px_indent, session_matches_filter, session_survives_active_only,
+};
 use crate::sidebar::row_order::{may_join, RowKey};
 use crate::theme::{theme, with_alpha};
 use crate::SimpleTooltip;
@@ -476,6 +478,7 @@ pub(super) fn render_remote_session_row(
         machine.is_connected(),
         state.remote.hosts().grant(machine.id),
     );
+    let confirming = manageable && state.remote_ui.confirming_discard.as_ref() == Some(&row_key);
     let stale = machine.is_stale();
     let attention = (session.status == SessionStatus::AwaitingInput)
         .then_some(session.attention)
@@ -511,12 +514,17 @@ pub(super) fn render_remote_session_row(
     let menu_label = session.label.clone();
     let menu_host = machine.name.clone();
     let drag_key = RowKey::Remote(row_key.clone());
+    let discard_key = row_key.clone();
+    let hover_group = format!("remote-sess-{key}");
     let row = div()
         .id(SharedString::from(format!("remote-session-{key}")))
+        .group(hover_group.clone())
         .pl(px(24.0))
         .pr(px(12.0))
         .py(px(5.0))
-        .bg(if selected {
+        .bg(if confirming {
+            theme().tint_danger
+        } else if selected {
             theme().bg_raised
         } else {
             theme().bg_surface
@@ -538,6 +546,10 @@ pub(super) fn render_remote_session_row(
                 .text_color(label_color)
                 .child(session.label.clone()),
         )
+        // Before the tag, so the tags of all rows stay in one column.
+        .when(manageable, |row| {
+            row.child(discard_button(discard_key.clone(), hover_group, cx))
+        })
         .child(tag_chip(&machine.tag, stale).debug_selector({
             let kind = if stale { "offline-tag" } else { "tag" };
             let id = session.id.clone();
@@ -592,7 +604,7 @@ pub(super) fn render_remote_session_row(
             )
             .into_any_element();
     }
-    row.on_mouse_down(
+    let row = row.on_mouse_down(
         MouseButton::Right,
         cx.listener(
             move |this: &mut AppState, event: &MouseDownEvent, _window, cx| {
@@ -604,13 +616,90 @@ pub(super) fn render_remote_session_row(
                     label: menu_label.clone(),
                     host_name: menu_host.clone(),
                     position: event.position,
-                    confirming_discard: false,
                 });
                 cx.notify();
             },
         ),
+    );
+    if !confirming {
+        return row.into_any_element();
+    }
+    let discard = {
+        let (label, host_name) = (session.label.clone(), machine.name.clone());
+        move |this: &mut AppState, cx: &mut Context<AppState>| {
+            this.remote_ui.confirming_discard = None;
+            let action = RemoteSessionAction::Discard {
+                key: discard_key.clone(),
+                label: label.clone(),
+                host_name: host_name.clone(),
+            };
+            this.queue_remote(action, cx);
+        }
+    };
+    div()
+        .flex()
+        .flex_col()
+        .child(row)
+        .child(confirm_strip(
+            format!("remote-discard-{key}"),
+            remote_discard_prompt(&machine.name),
+            "Discard",
+            px_indent::SESSION,
+            discard,
+            |this, cx| {
+                this.remote_ui.confirming_discard = None;
+                cx.notify();
+            },
+            cx,
+        ))
+        .into_any_element()
+}
+
+/// What discarding a session on `host` asks. Only its session folder goes: a
+/// workspace holds projects, and nothing here deletes one (DEV-2204).
+pub(super) fn remote_discard_prompt(host: &str) -> String {
+    format!(
+        "Discard this session folder on {host}? Its work is committed and its branch archived \
+         there first."
     )
-    .into_any_element()
+}
+
+/// The bin on a row whose Mac lets this one control its sessions, shown on
+/// hover as on a local row. It only asks; the strip under the row discards.
+fn discard_button(
+    key: RemoteSessionKey,
+    hover_group: String,
+    cx: &mut Context<AppState>,
+) -> impl IntoElement {
+    let session_id = key.session_id.clone();
+    div()
+        .id(SharedString::from(format!(
+            "remote-discard-{}-{session_id}",
+            key.peer.short()
+        )))
+        .flex_shrink_0()
+        .invisible()
+        .group_hover(hover_group, |s| s.visible())
+        .cursor_pointer()
+        .p(px(4.0))
+        .rounded(px(6.0))
+        .hover(|s| s.bg(theme().bg_raised))
+        .child(icon(icons::TRASH, 13.0, theme().text_ghost))
+        .debug_selector(move || drawn_as(format!("discard-{session_id}")))
+        .tooltip(|_window, cx| {
+            cx.new(|_| SimpleTooltip {
+                text: "Discard session".into(),
+            })
+            .into()
+        })
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this: &mut AppState, _event, _window, cx| {
+                cx.stop_propagation();
+                this.remote_ui.confirming_discard = Some(key.clone());
+                cx.notify();
+            }),
+        )
 }
 
 /// Make `row` a landing place for the rows that may join `onto`: any row of
