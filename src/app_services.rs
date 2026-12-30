@@ -137,3 +137,32 @@ pub(crate) fn start(cx: &mut App, settings: &Settings, hooks_settings_path: Opti
 pub(crate) fn get(cx: &App) -> &AppServices {
     cx.global::<AppServices>()
 }
+
+/// Set services that are paired with a Mac called `machine`, which has a
+/// session under each of `ids`. For tests in `src/dispatch/`, which may not
+/// name what this is made of (`tests/architecture.rs`).
+#[cfg(test)]
+pub(crate) fn pair_for_test(cx: &mut App, machine: &str, ids: &[&str]) {
+    use crate::status_feed::model::{FeedStatus, SessionEntry, StatusSnapshot};
+    let remote = RemoteService::offline(&Default::default());
+    let id = crate::remote::LocalIdentity::ephemeral().id();
+    let peer = crate::remote::peers::TrustedPeer::newly_paired(id, machine);
+    remote.registry().add_paired(peer).unwrap();
+    let session = |id: &&str| SessionEntry {
+        id: id.to_string(),
+        label: format!("{id} on {machine}"),
+        project_id: "p".into(),
+        project_name: "app".into(),
+        git_remote: None,
+        group: None,
+        status: FeedStatus::Idle,
+        attention: None,
+        dispatched: true,
+        last_activity_ms: 1,
+    };
+    let sessions = ids.iter().map(session).collect();
+    remote
+        .hosts()
+        .snapshot(id, StatusSnapshot { seq: 1, sessions });
+    cx.set_global(AppServices::with_remote(remote));
+}

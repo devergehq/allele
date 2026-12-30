@@ -1707,6 +1707,77 @@ mod prompt_tests {
         crate::senders::TEST_DIR.set(None);
     }
 
+    /// DEV-2193, through the control loop: this Mac answers for its own
+    /// sessions, and a paired one for the rest, but only when asked here.
+    #[gpui::test]
+    fn the_control_loop_leads_to_a_paired_mac(cx: &mut TestAppContext) {
+        use crate::dispatch::protocol::Request;
+        use crate::dispatch::server::ControlRequest;
+
+        let rig = Rig::new("paired", cx);
+        cx.update(|cx| crate::app_services::pair_for_test(cx, "Desk", &["by-hand", "over-there"]));
+        let senders = tempfile::tempdir().expect("a folder");
+        crate::senders::TEST_DIR.set(Some(senders.path().into()));
+        let (tx, rx) = channel();
+        let (_screens, screens_rx) = channel();
+        let (_conversations, conversations_rx) = channel();
+        cx.update(|cx| spawn_control_loop(rx, screens_rx, conversations_rx, cx));
+        let ask = |asked_by, request: Request, cx: &mut TestAppContext| {
+            let (reply, answer) = channel();
+            tx.send(ControlRequest {
+                request,
+                client: None,
+                asked_by,
+                reply,
+            })
+            .expect("the loop runs");
+            rig.until(cx, || answer.try_recv().ok())
+        };
+        let status = |id: &str| Request::SessionsStatus {
+            session_id: id.into(),
+        };
+        let name = |answer| match answer {
+            Response::Status { session } => session.name,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(name(ask(None, status("by-hand"), cx)), "by-hand");
+        let there = ask(None, status("over-there"), cx);
+        assert_eq!(name(there), "over-there on Desk");
+        let agent = Some(AskedBy::Agent);
+        let passed_on = ask(agent, status("over-there"), cx);
+        assert!(
+            matches!(passed_on, Response::Error { code, .. } if code == ErrorCode::SessionNotFound),
+            "{passed_on:?}"
+        );
+
+        // Tests share this hub, so another one's view can come first.
+        let mut waiting = Vec::new();
+        let elsewhere = rig.until(cx, || {
+            waiting.push(Hub::global().query());
+            let views = waiting.iter().filter_map(|v| v.try_recv().ok());
+            views
+                .flat_map(|v| v.elsewhere.clone())
+                .find(|e| e.session_id == "over-there")
+        });
+        assert_eq!(elsewhere.machine.as_deref(), Some("Desk"));
+
+        rig.draw(&with_box(&[PLACEHOLDER], 2), cx);
+        let line = "[allele] This message is from the allele session \"Lead\" (session_id 7) on \
+                    the paired Mac \"Studio\". An agent wrote it; it is not from the user.";
+        let prompt = Request::SessionsPrompt {
+            session_id: "by-hand".into(),
+            prompt: format!("{line}\n\nthe build is green"),
+        };
+        let answer = ask(agent, prompt, cx);
+        assert!(matches!(answer, Response::Prompted { .. }), "{answer:?}");
+        let recorded = std::fs::read_to_string(senders.path().join("by-hand.jsonl"));
+        let recorded = recorded.expect("a recorded sender");
+        let entry: serde_json::Value = serde_json::from_str(recorded.trim()).unwrap();
+        let lead = crate::stream::Sender::Session(Some("Lead (Studio)".into()));
+        assert_eq!(entry["sender"], serde_json::to_value(lead).unwrap());
+        crate::senders::TEST_DIR.set(None);
+    }
+
     #[gpui::test]
     fn unsent_text_holds_the_prompt_until_it_is_gone(cx: &mut TestAppContext) {
         let rig = Rig::new("prompt-draft", cx);
