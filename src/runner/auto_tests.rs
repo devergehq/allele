@@ -292,13 +292,26 @@ fn a_check_counts_for_an_hour() {
     };
     assert_eq!(offer(true, 3599), Some(Ok(())));
     let failed = offer(false, 3599).unwrap().unwrap_err();
-    let again = "\u{201c}Check if Ready\u{201d} there checks again)";
+    let again = "and \u{201c}Check if Ready\u{201d} there checks again)";
     let why = "isn't ready for this project: no key";
-    assert_eq!(failed, format!("{why} (checked 59 min ago; {again}"));
+    assert_eq!(failed, format!("{why} (checked 59 min ago, {again}"));
     let failed = offer(false, 59).unwrap().unwrap_err();
-    assert_eq!(failed, format!("{why} (checked just now; {again}"));
+    assert_eq!(failed, format!("{why} (checked just now, {again}"));
     assert_eq!(offer(true, 3600), None);
     assert_eq!(last_check(&mac!("Desk").machine.offer.unwrap()), None);
+}
+
+/// The checks before it can use up the time. What is known needs none.
+#[gpui::test]
+async fn a_known_result_counts_when_no_time_is_left(cx: &mut gpui::TestAppContext) {
+    let ask = |mac: Mac| is_ready(None, mac.machine.offer, Duration::ZERO, cx.to_async());
+    let found = |ready: bool| serde_json::json!({ "ready": ready, "checked_at_ms": 1 });
+    let known = |ready| mac!("Desk", readiness: found(ready), checked_secs_ago: 5);
+    assert_eq!(ask(known(true)).await, Ok(()));
+    let failed = ask(known(false)).await.unwrap_err();
+    assert!(failed.starts_with("isn't ready"), "{failed}");
+    let unknown = ask(mac!("Desk")).await.unwrap_err();
+    assert!(unknown.starts_with("wasn't checked"), "{unknown}");
 }
 
 /// Through the drain's own door, with this Mac as the only one.
@@ -373,6 +386,6 @@ fn auto_goes_the_way_of_a_session_here(cx: &mut gpui::TestAppContext) {
     assert_eq!(
         text,
         "No Mac can take this session now: this Mac isn't ready for this project: no key \
-         (checked just now; \u{201c}Check if Ready\u{201d} there checks again). Nothing was started"
+         (checked just now, and \u{201c}Check if Ready\u{201d} there checks again). Nothing was started"
     );
 }

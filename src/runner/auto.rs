@@ -321,7 +321,7 @@ fn last_check(offer: &Offer) -> Option<Result<(), String>> {
     };
     // The agent can't ask for a new check, so it has to know who can.
     Some(ready(Some(found)).map_err(|why| {
-        format!("{why} (checked {ago}; \u{201c}Check if Ready\u{201d} there checks again)")
+        format!("{why} (checked {ago}, and \u{201c}Check if Ready\u{201d} there checks again)")
     }))
 }
 
@@ -333,16 +333,27 @@ fn ready(found: Option<&Readiness>) -> Result<(), String> {
     }
 }
 
-/// Whether the project is ready on `mac`, checking it there if need be.
+/// Whether the project is ready on a Mac. If that isn't known, it is checked
+/// there, for as long as is `left`.
 async fn is_ready(
     peer: Option<TrustedPeer>,
     offer: Option<Box<Offer>>,
+    left: Duration,
     cx: AsyncApp,
 ) -> Result<(), String> {
     let offer = offer.ok_or("gave no answer")?;
     if let Some(known) = last_check(&offer) {
         return known;
     }
+    if left.is_zero() {
+        return Err("wasn't checked, because the other checks took too long".into());
+    }
+    let limit = cx.background_executor().timer(left);
+    let found = app::within(check(peer, offer, cx), limit).await;
+    found.unwrap_or_else(|| Err("took too long to say whether it is ready".into()))
+}
+
+async fn check(peer: Option<TrustedPeer>, offer: Box<Offer>, cx: AsyncApp) -> Result<(), String> {
     let project = offer.project.ok_or("doesn't have this project")?;
     let failed = |why: String| format!("couldn't check whether it is ready: {why}");
     let Some(peer) = peer else {
@@ -384,19 +395,12 @@ async fn run(mut request: CreateRequest, cx: &mut AsyncApp) -> Response {
     let macs = start::survey(&job.project, caller, cx).await;
     macs.iter().for_each(Mac::log);
 
-    let (background, app) = (cx.background_executor().clone(), cx.clone());
+    let app = cx.clone();
     let until = Instant::now() + CHECKS_LIMIT;
     let choice = choose(macs, asked, &coming, |mac| {
-        let check = is_ready(mac.peer.clone(), mac.machine.offer.clone(), app.clone());
         let left = until.saturating_duration_since(Instant::now());
-        let limit = background.timer(left);
-        async move {
-            if left.is_zero() {
-                return Err("wasn't checked, because the other checks took too long".into());
-            }
-            let found = app::within(check, limit).await;
-            found.unwrap_or_else(|| Err("took too long to say whether it is ready".into()))
-        }
+        let (peer, offer) = (mac.peer.clone(), mac.machine.offer.clone());
+        is_ready(peer, offer, left, app.clone())
     });
     let Choice { mac, ticket, why } = match choice.await {
         Ok(choice) => choice,
