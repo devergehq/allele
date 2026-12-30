@@ -1043,6 +1043,7 @@ mod tests {
                 group: None,
                 machine: None,
                 chain: Vec::new(),
+                session_id: None,
             }),
         ];
         for op in &view {
@@ -1152,6 +1153,7 @@ mod tests {
             group: Some("g".into()),
             machine: Some("Studio".into()),
             chain: Vec::new(),
+            session_id: None,
         });
         let Request::SessionsCreate(req) = localise(op) else {
             panic!("still a create");
@@ -1218,6 +1220,7 @@ mod tests {
 
     fn create_with_chain(chain: Vec<Ancestor>) -> crate::dispatch::protocol::CreateRequest {
         crate::dispatch::protocol::CreateRequest {
+            session_id: None,
             project: "p".into(),
             name: "n".into(),
             prompt: "x".into(),

@@ -145,6 +145,9 @@ fn known(services: &AppServices) -> (Vec<(PeerId, SessionEntry)>, Vec<SessionEnt
     let (peers, now) = (remote.paired(), SystemTime::now());
     for row in services.placed.rows() {
         if seen.contains(&row.session_id) {
+            if row.unsure {
+                services.placed.confirm(&row.session_id);
+            }
             continue;
         }
         let mut entry = row.entry();
@@ -153,7 +156,7 @@ fn known(services: &AppServices) -> (Vec<(PeerId, SessionEntry)>, Vec<SessionEnt
         let connected = host.is_some_and(|h| h.reachability() == Reachability::Connected);
         match peer {
             // Its Mac's list is a moment behind.
-            Some(peer) if connected && row.is_fresh(now) => {
+            Some(peer) if connected && row.is_fresh(now) && !row.unsure => {
                 entry.state = allele_contract::State::Running;
                 listed.push((peer.id, entry));
             }

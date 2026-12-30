@@ -683,6 +683,7 @@ mod tests {
                 group: None,
                 machine: None,
                 chain: Vec::new(),
+                session_id: None,
             }),
         };
         let json = serde_json::to_vec(&frame).unwrap();

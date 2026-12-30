@@ -626,12 +626,30 @@ fn round_trip(request: &Value) -> Result<Value, String> {
     // leaves the connection in the legacy tier, where the op still works
     // with the narrower entry. So the answer is deliberately not checked.
     send(&hello_line())?;
-    send(request)
+    send(request).map_err(|e| no_answer(request, &e))
+}
+
+/// Allele took `request` and quit, or hung up, before it answered.
+fn no_answer(request: &Value, error: &str) -> String {
+    let create = request["op"] == "sessions_create";
+    let after = if create {
+        super::server::MAY_HAVE_STARTED
+    } else {
+        ""
+    };
+    format!("{error}{after}")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_create_that_got_no_answer_may_have_started() {
+        let told = |op: &str| no_answer(&json!({ "op": op }), "closed");
+        assert!(told("sessions_create").contains("may have started"));
+        assert_eq!(told("sessions_list"), "closed");
+    }
 
     /// Which control socket each `--mcp-serve` launch picks (DEV-943).
     ///

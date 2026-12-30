@@ -1663,6 +1663,7 @@ mod prompt_tests {
                 group: Some("g".repeat(200)),
                 machine: None,
                 chain: Vec::new(),
+                session_id: None,
             })
         };
         let refused = |answer| match answer {

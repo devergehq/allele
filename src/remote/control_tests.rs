@@ -229,6 +229,7 @@ fn create(caller: Option<&str>) -> Request {
         group: None,
         machine: None,
         chain: Vec::new(),
+        session_id: None,
     })
 }
 

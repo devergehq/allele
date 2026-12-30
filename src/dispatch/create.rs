@@ -337,6 +337,7 @@ fn begin(
                 None,
                 prompt,
                 request.orchestration,
+                given_id(request, asked_by),
                 window,
                 cx,
             )
@@ -408,6 +409,10 @@ fn begin_with(
     } else {
         Some(admit(request, state, cx)?)
     };
+
+    if let Some(id) = given_id(request, asked_by) {
+        check_id(&id, state, cx)?;
+    }
 
     // Validated *before* a workspace is provisioned, so a refused group does
     // not leave a clone and a branch behind for a request that failed. Interned
@@ -490,6 +495,34 @@ fn begin_with(
         project: state.projects[project_idx].name.clone(),
         claimed_status,
     })
+}
+
+/// The id that a paired Mac's agent gives its new session (DEV-2199).
+fn given_id(request: &CreateRequest, asked_by: Option<AskedBy>) -> Option<String> {
+    let given = request.session_id.clone();
+    given.filter(|_| asked_by == Some(AskedBy::Agent))
+}
+
+/// Files and folders are named by it, so it has to look like one of ours, and
+/// it may not be another session's.
+fn check_id(
+    id: &str,
+    state: &AppState,
+    cx: &mut gpui::Context<AppState>,
+) -> Result<(), (ErrorCode, String)> {
+    let ours = uuid::Uuid::parse_str(id).is_ok_and(|uuid| uuid.to_string() == id);
+    let has = |state: &AppState| {
+        let mut starting = state.projects.iter().flat_map(|p| &p.loading_sessions);
+        find_session(state, id).is_some() || starting.any(|s| s.id == id)
+    };
+    let others = crate::open_windows::others(cx);
+    if ours && !has(state) && !others.iter().any(|o| has(o.read(cx))) {
+        return Ok(());
+    }
+    Err((
+        ErrorCode::BadRequest,
+        "the new session's id is not a free one".to_string(),
+    ))
 }
 
 /// Whether an agent would start for a project. Its `allele.json` can choose
@@ -984,6 +1017,7 @@ mod tests {
             group: None,
             machine: None,
             chain: Vec::new(),
+            session_id: None,
         };
         cx.update(|cx| crate::freeze::watch::set_for_test(true, cx));
         let answer = std::rc::Rc::new(std::cell::Cell::new(None));
@@ -1169,6 +1203,42 @@ mod tests {
         assert!(message.ends_with("was not started."), "{message}");
     }
 
+    /// It names files and folders here, so not everything goes.
+    #[gpui::test]
+    fn only_a_paired_macs_agent_chooses_the_id_and_only_a_free_one(cx: &mut TestAppContext) {
+        let mut project = crate::project::Project::new("app".into(), "/src/app".into());
+        let (taken, free) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4().to_string());
+        project
+            .loading_sessions
+            .push(crate::project::LoadingSession {
+                id: taken.to_string(),
+                label: String::new(),
+                status: String::new(),
+                archiving: false,
+            });
+        let mac = crate::app_state::fixture::Fixture::with_projects(vec![project], cx);
+        let check = |id: &str, cx: &mut TestAppContext| {
+            let checked = mac
+                .window
+                .update(cx, |state, _, cx| check_id(id, state, cx));
+            checked.unwrap().map_err(|(code, _)| code)
+        };
+        assert_eq!(check(&free, cx), Ok(()));
+        let shouted = free.to_uppercase();
+        for bad in [&*taken.to_string(), "", "../../x", &*shouted] {
+            assert_eq!(check(bad, cx), Err(ErrorCode::BadRequest), "{bad}");
+        }
+
+        let request: CreateRequest = serde_json::from_value(serde_json::json!({
+            "project": "app", "name": "Worker", "prompt": "go", "session_id": free,
+        }))
+        .unwrap();
+        assert_eq!(given_id(&request, Some(AskedBy::Agent)), Some(free));
+        for other in [Some(AskedBy::Person), None] {
+            assert_eq!(given_id(&request, other), None);
+        }
+    }
+
     /// The person is at the other Mac, so nothing moves at this one: neither the
     /// keyboard nor the selection.
     #[gpui::test]
@@ -1196,6 +1266,7 @@ mod tests {
             group: None,
             machine: None,
             chain: Vec::new(),
+            session_id: None,
         };
         fx.update(cx, |state, _window, cx| {
             let person = Some(AskedBy::Person);
@@ -1250,6 +1321,7 @@ mod tests {
         };
         let chain: Vec<Ancestor> = (0..9).map(link).collect();
         let request = CreateRequest {
+            session_id: None,
             project: "alpha".into(),
             name: "worker".into(),
             prompt: "read the brief".into(),
@@ -1343,6 +1415,7 @@ mod tests {
             group: Some("g".repeat(200)),
             machine: None,
             chain: Vec::new(),
+            session_id: None,
         };
         let mut refused = |by| {
             fx.update(cx, |state, window, cx| {

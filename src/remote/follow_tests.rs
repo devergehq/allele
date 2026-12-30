@@ -672,6 +672,7 @@ fn create(name: &str) -> Request {
         group: None,
         machine: None,
         chain: Vec::new(),
+        session_id: None,
     })
 }
 

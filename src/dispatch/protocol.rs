@@ -185,6 +185,11 @@ pub struct CreateRequest {
     /// Allele there fills it in; from `control.sock` it is ignored.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub chain: Vec<crate::session::Ancestor>,
+    /// The new session's id, chosen by the paired Mac that asks (DEV-2199). It
+    /// writes the id down before it asks, so that it can find the session
+    /// whatever the answer is, and also without one. Ignored from anyone else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
 }
 
 /// Dispatched sessions start bare unless they ask for more (DEV-441).
@@ -570,6 +575,7 @@ mod tests {
                 group: Some("review".into()),
                 machine: None,
                 chain: Vec::new(),
+                session_id: None,
             }),
         ];
         for r in reqs {

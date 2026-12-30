@@ -275,6 +275,9 @@ pub(crate) fn unreachable(session: &SessionEntry) -> Response {
         Some(state) if session.state != contract::State::Unknown => {
             format!("When last seen, \u{201c}{name}\u{201d} there was {state}")
         }
+        _ if session.started_at == 0 => {
+            format!("\u{201c}{name}\u{201d} was asked for there and may have started")
+        }
         _ => format!("\u{201c}{name}\u{201d} was started there"),
     };
     Response::Error {
@@ -291,6 +294,18 @@ pub(crate) fn unlisted(session: &SessionEntry) -> Response {
         return unreachable(session);
     }
     let machine = session.machine.as_deref().unwrap_or("a paired Mac");
+    // See `runner::placed::Row::unsure`.
+    if session.state == contract::State::Unknown && session.started_at == 0 {
+        return Response::Error {
+            code: ErrorCode::SessionNotListed,
+            message: format!(
+                "\u{201c}{}\u{201d} was asked for on {machine}, which gave no clear answer and \
+                 doesn't list it now. It can still be starting: ask again in a few minutes, and \
+                 look there before you start another",
+                session.name
+            ),
+        };
+    }
     Response::Error {
         code: ErrorCode::SessionNotListed,
         message: format!(
