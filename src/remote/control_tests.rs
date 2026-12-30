@@ -665,6 +665,30 @@ impl RemoteDispatch for Gated {
 /// gets one: revoking `control` stops it, not just the requests after it.
 #[tokio::test]
 async fn revoking_control_stops_a_create_still_waiting_for_a_slot() {
+    one_is_stopped_in_the_queue(CONTROL, None, |registry, id| {
+        registry.set_control(id, false).unwrap()
+    })
+    .await;
+}
+
+/// DEV-1194: so does turning off its agents, for what an agent asked.
+#[tokio::test]
+async fn turning_off_its_agents_stops_their_create_still_waiting_for_a_slot() {
+    let agents_too = PeerPermissions {
+        agents: true,
+        ..CONTROL
+    };
+    one_is_stopped_in_the_queue(agents_too, Some(AskedBy::Agent), |registry, id| {
+        registry.set_agents(id, false).unwrap()
+    })
+    .await;
+}
+
+async fn one_is_stopped_in_the_queue(
+    grant: PeerPermissions,
+    by: Option<AskedBy>,
+    revoke: impl FnOnce(&PeerRegistry, crate::remote::PeerId),
+) {
     let net = MemNet::new();
     let script = Arc::new(Script::default());
     let gated = Arc::new(Gated {
@@ -672,7 +696,7 @@ async fn revoking_control_stops_a_create_still_waiting_for_a_slot() {
         gate: tokio::sync::Semaphore::new(0),
     });
     let host = Host::start_with(&net, gated.clone(), script.clone());
-    let (laptop, conn) = host.peer(&net, CONTROL).await;
+    let (laptop, conn) = host.peer(&net, grant).await;
     let (mut stream, _) = hello(&conn, 1).await;
     let max = super::control::MAX_IN_FLIGHT as u64;
     for id in 0..=max {
@@ -680,7 +704,7 @@ async fn revoking_control_stops_a_create_still_waiting_for_a_slot() {
             &mut stream.send,
             &Frame::Request {
                 id,
-                by: None,
+                by,
                 op: create(None),
             },
         )
@@ -689,7 +713,7 @@ async fn revoking_control_stops_a_create_still_waiting_for_a_slot() {
     }
     // Give the host time to admit all of them: `max` in flight, one queued.
     tokio::time::sleep(Duration::from_millis(100)).await;
-    host.registry.set_control(laptop.local_id(), false).unwrap();
+    revoke(&host.registry, laptop.local_id());
     gated.gate.add_permits(64);
 
     let mut denied = Vec::new();

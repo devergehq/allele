@@ -99,13 +99,16 @@ pub(crate) fn spawn(
 const HOLD_LIMIT: Duration = Duration::from_secs(150);
 
 /// Wait while macOS stands still. False if it still does after [`HOLD_LIMIT`].
-/// Only an agent's request waits, from here or from a paired Mac. One without a
-/// calling session is otherwise a person's, from another Mac or a shell.
+/// Only an agent's request waits. One without a calling session is a person's,
+/// from another Mac or a shell. An agent at a paired Mac is refused at once: its
+/// right to ask was checked before this and may be gone after a wait, and a
+/// waiting request holds up the person's own from that Mac.
 async fn may_start(request: &CreateRequest, asked_by: Option<AskedBy>, cx: &mut AsyncApp) -> bool {
-    let agents = request.caller_session_id.is_some() || asked_by == Some(AskedBy::Agent);
+    let remote_agent = asked_by == Some(AskedBy::Agent);
+    let agents = request.caller_session_id.is_some() || remote_agent;
     let mut waited = Duration::ZERO;
     while agents && cx.update(|cx| crate::freeze::watch::holds(cx)) {
-        if waited >= HOLD_LIMIT {
+        if remote_agent || waited >= HOLD_LIMIT {
             return false;
         }
         cx.background_executor().timer(POLL_INTERVAL).await;
@@ -140,19 +143,14 @@ async fn run(
         Ok(s) => s,
         Err((code, message)) => return error(code, message),
     };
+    if asked_by == Some(AskedBy::Person) {
+        return opened(started, this, cx).await;
+    }
 
     // Wait for allele to observe the prompt being submitted, re-sending the
     // submit keystroke on a backoff until it does. See `SUBMIT_RETRIES_MS`.
     let deadline = PROMPT_CONFIRM_TIMEOUT.as_millis() / POLL_INTERVAL.as_millis();
-    let by_person = asked_by == Some(AskedBy::Person);
-    // Enter in a session that a person has open could answer what it asks them.
-    let mut retries = if by_person {
-        &[][..]
-    } else {
-        &SUBMIT_RETRIES_MS[..]
-    }
-    .iter()
-    .peekable();
+    let mut retries = SUBMIT_RETRIES_MS.iter().peekable();
     let mut elapsed_ms: u128 = 0;
 
     for _ in 0..deadline {
@@ -172,7 +170,10 @@ async fn run(
             observe(state, &started.session_id, cx)
         });
         match state {
-            Ok(Some(observed)) if answers(&observed, started.claimed_status, by_person) => {
+            Ok(Some(observed))
+                if consumed_prompt(observed.status)
+                    && observed.status != started.claimed_status =>
+            {
                 return Response::Created {
                     session: CreatedSession {
                         session_id: started.session_id,
@@ -210,6 +211,55 @@ async fn run(
             started.name,
             PROMPT_CONFIRM_TIMEOUT.as_secs(),
             SUBMIT_RETRIES_MS.len() + 1,
+        ),
+    )
+}
+
+/// How long a person's create waits for its session. A pull and a clone can be
+/// slow. Under the socket's [`REPLY_TIMEOUT`](super::server::REPLY_TIMEOUT), so
+/// that they still get an answer.
+const OPEN_LIMIT: Duration = Duration::from_secs(280);
+
+/// Answer a person once their session is there to open. It isn't watched for its
+/// prompt, and Enter is not sent again: they have it open, and Enter could
+/// answer what it asks them.
+async fn opened(started: Started, this: &WeakEntity<AppState>, cx: &mut AsyncApp) -> Response {
+    let mut waited = Duration::ZERO;
+    while waited < OPEN_LIMIT {
+        cx.background_executor().timer(POLL_INTERVAL).await;
+        waited += POLL_INTERVAL;
+        let look = update_in_main_window(this, cx, |state, _window, cx| {
+            // A session that could not be made leaves its reason in the banner.
+            observe(state, &started.session_id, cx).ok_or_else(|| state.pull_warning.clone())
+        });
+        match look {
+            Ok(Ok(observed)) if observed.loading => {}
+            Ok(Ok(observed)) => {
+                return Response::Created {
+                    session: CreatedSession {
+                        session_id: started.session_id,
+                        name: started.name,
+                        project: started.project,
+                        state: SessionState::from(observed.status),
+                        reply_to: observed.reply_to,
+                    },
+                }
+            }
+            Ok(Err(reason)) => {
+                let reason = reason.map_or(".".to_string(), |r| format!(": {r}"));
+                return error(
+                    ErrorCode::CloneFailed,
+                    format!("\u{201c}{}\u{201d} was not started{reason}", started.name),
+                );
+            }
+            Err(e) => return error(ErrorCode::Internal, e.to_string()),
+        }
+    }
+    error(
+        ErrorCode::Internal,
+        format!(
+            "\u{201c}{}\u{201d} is still being set up. It shows in the sidebar when it is ready.",
+            started.name
         ),
     )
 }
@@ -619,15 +669,6 @@ fn observe(state: &AppState, session_id: &str, cx: &gpui::App) -> Option<Observe
         })
 }
 
-/// Whether a create can be answered: for a person once the session exists,
-/// otherwise once it is seen to have taken its prompt.
-fn answers(observed: &Observed, claimed: SessionStatus, by_person: bool) -> bool {
-    if by_person {
-        return !observed.loading;
-    }
-    consumed_prompt(observed.status) && observed.status != claimed
-}
-
 /// Whether a status implies the agent consumed its prompt.
 ///
 /// `Running` is set from `user_prompt_submit` and the tool-use hooks, all of
@@ -921,10 +962,11 @@ mod tests {
 
     /// Its session is on the other Mac, so the request names none (DEV-1194).
     #[gpui::test]
-    fn an_agent_at_a_paired_mac_waits_too(cx: &mut gpui::TestAppContext) {
-        let (may, waited) = asked_in_a_freeze_by(Some(AskedBy::Agent), None, None, cx);
-        assert!(!may);
-        assert!(waited >= HOLD_LIMIT, "{waited:?}");
+    fn an_agent_at_a_paired_mac_is_refused_at_once(cx: &mut gpui::TestAppContext) {
+        assert_eq!(
+            asked_in_a_freeze_by(Some(AskedBy::Agent), None, None, cx),
+            (false, Duration::ZERO)
+        );
     }
 
     // ── Who asked (DEV-1194) ────────────────────────────────────────────
@@ -938,23 +980,105 @@ mod tests {
         assert_eq!(own_session(" \n").1, None, "no prompt, so nothing is sent");
     }
 
-    #[test]
-    fn a_persons_create_is_answered_once_the_session_exists() {
-        let seen = |status, loading| Observed {
-            status,
-            loading,
-            reply_to: None,
+    /// Ask what a person hears about `new`, whose folder is being made. `then`
+    /// is what becomes of it a second later.
+    fn heard_about(
+        then: impl FnOnce(&mut AppState),
+        cx: &mut TestAppContext,
+    ) -> (Response, Duration) {
+        let mut project = Project::new("alpha".into(), "/nowhere/alpha".into());
+        project
+            .loading_sessions
+            .push(crate::project::LoadingSession {
+                id: "new".into(),
+                label: "Fix it".into(),
+                status: "Creating session folder…".into(),
+            });
+        let fx = Fixture::with_projects(vec![project], cx);
+        let answer = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let slot = answer.clone();
+        fx.update(cx, |_state, _w, cx| {
+            cx.spawn(async move |this, cx| {
+                let started = Started {
+                    session_id: "new".into(),
+                    name: "Fix it".into(),
+                    project: "alpha".into(),
+                    claimed_status: SessionStatus::Suspended,
+                };
+                *slot.borrow_mut() = Some(opened(started, &this, cx).await);
+            })
+            .detach();
+        });
+        let mut waited = Duration::ZERO;
+        let mut then = Some(then);
+        loop {
+            cx.run_until_parked();
+            if let Some(answer) = answer.borrow_mut().take() {
+                return (answer, waited);
+            }
+            assert!(waited < Duration::from_secs(600), "never answered");
+            cx.executor().advance_clock(Duration::from_secs(1));
+            waited += Duration::from_secs(1);
+            if let Some(then) = then.take() {
+                cx.run_until_parked();
+                assert!(answer.borrow().is_none(), "answered before it was there");
+                fx.update(cx, |state, _w, _cx| then(state));
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn a_persons_create_is_answered_once_the_session_exists(cx: &mut TestAppContext) {
+        let (answer, _) = heard_about(
+            |state| {
+                let now = std::time::SystemTime::now();
+                let project = &mut state.projects[0];
+                project.loading_sessions.clear();
+                project.sessions.push(Session::suspended_from_persisted(
+                    "new".into(),
+                    "Fix it".into(),
+                    now,
+                    now,
+                    Duration::ZERO,
+                    None,
+                    crate::session::Orchestration::Nothing,
+                ));
+            },
+            cx,
+        );
+        assert!(
+            matches!(&answer, Response::Created { session } if session.session_id == "new"),
+            "{answer:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn a_person_reads_why_their_session_was_not_made(cx: &mut TestAppContext) {
+        let (answer, _) = heard_about(
+            |state| {
+                state.projects[0].loading_sessions.clear();
+                state.pull_warning = Some("no branch named main".into());
+            },
+            cx,
+        );
+        let Response::Error { code, message } = answer else {
+            panic!("{answer:?}");
         };
-        let claimed = SessionStatus::Suspended;
-        assert!(!answers(&seen(claimed, true), claimed, true));
-        assert!(answers(&seen(SessionStatus::Idle, false), claimed, true));
-        // Anyone else is told only when the prompt was taken.
-        assert!(!answers(&seen(SessionStatus::Idle, false), claimed, false));
-        assert!(answers(
-            &seen(SessionStatus::Running, false),
-            claimed,
-            false
-        ));
+        assert_eq!(code, ErrorCode::CloneFailed);
+        assert!(message.contains("no branch named main"), "{message}");
+    }
+
+    /// A slow pull or clone. Nothing is said about a prompt or about Enter.
+    #[gpui::test]
+    fn a_person_is_told_that_it_is_still_being_made(cx: &mut TestAppContext) {
+        let (answer, waited) = heard_about(|_| {}, cx);
+        assert!(waited >= OPEN_LIMIT, "{waited:?}");
+        assert!(waited < crate::dispatch::server::REPLY_TIMEOUT);
+        let Response::Error { message, .. } = answer else {
+            panic!("{answer:?}");
+        };
+        assert!(message.contains("still being set up"), "{message}");
+        assert!(!message.contains("Enter"), "{message}");
     }
 
     /// With the cap at zero. The group is too long, so the one that gets past

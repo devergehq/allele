@@ -25,6 +25,10 @@ Changes on `master` awaiting the next tagged release.
   opens. Interrupt and Discard work on every session there, also on one started by hand. It
   doesn't take the keyboard from whoever is at that Mac. Both Macs need this version.
 
+### Fixed
+- **A first prompt that starts with a dash reaches Claude** (DEV-1194), such as a list. It
+  could be read as an option of the command.
+
 ## [0.30.0] - 2026-12-30
 
 ### Added

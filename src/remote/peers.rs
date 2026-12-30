@@ -34,8 +34,8 @@ pub struct PeerPermissions {
     /// Its agents may start sessions here, and stop those that agents started
     /// (DEV-1194). Counts only together with `control`, which is for the person
     /// at that Mac. Absent for every Mac paired before it existed, which then
-    /// gets [`AGENTS_BY_DEFAULT`]. Always written, so that a change of the
-    /// default never changes what someone chose.
+    /// gets [`AGENTS_BY_DEFAULT`]. Written for every Mac at the next save, so a
+    /// later change of the default reaches only new pairings.
     #[serde(default = "agents_by_default")]
     pub agents: bool,
 }
