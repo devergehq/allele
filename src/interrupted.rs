@@ -167,24 +167,24 @@ pub(crate) async fn poll_once(
     }
 
     let _ = this.update(cx, |state: &mut AppState, cx| {
-        for id in &interrupted {
-            if let Some(session) = state
-                .projects
-                .iter_mut()
-                .flat_map(|p| p.sessions.iter_mut())
-                .find(|s| &s.id == id)
-            {
-                // `ResponseReady`, not `Idle`: its documented meaning is
-                // "finished a response turn; user should review and provide
-                // the next prompt", which is exactly where an interrupted
-                // session sits — Claude Code itself asks what to do instead.
-                if session.status == SessionStatus::Running {
-                    session.set_status(SessionStatus::ResponseReady);
-                }
-            }
-        }
+        stop(state, &interrupted);
         cx.notify();
     });
+}
+
+/// Move the interrupted sessions out of `Running`, and tell paired Macs.
+pub(crate) fn stop(state: &mut AppState, interrupted: &[String]) {
+    let sessions = state.projects.iter_mut().flat_map(|p| &mut p.sessions);
+    for session in sessions.filter(|s| interrupted.contains(&s.id)) {
+        // `ResponseReady`, not `Idle`: its documented meaning is
+        // "finished a response turn; user should review and provide
+        // the next prompt", which is exactly where an interrupted
+        // session sits — Claude Code itself asks what to do instead.
+        if session.status == SessionStatus::Running {
+            session.set_status(SessionStatus::ResponseReady);
+        }
+    }
+    state.mark_state_dirty();
 }
 
 #[cfg(test)]

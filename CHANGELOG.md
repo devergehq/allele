@@ -38,6 +38,9 @@ Changes on `master` awaiting the next tagged release.
   doesn't have them. If that Mac can't take it, nothing starts, there or elsewhere.
 
 ### Changed
+- **A session on another Mac has a Discard button on its row** (DEV-2204), as one on this Mac
+  has. It asks under the row, and says that the session folder goes. It said "workspace",
+  which now means the thing that holds your projects.
 - **What you do on a paired Mac from here counts as you, not as an agent** (DEV-1194). A
   session you start there is an ordinary one: no "dispatched by an agent", no text added to
   your prompt, and it doesn't count towards the limit for agents. Without a prompt it simply
@@ -47,6 +50,18 @@ Changes on `master` awaiting the next tagged release.
   more than ten minutes, save your work and restart the Mac.
 
 ### Fixed
+- **The lines that stand for folded work can be selected and copied** (DEV-2197), such as
+  "12 reads, 3 searches" and "Worked 12m · 3 calls". A drag over them no longer opens them.
+- **Clicking away closes the right-click menu of a session on another Mac** (DEV-2203), as it
+  does for a session on this one. The file menu in the Reader tab closes the same way.
+- **A file path with spaces in it can be clicked in the Session tab** (DEV-2196), when it
+  stands in quotes, or starts with `/` or `~/` and is set as code. In plain words nothing
+  says where such a path ends.
+- **Quitting Allele no longer empties its list on a paired Mac** (DEV-2193). The other Mac
+  keeps showing the last known sessions, marked as unreachable, also while Allele starts
+  again. The Mac that quits needs this version.
+- **An interrupted session no longer shows as running on a paired Mac** (DEV-2193). It did
+  until something else happened in its workspace. The Mac it runs on needs this version.
 - **A first prompt that starts with a dash reaches Claude** (DEV-1194), such as a list. It
   could be read as an option of the command.
 

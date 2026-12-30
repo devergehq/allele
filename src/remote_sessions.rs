@@ -4,7 +4,7 @@
 //! ```text
 //!   New Session picker ── RemoteCreate ──► sessions_create ─┐
 //!   remote row menu ──── Interrupt ──────► sessions_interrupt ├─► RemoteService::call
-//!                   └─── Discard ────────► sessions_discard ─┘   (the follower's
+//!   its button, too ─┴── Discard ────────► sessions_discard ─┘   (the follower's
 //!                                                                 control stream)
 //!   answer ─► Created: select the new row (attach is DEV-1167)
 //!          └► error:   the warning banner, as a local create's error is
@@ -77,8 +77,6 @@ pub(crate) struct RemoteMenu {
     pub label: String,
     pub host_name: String,
     pub position: Point<Pixels>,
-    /// Discard was clicked once; the menu now asks to confirm.
-    pub confirming_discard: bool,
 }
 
 /// Something another Mac is starting and has not finished, drawn in its
@@ -99,6 +97,9 @@ pub(crate) struct StartingRemote {
 pub(crate) struct RemoteUi {
     pub starting: Vec<StartingRemote>,
     pub menu: Option<RemoteMenu>,
+    /// The session whose row asks to confirm a discard (DEV-2204). Held by its
+    /// key, so the question can't move to another row.
+    pub confirming_discard: Option<RemoteSessionKey>,
     /// The project menu is asking which Mac to add the project to.
     pub picking_host: bool,
     /// Sessions with a saved place that their Mac has stopped listing.

@@ -1264,7 +1264,7 @@ impl Render for NewSessionModal {
                             "{}{}",
                             match (self.remote_host(), self.branch_hint) {
                                 (Some(host), _) => format!(
-                                    "Starts on {} in an isolated workspace on an automatically \
+                                    "Starts on {} in an isolated session folder on an automatically \
                                      named branch",
                                     host.name
                                 ),
