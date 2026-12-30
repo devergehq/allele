@@ -780,3 +780,14 @@ async fn a_stream_without_a_hello_is_refused_readably() {
     ));
     assert!(host.script.calls().is_empty());
 }
+
+/// Whoever asks for a session waits for every Mac's offer first.
+#[test]
+fn a_mac_that_gives_no_offer_is_not_waited_for_long() {
+    let project = crate::sync::meta::ProjectIdentity {
+        name: "p".into(),
+        git_remote: None,
+    };
+    let limit = super::service::call_deadline(&Request::RunnerOffer { project });
+    assert_eq!(limit, crate::runner::ANSWER_LIMIT);
+}

@@ -8,7 +8,7 @@ use std::sync::mpsc::Sender;
 use std::task::Poll;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use gpui::{App, AsyncApp, Global};
+use gpui::{App, AsyncApp, BackgroundExecutor, Global};
 
 #[cfg(test)]
 use super::Measured;
@@ -91,10 +91,7 @@ async fn offer(wanted: &ProjectIdentity, asked_by: Option<AskedBy>, cx: &mut Asy
         .spawn(async move { meter.map(|m| m.measure(Instant::now())) })
         .await
         .unwrap_or_default();
-    // Without an answer in time there is no objection: a create asks again.
-    let project_refusal = within(checking, background.timer(GIT_LIMIT))
-        .await
-        .flatten();
+    let project_refusal = in_time(checking, &background).await;
     let now_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64);
@@ -113,11 +110,15 @@ async fn offer(wanted: &ProjectIdentity, asked_by: Option<AskedBy>, cx: &mut Asy
     }
 }
 
-/// What `work` gives, or `None` if `limit` ends first.
-async fn within<T>(work: impl Future<Output = T>, limit: impl Future<Output = ()>) -> Option<T> {
-    let (mut work, mut limit) = (pin!(work), pin!(limit));
-    poll_fn(|cx| match work.as_mut().poll(cx) {
-        Poll::Ready(done) => Poll::Ready(Some(done)),
+/// What `checking` objects to. Without an answer by [`GIT_LIMIT`] there is no
+/// objection: a create asks again.
+async fn in_time(
+    checking: impl Future<Output = Option<&'static str>>,
+    background: &BackgroundExecutor,
+) -> Option<&'static str> {
+    let (mut checking, mut limit) = (pin!(checking), pin!(background.timer(GIT_LIMIT)));
+    poll_fn(|cx| match checking.as_mut().poll(cx) {
+        Poll::Ready(objection) => Poll::Ready(objection),
         Poll::Pending => limit.as_mut().poll(cx).map(|()| None),
     })
     .await

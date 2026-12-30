@@ -208,12 +208,15 @@ async fn sessions_that_started_lately_are_counted(cx: &mut TestAppContext) {
 /// A slow git doesn't hold up the answer.
 #[gpui::test]
 async fn waiting_ends_at_the_limit(cx: &mut TestAppContext) {
-    let limit = || cx.executor().timer(GIT_LIMIT);
-    assert_eq!(within(std::future::ready(7), limit()).await, Some(7));
-    let late = cx
-        .executor()
-        .spawn(within(std::future::pending::<u8>(), limit()));
-    cx.executor().advance_clock(GIT_LIMIT);
+    let background = cx.executor();
+    let quick = in_time(std::future::ready(Some("no")), &background).await;
+    assert_eq!(quick, Some("no"));
+    let clock = background.clone();
+    let late = background
+        .clone()
+        .spawn(async move { in_time(std::future::pending(), &clock).await });
+    background.run_until_parked();
+    background.advance_clock(GIT_LIMIT);
     assert_eq!(late.await, None);
     assert!(GIT_LIMIT < crate::runner::ANSWER_LIMIT);
 }

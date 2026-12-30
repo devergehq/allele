@@ -442,6 +442,36 @@ mod tests {
         }
     }
 
+    /// It is answered by [`crate::runner`], which looks in every window.
+    #[gpui::test]
+    fn an_offer_is_answered_without_a_window(cx: &mut TestAppContext) {
+        let (requests, rx) = std::sync::mpsc::channel();
+        let (_screens, screens) = std::sync::mpsc::channel();
+        let (_conversations, conversations) = std::sync::mpsc::channel();
+        cx.update(|cx| spawn_control_loop(rx, screens, conversations, cx));
+        let (reply, answer) = std::sync::mpsc::channel();
+        let project = crate::sync::meta::ProjectIdentity {
+            name: "app".into(),
+            git_remote: None,
+        };
+        requests
+            .send(server::ControlRequest {
+                request: protocol::Request::RunnerOffer { project },
+                client: None,
+                asked_by: Some(protocol::AskedBy::Agent),
+                reply,
+            })
+            .unwrap();
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(20));
+        cx.run_until_parked();
+        let Ok(protocol::Response::RunnerOffer { offer }) = answer.try_recv() else {
+            panic!("no offer");
+        };
+        let why = offer.refusal.unwrap();
+        assert!(why.contains("no workspace open"), "{why}");
+    }
+
     #[test]
     fn requests_route_by_the_session_or_project_they_name() {
         use protocol::Request as R;
