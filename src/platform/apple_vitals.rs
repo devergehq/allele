@@ -99,4 +99,22 @@ mod tests {
         let missing = std::env::temp_dir().join("not-there").join("nor-this");
         assert!(AppleVitals.free_disk(&missing).expect("disk") > 0);
     }
+
+    /// `statvfs` has two block sizes, and the wrong one is off by 256 times.
+    #[test]
+    fn free_disk_is_what_df_says() {
+        let folder = std::env::temp_dir();
+        let df = std::process::Command::new("/bin/df")
+            .arg("-k")
+            .arg(&folder)
+            .output()
+            .expect("df");
+        let table = String::from_utf8_lossy(&df.stdout).into_owned();
+        let row = table.lines().nth(1).expect("a row");
+        let free = row.split_whitespace().nth(3).expect("a column");
+        let df = free.parse::<u64>().expect("a number") * 1024;
+        let ours = AppleVitals.free_disk(&folder).expect("disk");
+        // Others write to the disk meanwhile.
+        assert!(ours > df / 2 && ours < df * 2, "{ours} here, {df} in df");
+    }
 }

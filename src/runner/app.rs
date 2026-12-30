@@ -144,6 +144,8 @@ fn follow(
     let looking = &mut cx.default_global::<Looking>().0;
     looking.insert(folder.clone(), found.clone());
     cx.spawn(async move |cx| {
+        // Not here on the foreground: git can hang, and the app with it. No test
+        // can tell, because gpui runs both on one thread in tests.
         let objection = cx.background_executor().spawn(async move { look() }).await;
         // First, so that whoever asks after this gets a new look.
         cx.update(|cx| cx.default_global::<Looking>().0.remove(&folder));

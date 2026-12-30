@@ -161,6 +161,9 @@ async fn the_limits_are_for_agents(cx: &mut TestAppContext) {
         let app = || wanted("app", Some(REMOTE));
         let why = ask(app(), AskedBy::Agent, cx).await.refusal.unwrap();
         assert!(why.contains(says), "{why}");
+        // An Allele from before this doesn't say who asks.
+        let unsaid = offer(&app(), None, &mut cx.to_async()).await;
+        assert_eq!(unsaid.refusal, Some(why));
         assert_eq!(ask(app(), AskedBy::Person, cx).await.refusal, None);
     }
 }
@@ -323,6 +326,7 @@ fn questions_about_a_project_share_one_look(cx: &mut TestAppContext) {
     };
     let count = || looks.load(std::sync::atomic::Ordering::SeqCst);
     let (first, second) = cx.update(|cx| (ask(cx), ask(cx)));
+    assert_eq!(count(), 0, "git ran while the app waited");
     cx.run_until_parked();
     assert_eq!(count(), 1);
     assert_eq!(
@@ -350,6 +354,31 @@ async fn a_folder_open_in_two_windows_is_one_project(cx: &mut TestAppContext) {
     assert_eq!(cx.update(|cx| crate::open_windows::states(cx).len()), 2);
     let offer = ask(wanted("app", None), AskedBy::Agent, cx).await;
     assert_eq!(offer.refusal, None);
+}
+
+/// Whichever window is in front.
+#[gpui::test]
+async fn every_window_counts(cx: &mut TestAppContext) {
+    let folders = [(); 2].map(|()| tempfile::tempdir().unwrap());
+    let open = |at: usize| {
+        let mut project = project(folders[at].path());
+        project.name = format!("app-{at}");
+        project.git_remote = None;
+        let starting = crate::project::LoadingSession {
+            id: format!("l-{at}"),
+            label: "L".into(),
+            status: "Cloning".into(),
+            archiving: false,
+        };
+        project.loading_sessions.push(starting);
+        vec![project]
+    };
+    let _one = mac(open(0), with_agent(), cx);
+    let _two = mac(open(1), with_agent(), cx);
+    for name in ["app-0", "app-1"] {
+        let offer = ask(wanted(name, None), AskedBy::Agent, cx).await;
+        assert_eq!((offer.refusal, offer.started_lately), (None, 2), "{name}");
+    }
 }
 
 /// Git hangs, say. That is not the same as "would take one".
