@@ -180,7 +180,7 @@ pub(crate) async fn create_here(
     let window = target(&route_of(&request), cx);
     match (request, window) {
         (protocol::Request::SessionsCreate(request), Some(this)) => {
-            create::run(request, None, &this, cx).await
+            create::run(request, server::Origin::ThisMac, &this, cx).await
         }
         _ => no_window(),
     }
@@ -278,7 +278,7 @@ fn spawn_control_loop(
                     };
                     match request {
                         protocol::Request::SessionsCreate(req) => {
-                            create::spawn(req, asked_by, reply, this, cx);
+                            create::spawn(req, origin, reply, this, cx);
                         }
                         protocol::Request::SessionsInterrupt { session_id } => {
                             manage::spawn_interrupt(session_id, asked_by, reply, this, cx);
