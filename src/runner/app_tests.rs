@@ -228,6 +228,71 @@ async fn sessions_that_started_lately_are_counted(cx: &mut TestAppContext) {
     );
 }
 
+/// The same with the real resume and discard, which say what is counted.
+#[gpui::test]
+async fn resuming_counts_and_discarding_does_not(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let mut project = project(folder.path());
+    let long_ago = SystemTime::now() - SPAN * 2;
+    let session = Session::suspended_from_persisted(
+        "s".into(),
+        "S".into(),
+        long_ago,
+        long_ago,
+        Duration::ZERO,
+        Some(folder.path().to_path_buf()),
+        crate::session::Orchestration::Nothing,
+    );
+    project.sessions.push(session);
+    let mac = mac(vec![project], with_agent(), cx);
+    let count =
+        |cx: &mut TestAppContext| mac.update(cx, |state, _, _| started(state, SystemTime::now()));
+    assert_eq!(count(cx), 0);
+    let cursor = crate::actions::SessionCursor {
+        project_idx: 0,
+        session_idx: 0,
+    };
+    let resumed = mac.update(cx, |state, window, cx| {
+        state.resume_session(cursor, crate::actions::ResumeMode::Background, window, cx)
+    });
+    assert!(resumed);
+    assert_eq!(count(cx), 1);
+    // Its folder is put away later, by a task that doesn't run here.
+    let left = mac.update(cx, |state, window, cx| {
+        // Not the project's own folder.
+        state.projects[0].sessions[0].clone_path = Some("/nowhere/s".into());
+        state.remove_session(cursor, window, cx);
+        (
+            state.projects[0].loading_sessions.len(),
+            started(state, SystemTime::now()),
+        )
+    });
+    assert_eq!(left, (1, 0));
+}
+
+/// Nobody at this Mac asked, so nothing of theirs is locked or changed.
+#[gpui::test]
+async fn an_offer_leaves_the_index_alone(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("file.txt");
+    std::fs::write(&file, "x").unwrap();
+    let project = project(folder.path());
+    git(folder.path(), &["add", "file.txt"]);
+    let file = std::fs::File::options().write(true).open(&file).unwrap();
+    file.set_modified(SystemTime::now() - SPAN).unwrap();
+    let index = || std::fs::read(folder.path().join(".git/index")).unwrap();
+    let before = index();
+    let _mac = mac(vec![project], with_agent(), cx);
+    let why = ask(wanted("app", Some(REMOTE)), AskedBy::Agent, cx)
+        .await
+        .refusal;
+    assert_eq!(
+        why.as_deref(),
+        Some("has uncommitted changes in the project")
+    );
+    assert!(index() == before);
+}
+
 /// A slow disk or a slow git doesn't hold up the answer, and both together
 /// don't take twice as long.
 #[gpui::test]
