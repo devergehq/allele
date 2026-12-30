@@ -845,10 +845,14 @@ async fn ask(stream: &mut PeerStream, id: u64, by: AskedBy, op: Request) {
         .unwrap();
 }
 
-/// The id of the next answer.
-async fn answered(stream: &mut PeerStream) -> u64 {
+/// The id of the next answer, and whether it says that there are too many.
+async fn next_answer(stream: &mut PeerStream) -> (u64, bool) {
+    let too_many = ErrorCode::CapacityExceeded;
     match timeout(Duration::from_secs(5), read_answer(stream)).await {
-        Ok(Frame::Response { id, .. }) => id,
+        Ok(Frame::Response { id, result }) => (
+            id,
+            matches!(result, Response::Error { code, .. } if code == too_many),
+        ),
         other => panic!("{other:?}"),
     }
 }
@@ -878,7 +882,7 @@ async fn an_offer_does_not_wait_for_the_creates() {
         ask(&mut stream, id, AskedBy::Person, create(None)).await;
     }
     ask(&mut stream, 99, AskedBy::Agent, an_offer()).await;
-    assert_eq!(answered(&mut stream).await, 99);
+    assert_eq!(next_answer(&mut stream).await, (99, false));
 }
 
 /// Whatever its agents wait for, the person at that Mac gets through.
@@ -891,7 +895,7 @@ async fn a_persons_interrupt_does_not_wait_for_agents() {
         ask(&mut stream, 20 + id, AskedBy::Agent, an_offer()).await;
     }
     ask(&mut stream, 99, AskedBy::Person, an_interrupt()).await;
-    assert_eq!(answered(&mut stream).await, 99);
+    assert_eq!(next_answer(&mut stream).await, (99, false));
 }
 
 #[tokio::test]
@@ -902,10 +906,10 @@ async fn a_flood_is_refused_at_once() {
     for id in 0..=max {
         ask(&mut stream, id, AskedBy::Agent, create(None)).await;
     }
-    assert_eq!(answered(&mut stream).await, max);
+    assert_eq!(next_answer(&mut stream).await, (max, true));
     // The person at that Mac still gets through.
     ask(&mut stream, 99, AskedBy::Person, an_interrupt()).await;
-    assert_eq!(answered(&mut stream).await, 99);
+    assert_eq!(next_answer(&mut stream).await, (99, false));
 }
 
 /// The stream ends, its connection doesn't. What waits must not start later,
