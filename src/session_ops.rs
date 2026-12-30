@@ -466,6 +466,26 @@ impl AppState {
         .detach();
     }
 
+    /// Whether a new session takes the keyboard and the selection when it lands.
+    /// Not when nobody at this window asked for it: an agent did, or a person at
+    /// a paired Mac (DEV-1194). Read before its parked origin is claimed.
+    pub(crate) fn arrival_focus(&self, session_id: &str) -> InitialFocus {
+        InitialFocus::unless_dispatched(self.pending_dispatch_origins.contains_key(session_id))
+    }
+
+    /// A session's folder could not be made. The banner says why here, and
+    /// whoever dispatched it is told the same (DEV-1194).
+    pub(crate) fn creation_failed(&mut self, project_idx: usize, session_id: &str, why: String) {
+        if let Some(project) = self.projects.get_mut(project_idx) {
+            project.loading_sessions.retain(|l| l.id != session_id);
+        }
+        if self.pending_dispatch_origins.remove(session_id).is_some() {
+            self.failed_creates
+                .insert(session_id.to_string(), why.clone());
+        }
+        self.pull_warning = Some(why);
+    }
+
     /// Create a new session with custom details (name, branch, agent, prompt),
     /// returning the id it was given.
     ///
@@ -711,10 +731,7 @@ impl AppState {
                 // the loading placeholder, and tell the user how to fix it.
                 // The background task already deleted the clone.
                 if let Some(msg) = branch_error {
-                    if let Some(project) = this.projects.get_mut(project_idx) {
-                        project.loading_sessions.retain(|l| l.id != session_id);
-                    }
-                    this.pull_warning = Some(msg);
+                    this.creation_failed(project_idx, &session_id, msg);
                     cx.notify();
                     return;
                 }
@@ -766,11 +783,7 @@ impl AppState {
                 // synchronously when the create call returns, long before the
                 // clone lands here, so it is already readable. DEV-425 made
                 // the same call for the sidebar selection further down.
-                let initial_focus = InitialFocus::unless_dispatched(
-                    // Also a person's own from a paired Mac: they are not at
-                    // this keyboard (DEV-1194).
-                    this.pending_dispatch_origins.contains_key(&session_id),
-                );
+                let initial_focus = this.arrival_focus(&session_id);
                 let initial_font_size = this.user_settings.font_size;
                 let terminal_view = cx.new(|cx| {
                     TerminalView::new(
@@ -902,9 +915,7 @@ impl AppState {
                 session.branch_locked = branch_locked;
                 // Claim any dispatch attribution parked for this id while the
                 // workspace was being provisioned (DEV-415).
-                let parked = this.pending_dispatch_origins.remove(&session.id);
-                let asked_here = parked.is_none();
-                if let Some(origin) = parked {
+                if let Some(origin) = this.pending_dispatch_origins.remove(&session.id) {
                     session.origin = origin;
                 }
                 // Same for the sidebar group (DEV-853) — and for the same
@@ -932,8 +943,8 @@ impl AppState {
                 // *more* disruptive than starting them by hand, which defeats
                 // the point. The session still appears in the sidebar with its
                 // "dispatched by …" attribution, so it is announced without
-                // interrupting. A person at a paired Mac isn't here either.
-                if asked_here {
+                // interrupting. The keyboard and the selection go together.
+                if initial_focus == InitialFocus::Take {
                     this.active = Some(cursor);
                 }
                 this.apply_project_config(cursor, initial_focus, window, cx);

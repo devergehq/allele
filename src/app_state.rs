@@ -432,6 +432,10 @@ pub(crate) struct AppState {
     /// neither the keyboard nor the selection.
     pub(crate) pending_dispatch_origins:
         std::collections::HashMap<String, crate::session::SessionOrigin>,
+    /// Why a dispatched session could not be made, by session id, until its
+    /// request is answered. The banner holds one text, which may be about
+    /// another session (DEV-1194).
+    pub(crate) failed_creates: std::collections::HashMap<String, String>,
     /// Sidebar group for sessions still being provisioned (DEV-853).
     ///
     /// Parked by session id and applied when the session materialises, exactly
@@ -1234,6 +1238,7 @@ pub(crate) mod fixture {
                     settings_window: None,
                     main_window: None,
                     pending_dispatch_origins: Default::default(),
+                    failed_creates: Default::default(),
                     pending_session_groups: Default::default(),
                     workspace: None,
                     saved_bounds: None,

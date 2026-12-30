@@ -143,6 +143,16 @@ async fn run(
         Ok(s) => s,
         Err((code, message)) => return error(code, message),
     };
+    confirmed(started, asked_by, this, cx).await
+}
+
+/// Wait for what `asked_by` is told about the session that was started.
+async fn confirmed(
+    started: Started,
+    asked_by: Option<AskedBy>,
+    this: &WeakEntity<AppState>,
+    cx: &mut AsyncApp,
+) -> Response {
     if asked_by == Some(AskedBy::Person) {
         return opened(started, this, cx).await;
     }
@@ -190,10 +200,19 @@ async fn run(
             // The session vanished — closed by a human mid-create, most
             // likely. Report rather than spin to the deadline.
             Ok(None) => {
-                return error(
-                    ErrorCode::Internal,
-                    "session disappeared before its prompt was confirmed".to_string(),
-                )
+                let why = update_in_main_window(this, cx, |state, _window, _cx| {
+                    state.failed_creates.remove(&started.session_id)
+                });
+                return match why {
+                    Ok(Some(why)) => error(
+                        ErrorCode::CloneFailed,
+                        format!("\u{201c}{}\u{201d} was not started: {why}", started.name),
+                    ),
+                    _ => error(
+                        ErrorCode::Internal,
+                        "session disappeared before its prompt was confirmed".to_string(),
+                    ),
+                };
             }
             Ok(Some(_)) => continue,
             Err(e) => return error(ErrorCode::Internal, e.to_string()),
@@ -229,8 +248,8 @@ async fn opened(started: Started, this: &WeakEntity<AppState>, cx: &mut AsyncApp
         cx.background_executor().timer(POLL_INTERVAL).await;
         waited += POLL_INTERVAL;
         let look = update_in_main_window(this, cx, |state, _window, cx| {
-            // A session that could not be made leaves its reason in the banner.
-            observe(state, &started.session_id, cx).ok_or_else(|| state.pull_warning.clone())
+            observe(state, &started.session_id, cx)
+                .ok_or_else(|| state.failed_creates.remove(&started.session_id))
         });
         match look {
             Ok(Ok(observed)) if observed.loading => {}
@@ -300,6 +319,41 @@ fn begin(
     state: &mut AppState,
     window: &mut gpui::Window,
     cx: &mut gpui::Context<AppState>,
+) -> Result<Started, (ErrorCode, String)> {
+    begin_with(
+        request,
+        asked_by,
+        state,
+        cx,
+        |state, project, name, prompt, cx| {
+            state.add_session_to_project_with_details(
+                project,
+                name,
+                None,
+                None,
+                prompt,
+                request.orchestration,
+                window,
+                cx,
+            )
+        },
+    )
+}
+
+/// [`begin`], with `make` to start the session's folder and return its id. A test
+/// makes none.
+fn begin_with(
+    request: &CreateRequest,
+    asked_by: Option<AskedBy>,
+    state: &mut AppState,
+    cx: &mut gpui::Context<AppState>,
+    make: impl FnOnce(
+        &mut AppState,
+        usize,
+        String,
+        Option<String>,
+        &mut gpui::Context<AppState>,
+    ) -> Option<String>,
 ) -> Result<Started, (ErrorCode, String)> {
     let project_idx = state
         .projects
@@ -380,18 +434,8 @@ fn begin(
     // attribution was filed under it (leaving the real session `human` and
     // undiscardable), and the submit retries below were typed into someone
     // else's terminal.
-    let session_id = state
-        .add_session_to_project_with_details(
-            project_idx,
-            name.clone(),
-            None,
-            None,
-            prompt.clone(),
-            request.orchestration,
-            window,
-            cx,
-        )
-        .ok_or_else(|| {
+    let session_id =
+        make(state, project_idx, name.clone(), prompt.clone(), cx).ok_or_else(|| {
             (
                 ErrorCode::CloneFailed,
                 "allele did not begin provisioning a session folder".to_string(),
@@ -983,6 +1027,7 @@ mod tests {
     /// Ask what a person hears about `new`, whose folder is being made. `then`
     /// is what becomes of it a second later.
     fn heard_about(
+        by: AskedBy,
         then: impl FnOnce(&mut AppState),
         cx: &mut TestAppContext,
     ) -> (Response, Duration) {
@@ -995,6 +1040,10 @@ mod tests {
                 status: "Creating session folder…".into(),
             });
         let fx = Fixture::with_projects(vec![project], cx);
+        fx.update(cx, |state, _w, _cx| {
+            let origins = &mut state.pending_dispatch_origins;
+            origins.insert("new".into(), SessionOrigin::Human);
+        });
         let answer = std::rc::Rc::new(std::cell::RefCell::new(None));
         let slot = answer.clone();
         fx.update(cx, |_state, _w, cx| {
@@ -1005,7 +1054,7 @@ mod tests {
                     project: "alpha".into(),
                     claimed_status: SessionStatus::Suspended,
                 };
-                *slot.borrow_mut() = Some(opened(started, &this, cx).await);
+                *slot.borrow_mut() = Some(confirmed(started, Some(by), &this, cx).await);
             })
             .detach();
         });
@@ -1030,6 +1079,7 @@ mod tests {
     #[gpui::test]
     fn a_persons_create_is_answered_once_the_session_exists(cx: &mut TestAppContext) {
         let (answer, _) = heard_about(
+            AskedBy::Person,
             |state| {
                 let now = std::time::SystemTime::now();
                 let project = &mut state.projects[0];
@@ -1052,26 +1102,116 @@ mod tests {
         );
     }
 
+    /// The banner is about another session by then.
     #[gpui::test]
-    fn a_person_reads_why_their_session_was_not_made(cx: &mut TestAppContext) {
+    fn whoever_asked_reads_why_their_own_session_was_not_made(cx: &mut TestAppContext) {
+        for by in [AskedBy::Person, AskedBy::Agent] {
+            let (answer, _) = heard_about(
+                by,
+                |state| {
+                    state.creation_failed(0, "new", "no branch named main".into());
+                    assert_eq!(state.pull_warning.as_deref(), Some("no branch named main"));
+                    state.pull_warning = Some("git pull failed: another one".into());
+                },
+                cx,
+            );
+            let Response::Error { code, message } = answer else {
+                panic!("{answer:?}");
+            };
+            assert_eq!(code, ErrorCode::CloneFailed);
+            assert!(message.contains("no branch named main"), "{message}");
+            assert!(!message.contains("another one"), "{message}");
+        }
+    }
+
+    /// Somebody closed it while it was being made. No reason is made up.
+    #[gpui::test]
+    fn a_session_that_is_just_gone_borrows_no_reason(cx: &mut TestAppContext) {
         let (answer, _) = heard_about(
+            AskedBy::Person,
             |state| {
                 state.projects[0].loading_sessions.clear();
-                state.pull_warning = Some("no branch named main".into());
+                state.pull_warning = Some("git pull failed: another one".into());
             },
             cx,
         );
-        let Response::Error { code, message } = answer else {
+        let Response::Error { message, .. } = answer else {
             panic!("{answer:?}");
         };
-        assert_eq!(code, ErrorCode::CloneFailed);
-        assert!(message.contains("no branch named main"), "{message}");
+        assert!(message.ends_with("was not started."), "{message}");
+    }
+
+    /// The person is at the other Mac, so nothing moves at this one: neither the
+    /// keyboard nor the selection.
+    #[gpui::test]
+    fn a_persons_session_from_a_paired_mac_leaves_this_window_alone(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().expect("a folder");
+        let settings = crate::settings::Settings {
+            agents: vec![stand_in()],
+            ..Default::default()
+        };
+        let fx = Fixture::build(
+            crate::app_state::fixture::FixtureSpec {
+                projects: vec![Project::new("alpha".into(), dir.path().into())],
+                settings,
+                ..Default::default()
+            },
+            cx,
+        );
+        let request = CreateRequest {
+            project: "alpha".into(),
+            name: "worker".into(),
+            prompt: "read the brief".into(),
+            orchestration: Default::default(),
+            caller_session_id: None,
+            caller_reply_to: None,
+            group: None,
+        };
+        fx.update(cx, |state, _window, cx| {
+            let person = Some(AskedBy::Person);
+            let started = begin_with(&request, person, state, cx, |state, _, name, prompt, _| {
+                assert_eq!(prompt.as_deref(), Some("read the brief"));
+                state.projects[0]
+                    .loading_sessions
+                    .push(crate::project::LoadingSession {
+                        id: "new".into(),
+                        label: name,
+                        status: String::new(),
+                    });
+                Some("new".into())
+            });
+            assert!(started.is_ok());
+            assert_eq!(
+                state.pending_dispatch_origins.get("new"),
+                Some(&SessionOrigin::Human)
+            );
+            assert_eq!(
+                state.arrival_focus("new"),
+                crate::terminal::InitialFocus::Leave
+            );
+            assert_eq!(
+                state.arrival_focus("started-here"),
+                crate::terminal::InitialFocus::Take
+            );
+        });
+    }
+
+    /// An agent that is there on every Mac.
+    fn stand_in() -> crate::settings::AgentConfig {
+        crate::settings::AgentConfig {
+            id: "stand-in".into(),
+            kind: crate::settings::AgentKind::Generic,
+            display_name: "Stand-in".into(),
+            path: Some("/bin/sh".into()),
+            extra_args: Vec::new(),
+            enabled: true,
+        }
     }
 
     /// A slow pull or clone. Nothing is said about a prompt or about Enter.
     #[gpui::test]
     fn a_person_is_told_that_it_is_still_being_made(cx: &mut TestAppContext) {
-        let (answer, waited) = heard_about(|_| {}, cx);
+        let (answer, waited) = heard_about(AskedBy::Person, |_| {}, cx);
         assert!(waited >= OPEN_LIMIT, "{waited:?}");
         assert!(waited < crate::dispatch::server::REPLY_TIMEOUT);
         let Response::Error { message, .. } = answer else {
@@ -1087,14 +1227,7 @@ mod tests {
     fn only_a_persons_session_is_outside_the_cap(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().expect("a folder");
         let mut settings = crate::settings::Settings {
-            agents: vec![crate::settings::AgentConfig {
-                id: "stand-in".into(),
-                kind: crate::settings::AgentKind::Generic,
-                display_name: "Stand-in".into(),
-                path: Some("/bin/sh".into()),
-                extra_args: Vec::new(),
-                enabled: true,
-            }],
+            agents: vec![stand_in()],
             ..Default::default()
         };
         settings.dispatch.max_sessions = 0;

@@ -809,6 +809,7 @@ fn open(cx: &mut App, seed: Seed) -> WindowHandle<AppState> {
                         // Captured on the first render (see `Render`).
                         main_window: None,
                         pending_dispatch_origins: Default::default(), // DEV-415
+                        failed_creates: Default::default(),           // DEV-1194
                         pending_session_groups: Default::default(),   // DEV-853
                         workspace,
                         saved_bounds,
