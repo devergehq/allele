@@ -113,6 +113,7 @@ async fn it_says_that_the_project_is_not_there(cx: &mut TestAppContext) {
     let offer = ask(other, AskedBy::Agent, cx).await;
     assert_eq!(offer.project, None);
     assert_eq!(offer.refusal.as_deref(), Some("doesn't have this project"));
+    assert!(!offer.unchecked, "there was nothing to check");
 }
 
 /// The reasons of the project itself. They hold no path, because that names
@@ -161,6 +162,9 @@ async fn the_limits_are_for_agents(cx: &mut TestAppContext) {
         let app = || wanted("app", Some(REMOTE));
         let why = ask(app(), AskedBy::Agent, cx).await.refusal.unwrap();
         assert!(why.contains(says), "{why}");
+        // An Allele from before this doesn't say who asks.
+        let unsaid = offer(&app(), None, &mut cx.to_async()).await;
+        assert_eq!(unsaid.refusal, Some(why));
         assert_eq!(ask(app(), AskedBy::Person, cx).await.refusal, None);
     }
 }
@@ -323,6 +327,7 @@ fn questions_about_a_project_share_one_look(cx: &mut TestAppContext) {
     };
     let count = || looks.load(std::sync::atomic::Ordering::SeqCst);
     let (first, second) = cx.update(|cx| (ask(cx), ask(cx)));
+    assert_eq!(count(), 0, "git ran while the app waited");
     cx.run_until_parked();
     assert_eq!(count(), 1);
     assert_eq!(
@@ -350,6 +355,77 @@ async fn a_folder_open_in_two_windows_is_one_project(cx: &mut TestAppContext) {
     assert_eq!(cx.update(|cx| crate::open_windows::states(cx).len()), 2);
     let offer = ask(wanted("app", None), AskedBy::Agent, cx).await;
     assert_eq!(offer.refusal, None);
+}
+
+#[gpui::test]
+async fn the_last_ready_check_goes_along(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let mut project = project(folder.path());
+    let checked = SystemTime::now() - Duration::from_secs(90);
+    let checked = checked.duration_since(UNIX_EPOCH).unwrap();
+    let readiness = Readiness {
+        ready: false,
+        reason: Some("no .env".into()),
+        checked_at_ms: checked.as_millis() as u64,
+    };
+    project.readiness = Some(readiness.clone());
+    let _mac = mac(vec![project], with_agent(), cx);
+    let offer = ask(wanted("app", Some(REMOTE)), AskedBy::Agent, cx).await;
+    assert_eq!(offer.readiness, Some(readiness));
+    let ago = offer.checked_secs_ago.unwrap();
+    assert!((90..150).contains(&ago), "{ago}");
+}
+
+#[gpui::test]
+async fn sessions_that_agents_started_are_counted(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let mut project = project(folder.path());
+    let by_agent = SessionOrigin::Dispatched {
+        by_session_id: "lead".into(),
+        by_label: "Lead".into(),
+        depth: 1,
+    };
+    for (id, origin) in [("one", by_agent), ("two", SessionOrigin::Human)] {
+        let mut session = Session::suspended_from_persisted(
+            id.into(),
+            id.into(),
+            UNIX_EPOCH,
+            UNIX_EPOCH,
+            Duration::ZERO,
+            None,
+            crate::session::Orchestration::Nothing,
+        );
+        session.origin = origin;
+        project.sessions.push(session);
+    }
+    let _mac = mac(vec![project], with_agent(), cx);
+    let offer = ask(wanted("app", Some(REMOTE)), AskedBy::Agent, cx).await;
+    assert_eq!(offer.agent_sessions, 1);
+}
+
+/// Whichever window is in front.
+#[gpui::test]
+async fn every_window_counts(cx: &mut TestAppContext) {
+    let folders = [(); 2].map(|()| tempfile::tempdir().unwrap());
+    let open = |at: usize| {
+        let mut project = project(folders[at].path());
+        project.name = format!("app-{at}");
+        project.git_remote = None;
+        let starting = crate::project::LoadingSession {
+            id: format!("l-{at}"),
+            label: "L".into(),
+            status: "Cloning".into(),
+            archiving: false,
+        };
+        project.loading_sessions.push(starting);
+        vec![project]
+    };
+    let _one = mac(open(0), with_agent(), cx);
+    let _two = mac(open(1), with_agent(), cx);
+    for name in ["app-0", "app-1"] {
+        let offer = ask(wanted(name, None), AskedBy::Agent, cx).await;
+        assert_eq!((offer.refusal, offer.started_lately), (None, 2), "{name}");
+    }
 }
 
 /// Git hangs, say. That is not the same as "would take one".

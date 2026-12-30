@@ -936,3 +936,59 @@ async fn nothing_waiting_starts_once_the_stream_has_ended() {
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(script.calls().len(), max as usize);
 }
+
+/// The whole connection goes, which can drop the stream's task before it gets
+/// to its own end. A race, so each way is tried many times.
+async fn nothing_waiting_starts_once(gone: impl Fn(&Host, &Arc<dyn PeerConnection>)) {
+    let max = super::control::MAX_IN_FLIGHT;
+    for round in 0..20 {
+        let net = MemNet::new();
+        let script = Arc::new(Script::default());
+        let gated = Arc::new(Gated {
+            script: script.clone(),
+            gate: tokio::sync::Semaphore::new(0),
+        });
+        let host = Host::start_with(&net, gated.clone(), script.clone());
+        // Each request holds the dispatch until it is done or given up.
+        let holders = |n: usize, what: &'static str| {
+            let gated = &gated;
+            async move {
+                let settled = async {
+                    while Arc::strong_count(gated) != n {
+                        tokio::time::sleep(Duration::from_millis(1)).await;
+                    }
+                };
+                let settled = timeout(Duration::from_secs(5), settled).await;
+                assert!(settled.is_ok(), "round {round}: {what}");
+            }
+        };
+        let idle = Arc::strong_count(&gated);
+        let (_laptop, conn) = host.peer(&net, CONTROL).await;
+        let (mut stream, _) = hello(&conn, 1).await;
+        let connected = Arc::strong_count(&gated);
+        for id in 0..max as u64 + 4 {
+            ask(&mut stream, id, AskedBy::Person, create(None)).await;
+        }
+        holders(connected + max + 4, "not every request was read").await;
+        gone(&host, &conn);
+        holders(idle + max, "a create still waits to start").await;
+        gated.gate.add_permits(64);
+        holders(idle, "a running create did not finish").await;
+        assert_eq!(script.calls().len(), max, "round {round}");
+    }
+}
+
+#[tokio::test]
+async fn nothing_waiting_starts_once_the_connection_is_gone() {
+    nothing_waiting_starts_once(|_, conn| conn.close("host went to sleep")).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn nothing_waiting_starts_once_the_connection_is_gone_on_four_threads() {
+    nothing_waiting_starts_once(|_, conn| conn.close("host went to sleep")).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn nothing_waiting_starts_once_remote_connections_are_off() {
+    nothing_waiting_starts_once(|host, _| host.registry.close_all("switched off")).await;
+}
