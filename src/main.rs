@@ -1997,6 +1997,7 @@ fn main() {
         if !workspace_ui::closing::reopen_at_launch(cx) {
             welcome::show(cx);
         }
+        app_services::get(cx).status_feed.windows_opened();
         startup::window::test_open_from_env(cx);
         welcome::test_bring_in_from_env(cx);
     });

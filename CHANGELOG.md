@@ -41,6 +41,9 @@ Changes on `master` awaiting the next tagged release.
   more than ten minutes, save your work and restart the Mac.
 
 ### Fixed
+- **Quitting Allele no longer empties its list on a paired Mac** (DEV-2193). The other Mac
+  keeps showing the last known sessions, marked as unreachable, also while Allele starts
+  again. The Mac that quits needs this version.
 - **A first prompt that starts with a dash reaches Claude** (DEV-1194), such as a list. It
   could be read as an option of the command.
 
