@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use super::floor::Posts;
 use super::made::Row;
+use super::plan::Plan;
 use crate::decisions::Decision;
 use crate::rich::working::Working;
 use crate::terminal::question_menu::Menu;
@@ -27,6 +28,8 @@ pub struct PanelFacts {
     pub questions: Vec<Decision>,
     /// `None` until the tools have answered.
     pub made: Option<Made>,
+    /// What Claude wants the user to read before it starts.
+    pub plan: Option<Plan>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -163,13 +163,15 @@ impl AppState {
             view.update(cx, |v, cx| v.set_titles(&host, &label, can_control, cx));
         }
         let fits = self.shows_session_panel(width);
+        let widest = crate::session_panel::widest(width, self.user_settings.font_size);
         let shown = self.remote_tabs.shown_key().cloned();
         for tab in self.remote_tabs.iter() {
             let on_screen = shown.as_ref() == Some(&tab.key);
             let asks = tab.view.read(cx).asks_you(cx);
             let label = self.session_panel_label(width, asks);
-            tab.view
-                .update(cx, |v, cx| v.show_panel(on_screen && fits, label, cx));
+            tab.view.update(cx, |v, cx| {
+                v.show_panel(on_screen && fits, widest, label, cx)
+            });
         }
     }
 }

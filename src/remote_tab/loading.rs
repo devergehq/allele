@@ -339,14 +339,72 @@ mod tests {
     fn the_panel_opens_on_now_each_time_it_is_shown(cx: &mut TestAppContext) {
         let pane = Fixture::new(cx);
         pane.pane.update(cx, |pane, cx| {
-            pane.show_panel(true, cx);
+            pane.show_panel(true, 320.0, cx);
             pane.panel_ui.view = View::Time;
             // Said again on every redraw, which is no reason to leave the view.
-            pane.show_panel(true, cx);
+            pane.show_panel(true, 320.0, cx);
             assert_eq!(pane.panel_ui.view, View::Time);
-            pane.show_panel(false, cx);
-            pane.show_panel(true, cx);
+            pane.show_panel(false, 320.0, cx);
+            pane.show_panel(true, 320.0, cx);
             assert_eq!(pane.panel_ui.view, View::Now);
+        });
+    }
+
+    #[gpui::test]
+    fn a_plan_on_another_mac_is_shown_and_comments_that_fail_come_back(cx: &mut TestAppContext) {
+        use crate::dispatch::protocol::{ErrorCode, Response};
+        use crate::session_panel::draw::PanelHost as _;
+        use crate::session_panel::plan::{Draft, Plan};
+
+        let pane = Fixture::new(cx);
+        let asked = serde_json::json!({"type": "user", "timestamp": "1970-01-02T00:00:00Z",
+            "message": {"role": "user", "content": "Plan the bread"}});
+        let mut first = wire_line(1);
+        first.text = asked.to_string();
+        let first = Frame::TranscriptLines { lines: vec![first] };
+        pane.send(cx, vec![open(Some(2 * LINE)), first, line(2)]);
+        pane.until(cx, 2);
+        assert!(!pane.pane.read_with(cx, |pane, cx| pane.asks_you(cx)));
+        let panel = crate::session_panel::facts::PanelFacts {
+            plan: Some(Plan {
+                path: "/plans/bread.md".into(),
+                written_at: 24 * 3600 + 5,
+                text: "# Bread\n1. Mix".into(),
+                problem: None,
+            }),
+            ..Default::default()
+        };
+        pane.send(cx, vec![Frame::ConversationPanel { panel }]);
+        assert!(pane.pane.read_with(cx, |pane, cx| pane.asks_you(cx)));
+
+        pane.pane.update(cx, |pane, cx| {
+            pane.rich
+                .update(cx, |_, cx| cx.emit(crate::rich::RichViewEvent::OpenPlan));
+        });
+        let view = pane.pane.read_with(cx, |pane, _| pane.panel_ui.view);
+        assert_eq!(view, View::Plan);
+
+        let input = cx.new(|cx| crate::text_input::TextInput::new(cx, "", ""));
+        let mut mine = Draft::default();
+        mine.type_on(1, "Mix", None, input);
+        mine.keep("Sift");
+        pane.pane.update(cx, |pane, cx| {
+            // No link: it can't go, and stays as it was.
+            pane.draft = mine.clone();
+            assert!(!pane.tell("My comments".into(), mine.clone(), cx));
+            assert_eq!(pane.draft, mine);
+            // It went, and the other Mac couldn't take it.
+            pane.draft = Draft::default();
+            pane.sent_for_test("My comments", mine.clone());
+        });
+        let result = Response::Error {
+            code: ErrorCode::SessionBusy,
+            message: "busy".into(),
+        };
+        pane.send(cx, vec![Frame::PromptSent { result }]);
+        pane.pane.read_with(cx, |pane, cx| {
+            assert_eq!(pane.draft, mine);
+            assert_eq!(pane.compose.read(cx).unsent().0, "", "not there as well");
         });
     }
 
