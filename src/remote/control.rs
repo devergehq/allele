@@ -115,6 +115,8 @@ pub fn need(op: &Request, by: Option<AskedBy>) -> Need {
         // A paired machine has no session here to ask as; `localise` strips
         // the caller, so these are refused whatever the grant (DEV-1267).
         Request::DecisionsList { .. } => Need::View,
+        // It would ask every Mac that is paired with this one.
+        Request::MachinesList { .. } => Need::Person,
         Request::DecisionsPost(_) | Request::DecisionsWithdraw { .. } => Need::Control,
     };
     match (need, by) {
@@ -142,6 +144,7 @@ pub fn op_name(op: &Request) -> &'static str {
         Request::ProjectsAdd(_) => "projects_add",
         Request::ProjectsCheck { .. } => "projects_check",
         Request::RunnerOffer { .. } => "runner_offer",
+        Request::MachinesList { .. } => "machines_list",
         Request::SessionsList => "sessions_list",
         Request::SessionsStatus { .. } => "sessions_status",
         Request::SessionsCreate(_) => "sessions_create",
@@ -291,6 +294,16 @@ impl HostName {
 
     pub fn set(&self, setting: Option<String>) {
         *self.setting.lock().unwrap_or_else(|p| p.into_inner()) = setting;
+    }
+
+    /// The name, if it is known without looking it up: a setting, or the
+    /// computer's name once a control stream has opened.
+    pub fn known(&self) -> Option<String> {
+        let setting = self.setting.lock().unwrap_or_else(|p| p.into_inner());
+        let computer = self.computer.get().cloned().flatten();
+        let named = setting.as_deref().is_some_and(|s| !s.trim().is_empty());
+        (named || computer.is_some())
+            .then(|| super::identity::resolve_machine_name(setting.as_deref(), computer))
     }
 
     pub async fn get(self: &Arc<Self>) -> String {

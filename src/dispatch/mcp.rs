@@ -112,6 +112,25 @@ pub(crate) fn tool_definitions() -> Value {
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
         },
         {
+            "name": "allele_machines_list",
+            "description":
+                "This Mac and the user's paired Macs, for choosing where a new session runs. \
+                 For each: its name (give it as `machine` to allele_sessions_create), and \
+                 `refusal` when it would take no session for this project now, with the reason. \
+                 `offer` says how busy it is: sessions that agents started and the limit, \
+                 sessions started in the last 5 minutes, processor use, memory pressure, free \
+                 disk in bytes, and what the project's last ready check found. A value that is \
+                 missing couldn't be measured. Asking starts and reserves nothing.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project": { "type": "string", "description": "Project name or id." },
+                },
+                "required": ["project"],
+                "additionalProperties": false,
+            },
+        },
+        {
             "name": "allele_sessions_list",
             "description":
                 "List allele sessions with their state and their `reply_to` address. Use this \
@@ -166,7 +185,12 @@ pub(crate) fn tool_definitions() -> Value {
                  `reply_to`, not `name`: names resolve against the Claude Code process name, \
                  which is fixed at spawn and is not the allele session name. You do NOT need \
                  to tell the new session how to reach you — allele injects your own address \
-                 into its prompt automatically.",
+                 into its prompt automatically. It starts on this Mac unless you name another \
+                 in `machine`. There it has no `reply_to`: follow it with \
+                 allele_sessions_status and write to it with allele_sessions_prompt. It has \
+                 only what is pushed; `missing_there` names what isn't. If the answer says it \
+                 may have started, look in allele_sessions_list before you create another. A \
+                 start that fails is never moved to another Mac.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -201,6 +225,11 @@ pub(crate) fn tool_definitions() -> Value {
                                         Omit it to leave the session ungrouped. One group per \
                                         kind of work reads better than one per dispatch: \
                                         'review' beats 'review #1234'.",
+                    },
+                    "machine": {
+                        "type": "string",
+                        "description": "Optional: the paired Mac to start it on, by its name \
+                                        or id from allele_machines_list. Omit it for this Mac.",
                     },
                 },
                 "required": ["project", "name", "prompt"],
@@ -367,6 +396,11 @@ fn call_tool_through(
     let request = match name {
         "allele_projects_list" => json!({ "op": "projects_list" }),
         "allele_sessions_list" => json!({ "op": "sessions_list" }),
+        "allele_machines_list" => json!({
+            "op": "machines_list",
+            "project": args.get("project").and_then(Value::as_str).unwrap_or_default(),
+            "caller_session_id": std::env::var("CLAUDE_CODE_SESSION_ID").ok(),
+        }),
         "allele_sessions_status" => json!({
             "op": "sessions_status",
             "session_id": args.get("session_id").and_then(Value::as_str).unwrap_or_default(),

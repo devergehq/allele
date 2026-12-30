@@ -196,6 +196,7 @@ pub(crate) fn handle(
     let needs = match request {
         Request::ProjectsList
         | Request::RunnerOffer { .. }
+        | Request::MachinesList { .. }
         | Request::SessionsList
         | Request::SessionsStatus { .. } => Capability::Observe,
         // Refused by the handler, whatever the connection was granted.
@@ -269,19 +270,26 @@ fn status_of(view: &View, session_id: &str) -> String {
 pub(crate) fn unreachable(session: &SessionEntry) -> Response {
     let machine = session.machine.as_deref().unwrap_or("the other Mac");
     let state = serde_json::to_value(session.state).unwrap_or_default();
+    let name = &session.name;
+    let known = match state.as_str() {
+        Some(state) if session.state != contract::State::Unknown => {
+            format!("When last seen, \u{201c}{name}\u{201d} there was {state}")
+        }
+        _ => format!("\u{201c}{name}\u{201d} was started there"),
+    };
     Response::Error {
         code: ErrorCode::MachineUnreachable,
-        message: format!(
-            "{machine} isn't connected right now. When last seen, \u{201c}{}\u{201d} there was {}",
-            session.name,
-            state.as_str().unwrap_or("in an unknown state")
-        ),
+        message: format!("{machine} isn't connected right now. {known}"),
     }
 }
 
 /// The answer about a session that a paired Mac listed and no longer does. Its
 /// feed doesn't say why, so this doesn't either.
 pub(crate) fn unlisted(session: &SessionEntry) -> Response {
+    // Started from here, and its Mac hasn't connected since.
+    if session.unreachable {
+        return unreachable(session);
+    }
     let machine = session.machine.as_deref().unwrap_or("a paired Mac");
     Response::Error {
         code: ErrorCode::SessionNotListed,

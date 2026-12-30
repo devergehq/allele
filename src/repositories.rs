@@ -174,16 +174,17 @@ fn agents_off(peers: &std::path::Path) -> PathBuf {
 }
 
 /// The content of `path`, or nothing if there is no such file.
-fn read_owner_only<T: serde::de::DeserializeOwned + Default>(path: &std::path::Path) -> Result<T> {
+pub(crate) fn read_owner_only<T: serde::de::DeserializeOwned + Default>(
+    path: &std::path::Path,
+) -> Result<T> {
     let text = match std::fs::read_to_string(path) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(T::default()),
         Err(e) => return Err(e.into()),
     };
     tighten_permissions(path);
-    serde_json::from_str(&text).map_err(|e| {
-        AlleleError::Remote(format!("{} is not a valid peer list: {e}", path.display()))
-    })
+    serde_json::from_str(&text)
+        .map_err(|e| AlleleError::Remote(format!("{} can't be read: {e}", path.display())))
 }
 
 /// Force `path` to 0600 if anything (a hand edit, a restore from backup) left
@@ -282,7 +283,7 @@ impl DecisionsRepository for JsonFileDecisionsRepo {
 
 /// Write `bytes` to `path` via a 0600 sibling renamed over it, so a crash never
 /// leaves a torn file and the file is never readable by others.
-fn write_owner_only(path: &std::path::Path, bytes: &[u8]) -> Result<()> {
+pub(crate) fn write_owner_only(path: &std::path::Path, bytes: &[u8]) -> Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }

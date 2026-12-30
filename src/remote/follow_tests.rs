@@ -873,6 +873,25 @@ async fn an_op_the_host_never_answers_times_out() {
     assert_eq!(answer, Err(CallError::TimedOut));
 }
 
+/// DEV-2199: a create must not land after its caller was told it timed out.
+#[tokio::test]
+async fn an_op_whose_caller_gave_up_is_not_sent() {
+    let net = MemNet::new();
+    let script = Arc::new(Script::default());
+    let (desk, laptop) = scripted_desk_and_laptop(&net, Arc::clone(&script)).await;
+    let peer = desk.id;
+    // Gives up at once, while the op is still queued or not yet looked at.
+    for _ in 0..5 {
+        let given_up = laptop
+            .svc
+            .call_within(peer, create("too late"), Duration::ZERO);
+        assert_eq!(given_up.await, Err(CallError::TimedOut));
+    }
+    let answer = laptop.svc.call(peer, create("in time")).await;
+    assert!(answer.is_ok(), "{answer:?}");
+    assert_eq!(*script.asked.lock().unwrap(), [create("in time")]);
+}
+
 /// DEV-2193: an agent here is an agent there. Its refusal is not the person's.
 #[tokio::test]
 async fn an_agents_request_says_so_and_can_be_refused_alone() {

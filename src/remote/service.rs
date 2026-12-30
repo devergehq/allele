@@ -411,6 +411,11 @@ impl RemoteService {
         async move { task.await.unwrap_or(Err(CallError::Dropped)) }
     }
 
+    /// This Mac's name as paired Macs are told it, once it is known.
+    pub(crate) fn own_name(&self) -> Option<String> {
+        self.inner.control.host_name.known()
+    }
+
     /// The name a trusted peer gave when it paired, or `None` if it is not
     /// (or no longer) trusted. Display only; peer-chosen text.
     pub fn peer_name(&self, id: PeerId) -> Option<String> {
@@ -894,7 +899,7 @@ impl Inner {
 }
 
 /// How long to wait for a host's answer. A create clones a workspace and the
-/// host's drain allows it five minutes (`dispatch::server::REPLY_TIMEOUT`);
+/// host's drain allows it seven minutes (`dispatch::server::REPLY_TIMEOUT`);
 /// the rest answer in seconds, and a human should not wait minutes to learn
 /// that they won't.
 pub(crate) fn call_deadline(op: &Request) -> Duration {
@@ -911,6 +916,7 @@ pub(crate) fn call_deadline(op: &Request) -> Duration {
         | Request::ProjectsList
         | Request::SessionsList
         | Request::SessionsStatus { .. }
+        | Request::MachinesList { .. }
         | Request::SessionsInterrupt { .. } => Duration::from_secs(30),
         Request::DecisionsPost(_)
         | Request::DecisionsList { .. }

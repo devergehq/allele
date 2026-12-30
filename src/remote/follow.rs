@@ -578,6 +578,11 @@ async fn session(
                 }
             }
             Some(call) = ops.recv() => {
+                // Its caller has given up and may ask again, so this one
+                // must not land minutes later.
+                if call.reply.is_closed() {
+                    continue;
+                }
                 // Callers that gave up (timed out) have dropped their end;
                 // forget them rather than hold them for the stream's life.
                 pending.retain(|_, reply| !reply.is_closed());

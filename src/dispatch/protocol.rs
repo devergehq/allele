@@ -53,6 +53,13 @@ pub enum Request {
     RunnerOffer {
         project: crate::sync::meta::ProjectIdentity,
     },
+    /// This Mac and each paired one: would it take a session for `project`,
+    /// and how busy is it (DEV-2199)? Refused from a paired Mac.
+    MachinesList {
+        project: String,
+        #[serde(default)]
+        caller_session_id: Option<String>,
+    },
     /// Every session this allele knows about, dispatched or not.
     SessionsList,
     /// One session, by its stable allele id.
@@ -210,6 +217,10 @@ pub enum Response {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         readiness: Option<crate::ready::Readiness>,
     },
+    /// The answer to `machines_list`, this Mac first.
+    Machines {
+        machines: Vec<Machine>,
+    },
     /// `runner_offer`.
     RunnerOffer {
         offer: Box<crate::runner::Offer>,
@@ -314,6 +325,24 @@ pub struct CreatedSession {
     /// have, because it was never pushed: commits, and files not committed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub missing_there: Option<String>,
+}
+
+/// One Mac in the answer to `machines_list`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Machine {
+    /// What to give as `machine` in a create.
+    pub name: String,
+    /// The same, for when two are called alike. Absent for this Mac.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    pub this_mac: bool,
+    /// Why it would take no session now. Absent when it would.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refusal: Option<String>,
+    /// What it measured, if it answered.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub offer: Option<Box<crate::runner::Offer>>,
 }
 
 /// What `sessions.discard` returns.

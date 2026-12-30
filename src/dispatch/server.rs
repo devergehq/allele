@@ -49,7 +49,7 @@ use crate::settings::AgentKind;
 /// Generous, because a legitimate `sessions.create` clones a workspace and
 /// resolves a branch. The timeout exists so a wedged or shutting-down app
 /// produces an error rather than a socket that never replies.
-pub(crate) const REPLY_TIMEOUT: Duration = Duration::from_secs(300);
+pub(crate) const REPLY_TIMEOUT: Duration = Duration::from_secs(420);
 
 /// A request for the foreground drain, with the channel its answer goes back
 /// on. The socket and the remote listener (DEV-1161) both produce these, so

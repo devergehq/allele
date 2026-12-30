@@ -118,7 +118,9 @@ enum Route {
 fn route_of(request: &protocol::Request) -> Route {
     use protocol::Request as R;
     match request {
-        R::ProjectsList | R::SessionsList | R::RunnerOffer { .. } => Route::All,
+        R::ProjectsList | R::SessionsList | R::RunnerOffer { .. } | R::MachinesList { .. } => {
+            Route::All
+        }
         // Refused whichever window it reaches.
         R::ProjectsAdd(_) | R::ProjectsCheck { .. } => Route::Session(String::new()),
         R::SessionsStatus { session_id }
@@ -233,7 +235,8 @@ fn spawn_control_loop(
                     crate::runner::app::spawn(project, asked_by, reply, cx);
                     continue;
                 }
-                // A session on a paired Mac is that Mac's to answer for.
+                // A session on a paired Mac is that Mac's to answer for, and so
+                // is one to start there.
                 if crate::runner::route::forward(&request, origin, &reply, cx) {
                     continue;
                 }

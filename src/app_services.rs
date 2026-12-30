@@ -41,6 +41,8 @@ pub(crate) struct AppServices {
     pub(crate) update: Shared<Updater>,
     pub(crate) usage: Shared<UsageTracker>,
     pub(crate) decisions: Shared<Decisions>,
+    /// Which sessions agents here started on a paired Mac.
+    pub(crate) placed: std::sync::Arc<crate::runner::placed::Placed>,
     /// The dispatch limits read at launch (they need a relaunch to change,
     /// ARCHITECTURE.md §4.8), for when no window is open to ask.
     pub(crate) dispatch_limits: crate::dispatch::admission::DispatchLimits,
@@ -63,6 +65,7 @@ impl AppServices {
             update: shared(Updater::default()),
             usage: shared(UsageTracker::load(None)),
             decisions: shared(Decisions::load(&decisions)),
+            placed: Default::default(),
             dispatch_limits: Default::default(),
             hooks_settings_path: None,
             next_feed_part: Cell::new(0),
@@ -106,6 +109,9 @@ pub(crate) fn start(cx: &mut App, settings: &Settings, hooks_settings_path: Opti
         usage: shared(UsageTracker::load(crate::usage::usage_file())),
         decisions: shared(Decisions::load(
             &crate::repositories::JsonFileDecisionsRepo::production(),
+        )),
+        placed: std::sync::Arc::new(crate::runner::placed::Placed::load(
+            crate::paths::placed_file(),
         )),
         dispatch_limits: settings.dispatch,
         hooks_settings_path,
