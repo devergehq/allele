@@ -351,3 +351,24 @@ async fn a_folder_open_in_two_windows_is_one_project(cx: &mut TestAppContext) {
     let offer = ask(wanted("app", None), AskedBy::Agent, cx).await;
     assert_eq!(offer.refusal, None);
 }
+
+/// Git hangs, say. That is not the same as "would take one".
+#[gpui::test]
+async fn an_offer_says_when_the_project_was_not_checked(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let _mac = mac(vec![project(folder.path())], with_agent(), cx);
+    let app = || wanted("app", Some(REMOTE));
+    assert!(!ask(app(), AskedBy::Agent, cx).await.unchecked);
+
+    let (_never, found) = watch::channel(None);
+    let path = folder.path().to_path_buf();
+    cx.update(|cx| cx.default_global::<Looking>().0.insert(path, found));
+    let mut later = cx.to_async();
+    let asked = cx
+        .foreground_executor()
+        .spawn(async move { offer(&app(), Some(AskedBy::Agent), &mut later).await });
+    cx.run_until_parked();
+    cx.executor().advance_clock(LOOK_LIMIT);
+    let offer = asked.await;
+    assert_eq!((offer.unchecked, offer.refusal), (true, None));
+}

@@ -20,7 +20,8 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use serde::{Deserialize, Serialize};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::platform::{CpuTicks, Memory, Vitals};
 use crate::ready::Readiness;
@@ -42,6 +43,10 @@ pub struct Offer {
     /// "doesn't have this project". Absent when it would take one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refusal: Option<String>,
+    /// The project's folder and git didn't answer in time, so a create may
+    /// still refuse. The Mac that asks puts this one last.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unchecked: bool,
     /// Sessions that agents started, and how many of them this Mac allows.
     pub agent_sessions: usize,
     pub agent_limit: usize,
@@ -49,13 +54,24 @@ pub struct Offer {
     /// The measurements don't show their work yet.
     pub started_lately: usize,
     /// What the project's last ready check found.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "known",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub readiness: Option<Readiness>,
     /// How old that is, by this Mac's own clock.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checked_secs_ago: Option<u64>,
     #[serde(flatten)]
     pub vitals: Measured,
+}
+
+/// Read a value, or leave it out if this version doesn't know it. An error here
+/// would end the control stream to that Mac, with every request on it.
+fn known<'de, D: Deserializer<'de>, T: DeserializeOwned>(d: D) -> Result<Option<T>, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value(value).ok())
 }
 
 /// What this Mac measured of itself.
@@ -72,7 +88,11 @@ pub struct Measured {
     /// choose by.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub load: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "known",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub memory: Option<Memory>,
     /// Free space where sessions are kept, in bytes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -204,5 +224,18 @@ mod tests {
         let offer: Offer = serde_json::from_str(bare).unwrap();
         assert_eq!(offer.vitals, Measured::default());
         assert_eq!((offer.project, offer.refusal), (None, None));
+        assert!(!offer.unchecked);
+    }
+
+    #[test]
+    fn a_word_from_a_later_version_is_left_out() {
+        let later = r#"{"agent_sessions":1,"agent_limit":20,"started_lately":0,
+            "memory":"compressed","readiness":"soon","load":2.5}"#;
+        let offer: Offer = serde_json::from_str(later).unwrap();
+        assert_eq!((offer.vitals.memory, offer.readiness), (None, None));
+        assert_eq!(offer.vitals.load, Some(2.5));
+        let now = later.replace("compressed", "critical");
+        let offer: Offer = serde_json::from_str(&now).unwrap();
+        assert_eq!(offer.vitals.memory, Some(Memory::Critical));
     }
 }

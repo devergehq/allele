@@ -46,7 +46,7 @@ use crate::dispatch::protocol::{
 };
 use crate::dispatch::update_in_main_window;
 use crate::session::{SessionOrigin, SessionStatus};
-use crate::{agents, config, git};
+use crate::{agents, git};
 
 /// How long to wait for the agent to consume its prompt before giving up on
 /// confirming it. Generous: a cold agent on a busy machine can take a while to
@@ -389,12 +389,7 @@ fn begin_with(
 
     // An agent must actually be resolvable, or the session opens on a bare
     // shell and silently never answers anyone.
-    let settings = &state.user_settings;
-    if !agent_set_up(
-        &settings.agents,
-        settings.default_agent.as_deref(),
-        &source_path,
-    ) {
+    if !agent_set_up(state) {
         return Err((
             ErrorCode::AgentNotConfigured,
             "no enabled agent with a resolvable binary".to_string(),
@@ -493,15 +488,10 @@ fn begin_with(
     })
 }
 
-/// Whether an agent would start for the project at `source_path`. Reads the
-/// project's `allele.json`.
-pub(crate) fn agent_set_up(
-    agents: &[crate::settings::AgentConfig],
-    default_agent: Option<&str>,
-    source_path: &std::path::Path,
-) -> bool {
-    let project_override = config::ProjectConfig::load(source_path).and_then(|c| c.agent);
-    agents::resolve(agents, default_agent, project_override.as_deref(), None).is_some()
+/// Whether an agent would start for a project. Its `allele.json` can choose
+/// which one, but not that there is none: `agents::resolve` falls back to any.
+pub(crate) fn agent_set_up(state: &AppState) -> bool {
+    agents::resolve(&state.user_settings.agents, None, None, None).is_some()
 }
 
 /// What this Mac's limits say about one more dispatched session.

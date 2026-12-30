@@ -24,7 +24,7 @@ use std::path::PathBuf;
 
 use crate::decisions::DecisionBook;
 use crate::errors::{AlleleError, Result};
-use crate::remote::PeerList;
+use crate::remote::{PeerId, PeerList};
 use crate::settings::Settings;
 use crate::state::PersistedState;
 
@@ -136,27 +136,54 @@ impl JsonFilePeersRepo {
 impl PeersRepository for JsonFilePeersRepo {
     fn load(&self) -> Result<PeerList> {
         let path = self.path()?;
-        let text = match std::fs::read_to_string(path) {
-            Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(PeerList::default()),
-            Err(e) => return Err(e.into()),
-        };
-        tighten_permissions(path);
-        serde_json::from_str(&text).map_err(|e| {
-            AlleleError::Remote(format!("{} is not a valid peer list: {e}", path.display()))
-        })
+        let mut list: PeerList = read_owner_only(path)?;
+        let off: Vec<PeerId> = read_owner_only(&agents_off(path))?;
+        for peer in &mut list.peers {
+            peer.permissions.agents &= !off.contains(&peer.id);
+        }
+        Ok(list)
     }
 
     fn save(&self, peers: &PeerList) -> Result<()> {
         let path = self.path()?;
         let json = serde_json::to_vec_pretty(peers)
             .map_err(|e| AlleleError::Remote(format!("could not encode the peer list: {e}")))?;
+        let off: Vec<PeerId> = peers
+            .peers
+            .iter()
+            .filter(|p| !p.permissions.agents)
+            .map(|p| p.id)
+            .collect();
+        let off = serde_json::to_vec_pretty(&off)
+            .map_err(|e| AlleleError::Remote(format!("could not encode the peer list: {e}")))?;
         // Written via a 0600 sibling renamed over, so a crash never leaves a
         // torn file and there is no moment at which it is readable by others.
+        // This one first: between the two, agents are off rather than on.
+        write_owner_only(&agents_off(path), &off)?;
         write_owner_only(path, &json)?;
         tighten_permissions(path);
         Ok(())
     }
+}
+
+/// The Macs whose agents are not let in, beside `peers.json` (DEV-1778). An
+/// Allele from before that switch drops what it doesn't know when it saves
+/// `peers.json`, and the switch would be on again after the next update.
+fn agents_off(peers: &std::path::Path) -> PathBuf {
+    peers.with_file_name("agents-off.json")
+}
+
+/// The content of `path`, or nothing if there is no such file.
+fn read_owner_only<T: serde::de::DeserializeOwned + Default>(path: &std::path::Path) -> Result<T> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(T::default()),
+        Err(e) => return Err(e.into()),
+    };
+    tighten_permissions(path);
+    serde_json::from_str(&text).map_err(|e| {
+        AlleleError::Remote(format!("{} is not a valid peer list: {e}", path.display()))
+    })
 }
 
 /// Force `path` to 0600 if anything (a hand edit, a restore from backup) left
@@ -534,6 +561,40 @@ mod tests {
         assert_eq!(repo.load().unwrap(), PeerList::default());
         let list = sample_peers();
         repo.save(&list).unwrap();
+        assert_eq!(repo.load().unwrap(), list);
+    }
+
+    /// Going back to an Allele from before the switch, and then forward again.
+    #[test]
+    fn agents_stay_off_after_an_older_allele_saved_the_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("peers.json");
+        let repo = JsonFilePeersRepo::at(path.clone());
+        let mut list = sample_peers();
+        let set = |list: &mut PeerList, on| {
+            for peer in &mut list.peers {
+                peer.permissions.agents = on;
+            }
+        };
+        set(&mut list, false);
+        repo.save(&list).unwrap();
+
+        let older = |path: &std::path::Path| {
+            let text = std::fs::read_to_string(path).unwrap();
+            let mut json: serde_json::Value = serde_json::from_str(&text).unwrap();
+            for peer in json["peers"].as_array_mut().unwrap() {
+                let permissions = peer["permissions"].as_object_mut().unwrap();
+                assert!(permissions.remove("agents").is_some());
+            }
+            std::fs::write(path, json.to_string()).unwrap();
+        };
+        older(&path);
+        assert_eq!(repo.load().unwrap(), list);
+
+        // Turned on again, it stays on in the same way.
+        set(&mut list, true);
+        repo.save(&list).unwrap();
+        older(&path);
         assert_eq!(repo.load().unwrap(), list);
     }
 

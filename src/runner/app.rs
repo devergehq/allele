@@ -21,7 +21,6 @@ use crate::dispatch::protocol::{AskedBy, ErrorCode, Response};
 use crate::git;
 use crate::ready::Readiness;
 use crate::session::{Session, SessionOrigin, SessionStatus};
-use crate::settings::AgentConfig;
 use crate::sync::identity::{resolve, Candidate};
 use crate::sync::meta::ProjectIdentity;
 
@@ -75,8 +74,6 @@ pub(crate) fn spawn(
 struct Look {
     project: Option<String>,
     source_path: Option<PathBuf>,
-    /// The user's agents and which is the default.
-    agents: (Vec<AgentConfig>, Option<String>),
     readiness: Option<Readiness>,
     refusal: Option<String>,
     agent_sessions: usize,
@@ -86,31 +83,30 @@ struct Look {
 
 async fn offer(wanted: &ProjectIdentity, asked_by: Option<AskedBy>, cx: &mut AsyncApp) -> Offer {
     let (look, meter, found) = cx.update(|cx| {
-        let mut look = look(wanted, asked_by, SystemTime::now(), cx);
-        let (agents, default_agent) = std::mem::take(&mut look.agents);
+        let look = look(wanted, asked_by, SystemTime::now(), cx);
         let found = look.source_path.clone().map(|path| {
             let folder = path.clone();
-            follow(path, cx, move || {
-                objection(&folder, &agents, default_agent.as_deref())
-            })
+            follow(path, cx, move || objection(&folder))
         });
         (look, cx.try_global::<Meter>().cloned(), found)
     });
     let background = cx.background_executor().clone();
     let measuring = background.spawn(async move { meter.map(|m| m.measure(Instant::now())) });
     let finding = async move {
-        let mut found = found?;
+        let Some(mut found) = found else {
+            return Some(None);
+        };
         let found = found.wait_for(Option::is_some).await.ok()?;
-        found.flatten()
+        *found
     };
-    // Without an answer in time there is no objection: a create asks again.
     let (vitals, objection) = in_time(measuring, finding, &background).await;
     let now_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64);
     Offer {
         project: look.project,
-        refusal: objection.map(String::from).or(look.refusal),
+        refusal: objection.flatten().map(String::from).or(look.refusal),
+        unchecked: objection.is_none(),
         agent_sessions: look.agent_sessions,
         agent_limit: look.agent_limit,
         started_lately: look.started_lately,
@@ -125,15 +121,9 @@ async fn offer(wanted: &ProjectIdentity, asked_by: Option<AskedBy>, cx: &mut Asy
 
 /// Why a create would refuse the project at `folder`. Reads the disk and runs
 /// git, so not for the foreground.
-fn objection(
-    folder: &Path,
-    agents: &[AgentConfig],
-    default_agent: Option<&str>,
-) -> Option<&'static str> {
+fn objection(folder: &Path) -> Option<&'static str> {
     if !folder.exists() {
         Some("no longer has the project's folder")
-    } else if !create::agent_set_up(agents, default_agent, folder) {
-        Some("has no agent set up for this project")
     } else if git::is_dirty_without_lock(folder) {
         Some("has uncommitted changes in the project")
     } else {
@@ -250,8 +240,6 @@ fn look(
     look.project = Some(id.clone());
     look.source_path = Some(project.source_path.clone());
     look.readiness = project.readiness.clone();
-    let settings = &state.user_settings;
-    look.agents = (settings.agents.clone(), settings.default_agent.clone());
 
     // A person's own session is outside the limits for agents.
     let limit = match room.depth {
@@ -264,7 +252,9 @@ fn look(
         )),
     };
     // Only an agent's create waits while macOS stands still.
-    look.refusal = if asked_by == Some(AskedBy::Agent) && crate::freeze::watch::holds(cx) {
+    look.refusal = if !create::agent_set_up(state) {
+        Some("has no agent set up".into())
+    } else if asked_by == Some(AskedBy::Agent) && crate::freeze::watch::holds(cx) {
         Some("stands still, probably over an unanswered macOS question".into())
     } else {
         limit

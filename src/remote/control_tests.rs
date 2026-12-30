@@ -21,6 +21,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use tokio::io::AsyncWriteExt;
 use tokio::time::timeout;
 
 use super::control::{ControlContext, ControlQueue, HostName, RemoteDispatch};
@@ -656,9 +657,7 @@ struct Gated {
 #[async_trait]
 impl RemoteDispatch for Gated {
     async fn call(&self, op: Request, by: Option<AskedBy>) -> Response {
-        if !matches!(op, Request::RunnerOffer { .. }) {
-            self.gate.acquire().await.unwrap().forget();
-        }
+        self.gate.acquire().await.unwrap().forget();
         self.script.call(op, by).await
     }
 }
@@ -667,7 +666,8 @@ impl RemoteDispatch for Gated {
 /// gets one: revoking `control` stops it, not just the requests after it.
 #[tokio::test]
 async fn revoking_control_stops_a_create_still_waiting_for_a_slot() {
-    one_is_stopped_in_the_queue(CONTROL, None, |registry, id| {
+    let running = super::control::MAX_IN_FLIGHT as u64;
+    those_waiting_are_stopped(running, CONTROL, None, |registry, id| {
         registry.set_control(id, false).unwrap()
     })
     .await;
@@ -680,13 +680,15 @@ async fn turning_off_its_agents_stops_their_create_still_waiting_for_a_slot() {
         agents: true,
         ..CONTROL
     };
-    one_is_stopped_in_the_queue(agents_too, Some(AskedBy::Agent), |registry, id| {
+    let running = super::control::MAX_BY_AGENTS as u64;
+    those_waiting_are_stopped(running, agents_too, Some(AskedBy::Agent), |registry, id| {
         registry.set_agents(id, false).unwrap()
     })
     .await;
 }
 
-async fn one_is_stopped_in_the_queue(
+async fn those_waiting_are_stopped(
+    running: u64,
     grant: PeerPermissions,
     by: Option<AskedBy>,
     revoke: impl FnOnce(&PeerRegistry, crate::remote::PeerId),
@@ -713,7 +715,8 @@ async fn one_is_stopped_in_the_queue(
         .await
         .unwrap();
     }
-    // Give the host time to admit all of them: `max` in flight, one queued.
+    // Give the host time to admit all of them: `running` in flight, the rest
+    // waiting.
     tokio::time::sleep(Duration::from_millis(100)).await;
     revoke(&host.registry, laptop.local_id());
     gated.gate.add_permits(64);
@@ -726,8 +729,10 @@ async fn one_is_stopped_in_the_queue(
             }
         }
     }
-    assert_eq!(denied, vec![max], "only the queued request is stopped");
-    assert_eq!(script.calls().len(), max as usize);
+    denied.sort_unstable();
+    let waiting: Vec<u64> = (running..=max).collect();
+    assert_eq!(denied, waiting, "only those waiting are stopped");
+    assert_eq!(script.calls().len(), running as usize);
 }
 
 /// A second stream with a protocol this host does not speak is refused as a
@@ -794,36 +799,136 @@ fn a_mac_that_gives_no_offer_is_not_waited_for_long() {
     assert_eq!(limit, crate::runner::ANSWER_LIMIT);
 }
 
-/// Creates can hold every slot for minutes. A Mac that didn't answer meanwhile
-/// would look as if it couldn't be reached.
+/// A host whose creates and slow offers don't end, and one stream to it.
+async fn stuck_host(net: &Arc<MemNet>, offers_too: bool) -> (Host, MemStream) {
+    let script = Arc::new(Script::default());
+    let gated = Arc::new(Stuck {
+        script: script.clone(),
+        offers_too,
+    });
+    let host = Host::start_with(net, gated, script);
+    let grant = PeerPermissions {
+        agents: true,
+        ..CONTROL
+    };
+    let (laptop, conn) = host.peer(net, grant).await;
+    let (stream, _) = hello(&conn, 1).await;
+    (host, (laptop, conn, stream))
+}
+
+type MemStream = (Arc<MemTransport>, Arc<dyn PeerConnection>, PeerStream);
+
+struct Stuck {
+    script: Arc<Script>,
+    offers_too: bool,
+}
+
+#[async_trait]
+impl RemoteDispatch for Stuck {
+    async fn call(&self, op: Request, by: Option<AskedBy>) -> Response {
+        let stuck = match op {
+            Request::SessionsCreate(_) => true,
+            Request::RunnerOffer { .. } => self.offers_too,
+            _ => false,
+        };
+        if stuck {
+            std::future::pending::<()>().await;
+        }
+        self.script.call(op, by).await
+    }
+}
+
+async fn ask(stream: &mut PeerStream, id: u64, by: AskedBy, op: Request) {
+    let by = Some(by);
+    write_frame(&mut stream.send, &Frame::Request { id, by, op })
+        .await
+        .unwrap();
+}
+
+/// The id of the next answer.
+async fn answered(stream: &mut PeerStream) -> u64 {
+    match timeout(Duration::from_secs(5), read_answer(stream)).await {
+        Ok(Frame::Response { id, .. }) => id,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn an_offer() -> Request {
+    Request::RunnerOffer {
+        project: crate::sync::meta::ProjectIdentity {
+            name: "p".into(),
+            git_remote: None,
+        },
+    }
+}
+
+fn an_interrupt() -> Request {
+    Request::SessionsInterrupt {
+        session_id: "s-1".into(),
+    }
+}
+
+/// Creates can hold every slot for minutes, with more of them waiting. A Mac
+/// that didn't answer meanwhile would look as if it couldn't be reached.
 #[tokio::test]
 async fn an_offer_does_not_wait_for_the_creates() {
+    let net = MemNet::new();
+    let (_host, (_laptop, _conn, mut stream)) = stuck_host(&net, false).await;
+    for id in 0..12 {
+        ask(&mut stream, id, AskedBy::Person, create(None)).await;
+    }
+    ask(&mut stream, 99, AskedBy::Agent, an_offer()).await;
+    assert_eq!(answered(&mut stream).await, 99);
+}
+
+/// Whatever its agents wait for, the person at that Mac gets through.
+#[tokio::test]
+async fn a_persons_interrupt_does_not_wait_for_agents() {
+    let net = MemNet::new();
+    let (_host, (_laptop, _conn, mut stream)) = stuck_host(&net, true).await;
+    for id in 0..12 {
+        ask(&mut stream, id, AskedBy::Agent, create(None)).await;
+        ask(&mut stream, 20 + id, AskedBy::Agent, an_offer()).await;
+    }
+    ask(&mut stream, 99, AskedBy::Person, an_interrupt()).await;
+    assert_eq!(answered(&mut stream).await, 99);
+}
+
+#[tokio::test]
+async fn a_flood_is_refused_at_once() {
+    let net = MemNet::new();
+    let (_host, (_laptop, _conn, mut stream)) = stuck_host(&net, false).await;
+    let max = super::control::MAX_OPEN as u64;
+    for id in 0..=max {
+        ask(&mut stream, id, AskedBy::Agent, create(None)).await;
+    }
+    assert_eq!(answered(&mut stream).await, max);
+    // The person at that Mac still gets through.
+    ask(&mut stream, 99, AskedBy::Person, an_interrupt()).await;
+    assert_eq!(answered(&mut stream).await, 99);
+}
+
+/// The stream ends, its connection doesn't. What waits must not start later,
+/// when nobody hears of it.
+#[tokio::test]
+async fn nothing_waiting_starts_once_the_stream_has_ended() {
     let net = MemNet::new();
     let script = Arc::new(Script::default());
     let gated = Arc::new(Gated {
         script: script.clone(),
         gate: tokio::sync::Semaphore::new(0),
     });
-    let host = Host::start_with(&net, gated, script);
+    let host = Host::start_with(&net, gated.clone(), script.clone());
     let (_laptop, conn) = host.peer(&net, CONTROL).await;
     let (mut stream, _) = hello(&conn, 1).await;
     let max = super::control::MAX_IN_FLIGHT as u64;
     for id in 0..=max {
-        let op = if id < max {
-            create(None)
-        } else {
-            let project = crate::sync::meta::ProjectIdentity {
-                name: "p".into(),
-                git_remote: None,
-            };
-            Request::RunnerOffer { project }
-        };
-        let request = Frame::Request { id, by: None, op };
-        write_frame(&mut stream.send, &request).await.unwrap();
+        ask(&mut stream, id, AskedBy::Person, create(None)).await;
     }
-    let answer = timeout(Duration::from_secs(5), read_answer(&mut stream)).await;
-    assert!(
-        matches!(answer, Ok(Frame::Response { id, .. }) if id == max),
-        "{answer:?}"
-    );
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    stream.send.shutdown().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    gated.gate.add_permits(64);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(script.calls().len(), max as usize);
 }
