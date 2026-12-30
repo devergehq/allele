@@ -1,14 +1,16 @@
 //! The running app's half of an offer: finding the project, and asking what a
 //! create would ask.
 
+use std::collections::{HashMap, HashSet};
 use std::future::{poll_fn, Future};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::pin;
 use std::sync::mpsc::Sender;
 use std::task::Poll;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gpui::{App, AsyncApp, BackgroundExecutor, Global};
+use tokio::sync::watch;
 
 #[cfg(test)]
 use super::Measured;
@@ -18,17 +20,27 @@ use crate::dispatch::create;
 use crate::dispatch::protocol::{AskedBy, ErrorCode, Response};
 use crate::git;
 use crate::ready::Readiness;
-use crate::session::SessionOrigin;
+use crate::session::{Session, SessionOrigin, SessionStatus};
+use crate::settings::AgentConfig;
 use crate::sync::identity::{resolve, Candidate};
 use crate::sync::meta::ProjectIdentity;
 
 const SAMPLE_EVERY: Duration = Duration::from_secs(15);
 
-/// How long git may take to say whether the project has uncommitted changes.
-/// Less than [`super::ANSWER_LIMIT`], so that the rest still arrives in time,
-/// and so that repeated questions can't fill the peer's request slots.
-const GIT_LIMIT: Duration = Duration::from_secs(3);
+/// How long looking may take. Less than [`super::ANSWER_LIMIT`], so that what
+/// is known by then still arrives in time.
+const LOOK_LIMIT: Duration = Duration::from_secs(3);
 
+/// What is wrong with a project, once somebody has looked.
+type Found = Option<Option<&'static str>>;
+
+/// The projects being looked at, by folder. Git can take longer than
+/// [`LOOK_LIMIT`], and then the next question follows the same look instead of
+/// starting another git.
+#[derive(Default)]
+struct Looking(HashMap<PathBuf, watch::Receiver<Found>>);
+
+impl Global for Looking {}
 impl Global for Meter {}
 
 /// Measure for the life of the app. Started once at launch.
@@ -63,6 +75,8 @@ pub(crate) fn spawn(
 struct Look {
     project: Option<String>,
     source_path: Option<PathBuf>,
+    /// The user's agents and which is the default.
+    agents: (Vec<AgentConfig>, Option<String>),
     readiness: Option<Readiness>,
     refusal: Option<String>,
     agent_sessions: usize,
@@ -71,33 +85,32 @@ struct Look {
 }
 
 async fn offer(wanted: &ProjectIdentity, asked_by: Option<AskedBy>, cx: &mut AsyncApp) -> Offer {
-    let (look, meter) = cx.update(|cx| {
-        let look = look(wanted, asked_by, SystemTime::now(), cx);
-        (look, cx.try_global::<Meter>().cloned())
+    let (look, meter, found) = cx.update(|cx| {
+        let mut look = look(wanted, asked_by, SystemTime::now(), cx);
+        let (agents, default_agent) = std::mem::take(&mut look.agents);
+        let found = look.source_path.clone().map(|path| {
+            let folder = path.clone();
+            follow(path, cx, move || {
+                objection(&folder, &agents, default_agent.as_deref())
+            })
+        });
+        (look, cx.try_global::<Meter>().cloned(), found)
     });
     let background = cx.background_executor().clone();
-    let source_path = look.source_path.clone();
-    let checking = background.spawn(async move {
-        let path = source_path?;
-        if !path.exists() {
-            Some("no longer has the project's folder")
-        } else if git::is_working_tree_dirty(&path) {
-            Some("has uncommitted changes in the project")
-        } else {
-            None
-        }
-    });
-    let vitals = background
-        .spawn(async move { meter.map(|m| m.measure(Instant::now())) })
-        .await
-        .unwrap_or_default();
-    let project_refusal = in_time(checking, &background).await;
+    let measuring = background.spawn(async move { meter.map(|m| m.measure(Instant::now())) });
+    let finding = async move {
+        let mut found = found?;
+        let found = found.wait_for(Option::is_some).await.ok()?;
+        found.flatten()
+    };
+    // Without an answer in time there is no objection: a create asks again.
+    let (vitals, objection) = in_time(measuring, finding, &background).await;
     let now_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64);
     Offer {
         project: look.project,
-        refusal: project_refusal.map(String::from).or(look.refusal),
+        refusal: objection.map(String::from).or(look.refusal),
         agent_sessions: look.agent_sessions,
         agent_limit: look.agent_limit,
         started_lately: look.started_lately,
@@ -106,19 +119,66 @@ async fn offer(wanted: &ProjectIdentity, asked_by: Option<AskedBy>, cx: &mut Asy
             .as_ref()
             .map(|r| now_ms.saturating_sub(r.checked_at_ms) / 1000),
         readiness: look.readiness,
-        vitals,
+        vitals: vitals.flatten().unwrap_or_default(),
     }
 }
 
-/// What `checking` objects to. Without an answer by [`GIT_LIMIT`] there is no
-/// objection: a create asks again.
-async fn in_time(
-    checking: impl Future<Output = Option<&'static str>>,
-    background: &BackgroundExecutor,
+/// Why a create would refuse the project at `folder`. Reads the disk and runs
+/// git, so not for the foreground.
+fn objection(
+    folder: &Path,
+    agents: &[AgentConfig],
+    default_agent: Option<&str>,
 ) -> Option<&'static str> {
-    let (mut checking, mut limit) = (pin!(checking), pin!(background.timer(GIT_LIMIT)));
-    poll_fn(|cx| match checking.as_mut().poll(cx) {
-        Poll::Ready(objection) => Poll::Ready(objection),
+    if !folder.exists() {
+        Some("no longer has the project's folder")
+    } else if !create::agent_set_up(agents, default_agent, folder) {
+        Some("has no agent set up for this project")
+    } else if git::is_dirty_without_lock(folder) {
+        Some("has uncommitted changes in the project")
+    } else {
+        None
+    }
+}
+
+/// Look at the project in `folder`, or follow the look that is already going on.
+fn follow(
+    folder: PathBuf,
+    cx: &mut App,
+    look: impl FnOnce() -> Option<&'static str> + Send + 'static,
+) -> watch::Receiver<Found> {
+    if let Some(found) = cx.default_global::<Looking>().0.get(&folder) {
+        return found.clone();
+    }
+    let (tell, found) = watch::channel(None);
+    let looking = &mut cx.default_global::<Looking>().0;
+    looking.insert(folder.clone(), found.clone());
+    cx.spawn(async move |cx| {
+        let objection = cx.background_executor().spawn(async move { look() }).await;
+        // First, so that whoever asks after this gets a new look.
+        cx.update(|cx| cx.default_global::<Looking>().0.remove(&folder));
+        let _ = tell.send(Some(objection));
+    })
+    .detach();
+    found
+}
+
+/// What both give by [`LOOK_LIMIT`]. They share that time.
+async fn in_time<A, B>(
+    measuring: impl Future<Output = A>,
+    finding: impl Future<Output = Option<B>>,
+    background: &BackgroundExecutor,
+) -> (Option<A>, Option<B>) {
+    let (first, second) = (background.timer(LOOK_LIMIT), background.timer(LOOK_LIMIT));
+    let measured = within(measuring, first).await;
+    (measured, within(finding, second).await.flatten())
+}
+
+/// What `work` gives, or `None` if `limit` ends first.
+async fn within<T>(work: impl Future<Output = T>, limit: impl Future<Output = ()>) -> Option<T> {
+    let (mut work, mut limit) = (pin!(work), pin!(limit));
+    poll_fn(|cx| match work.as_mut().poll(cx) {
+        Poll::Ready(done) => Poll::Ready(Some(done)),
         Poll::Pending => limit.as_mut().poll(cx).map(|()| None),
     })
     .await
@@ -142,18 +202,20 @@ fn look(
     };
     let started_lately = windows.iter().map(|w| started(w.read(cx), now)).sum();
 
-    // Every window's projects, each with the window it is in.
+    // Every window's projects, each with the window it is in. A folder that is
+    // open in two windows is one project, or its name would fit two.
+    let mut folders = HashSet::new();
     let projects: Vec<(usize, String, ProjectIdentity)> = windows
         .iter()
         .enumerate()
-        .flat_map(|(at, w)| {
-            w.read(cx).projects.iter().map(move |p| {
-                let identity = ProjectIdentity {
-                    name: p.name.clone(),
-                    git_remote: p.git_remote.clone(),
-                };
-                (at, p.id.clone(), identity)
-            })
+        .flat_map(|(at, w)| w.read(cx).projects.iter().map(move |p| (at, p)))
+        .filter(|(_, p)| folders.insert(p.source_path.clone()))
+        .map(|(at, p)| {
+            let identity = ProjectIdentity {
+                name: p.name.clone(),
+                git_remote: p.git_remote.clone(),
+            };
+            (at, p.id.clone(), identity)
         })
         .collect();
     let candidates: Vec<Candidate> = projects
@@ -188,6 +250,8 @@ fn look(
     look.project = Some(id.clone());
     look.source_path = Some(project.source_path.clone());
     look.readiness = project.readiness.clone();
+    let settings = &state.user_settings;
+    look.agents = (settings.agents.clone(), settings.default_agent.clone());
 
     // A person's own session is outside the limits for agents.
     let limit = match room.depth {
@@ -199,9 +263,8 @@ fn look(
             room.limits.max_sessions
         )),
     };
-    look.refusal = if !create::agent_set_up(state, &project.source_path) {
-        Some("has no agent set up for this project".into())
-    } else if crate::freeze::watch::holds(cx) {
+    // Only an agent's create waits while macOS stands still.
+    look.refusal = if asked_by == Some(AskedBy::Agent) && crate::freeze::watch::holds(cx) {
         Some("stands still, probably over an unanswered macOS question".into())
     } else {
         limit
@@ -209,18 +272,21 @@ fn look(
     look
 }
 
-/// Sessions that are starting, or started in the last [`SPAN`].
+/// Sessions that are starting, or whose agent was launched in the last [`SPAN`].
+/// One that was resumed is as much work as a new one.
 fn started(state: &AppState, now: SystemTime) -> usize {
+    let lately = |s: &&Session| {
+        // A time in the future means that the clock was set back.
+        s.status != SessionStatus::Suspended
+            && s.launched_at
+                .is_some_and(|at| now.duration_since(at).is_ok_and(|age| age < SPAN))
+    };
     state
         .projects
         .iter()
         .map(|p| {
-            let lately = p.sessions.iter().filter(|s| {
-                // A time in the future means that the clock was set back.
-                s.status != crate::session::SessionStatus::Suspended
-                    && now.duration_since(s.started_at).is_ok_and(|age| age < SPAN)
-            });
-            p.loading_sessions.len() + lately.count()
+            let starting = p.loading_sessions.iter().filter(|s| !s.archiving);
+            starting.count() + p.sessions.iter().filter(lately).count()
         })
         .sum()
 }

@@ -389,7 +389,12 @@ fn begin_with(
 
     // An agent must actually be resolvable, or the session opens on a bare
     // shell and silently never answers anyone.
-    if !agent_set_up(state, &source_path) {
+    let settings = &state.user_settings;
+    if !agent_set_up(
+        &settings.agents,
+        settings.default_agent.as_deref(),
+        &source_path,
+    ) {
         return Err((
             ErrorCode::AgentNotConfigured,
             "no enabled agent with a resolvable binary".to_string(),
@@ -488,16 +493,15 @@ fn begin_with(
     })
 }
 
-/// Whether an agent would start for the project at `source_path`.
-pub(crate) fn agent_set_up(state: &AppState, source_path: &std::path::Path) -> bool {
+/// Whether an agent would start for the project at `source_path`. Reads the
+/// project's `allele.json`.
+pub(crate) fn agent_set_up(
+    agents: &[crate::settings::AgentConfig],
+    default_agent: Option<&str>,
+    source_path: &std::path::Path,
+) -> bool {
     let project_override = config::ProjectConfig::load(source_path).and_then(|c| c.agent);
-    agents::resolve(
-        &state.user_settings.agents,
-        state.user_settings.default_agent.as_deref(),
-        project_override.as_deref(),
-        None,
-    )
-    .is_some()
+    agents::resolve(agents, default_agent, project_override.as_deref(), None).is_some()
 }
 
 /// What this Mac's limits say about one more dispatched session.
@@ -1038,6 +1042,7 @@ mod tests {
                 id: "new".into(),
                 label: "Fix it".into(),
                 status: "Creating session folder…".into(),
+                archiving: false,
             });
         let fx = Fixture::with_projects(vec![project], cx);
         fx.update(cx, |state, _w, _cx| {
@@ -1177,6 +1182,7 @@ mod tests {
                         id: "new".into(),
                         label: name,
                         status: String::new(),
+                        archiving: false,
                     });
                 Some("new".into())
             });

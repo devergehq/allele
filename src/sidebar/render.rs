@@ -2310,6 +2310,7 @@ mod tests {
             id: "loading".into(),
             label: "new session".into(),
             status: "Cloning…".into(),
+            archiving: false,
         });
         assert!(project_survives_active_only(&p, 0, None));
     }

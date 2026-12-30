@@ -612,6 +612,9 @@ pub struct Session {
     pub status: SessionStatus,
     /// Wall-clock time the session was originally started. Serialisable.
     pub started_at: SystemTime,
+    /// When its agent was last launched, by creating or resuming it. `None`
+    /// until this run of Allele has done so.
+    pub launched_at: Option<SystemTime>,
     /// When `status` last changed. Not persisted — a rehydrated session's
     /// state age starts at its resume, which is the only honest reading.
     ///
@@ -845,6 +848,7 @@ impl Session {
             terminal_view: Some(terminal_view),
             status: SessionStatus::Idle,
             started_at: now,
+            launched_at: Some(now),
             status_since: now,
             last_active: now,
             // Idle is a runtime-counting status, so the clock starts now.
@@ -918,6 +922,7 @@ impl Session {
             terminal_view: None,
             status: SessionStatus::Suspended,
             started_at,
+            launched_at: None,
             // Not `started_at`: this session has just been rehydrated, so its
             // state age is measured from the resume, not from its creation
             // days ago.

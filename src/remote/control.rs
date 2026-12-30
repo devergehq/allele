@@ -57,10 +57,14 @@ use crate::status_feed::StatusFeed;
 /// floods, rather than a queue of creates on the foreground thread.
 pub const MAX_IN_FLIGHT: usize = 8;
 
+/// Offers have slots of their own: creates can hold all the others for minutes,
+/// and this Mac would look as if it couldn't be reached.
+const MAX_OFFERS: usize = 2;
+
 const NOT_PAIRED: &str = "this machine is not paired";
 
 /// Responses and pushes waiting to be written on one stream.
-const OUTBOX: usize = 2 * MAX_IN_FLIGHT;
+const OUTBOX: usize = 2 * (MAX_IN_FLIGHT + MAX_OFFERS);
 
 // ── permissions ───────────────────────────────────────────────────────────
 
@@ -193,7 +197,7 @@ impl ControlQueue {
 impl RemoteDispatch for ControlQueue {
     /// `control.sock`'s own hand-off, so the two cannot differ on timeouts or
     /// errors. It blocks on a std channel, so it runs on the blocking pool —
-    /// at most [`MAX_IN_FLIGHT`] threads per connection.
+    /// at most [`MAX_IN_FLIGHT`] and [`MAX_OFFERS`] threads per connection.
     async fn call(&self, op: Request, by: Option<AskedBy>) -> Response {
         let tx = self.tx.clone();
         tokio::task::spawn_blocking(move || forward(op, None, by, &tx))
@@ -402,6 +406,7 @@ async fn run(
     });
 
     let in_flight = Arc::new(Semaphore::new(MAX_IN_FLIGHT));
+    let offers = Arc::new(Semaphore::new(MAX_OFFERS));
     let mut status_push: Option<JoinHandle<()>> = None;
     // Say how the adds this stream asked for are going, and what the peer may
     // do when that changes. Stopped with the stream; the adds themselves
@@ -480,7 +485,11 @@ async fn run(
                 }
             }
             Admission::Allowed => {
-                let Ok(permit) = Arc::clone(&in_flight).acquire_owned().await else {
+                let slots = match op {
+                    Request::RunnerOffer { .. } => &offers,
+                    _ => &in_flight,
+                };
+                let Ok(permit) = Arc::clone(slots).acquire_owned().await else {
                     break Ended::Stream;
                 };
                 // The wait for a slot can be long (creates clone workspaces);

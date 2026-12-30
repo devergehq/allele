@@ -1,6 +1,7 @@
 //! What this Mac answers when another asks whether it can take a session.
 #![cfg(test)]
 
+use std::future::{pending, ready};
 use std::path::Path;
 
 use gpui::TestAppContext;
@@ -172,6 +173,8 @@ async fn a_mac_that_stands_still_offers_nothing(cx: &mut TestAppContext) {
     cx.update(|cx| crate::freeze::watch::set_for_test(true, cx));
     let why = ask(app(), AskedBy::Agent, cx).await.refusal.unwrap();
     assert!(why.contains("stands still"), "{why}");
+    // As for a create, a person doesn't have to wait.
+    assert_eq!(ask(app(), AskedBy::Person, cx).await.refusal, None);
 }
 
 #[gpui::test]
@@ -184,36 +187,102 @@ async fn sessions_that_started_lately_are_counted(cx: &mut TestAppContext) {
             id: "l".into(),
             label: "L".into(),
             status: "Cloning".into(),
+            archiving: false,
+        });
+    // One that was discarded, whose folder is still being put away.
+    project
+        .loading_sessions
+        .push(crate::project::LoadingSession {
+            id: "d".into(),
+            label: "D (archiving)".into(),
+            status: "Archiving".into(),
+            archiving: true,
         });
     let now = SystemTime::now();
-    for (id, age) in [("new", 10), ("old", SPAN.as_secs() + 10)] {
-        let at = now - Duration::from_secs(age);
+    let ago = |secs| now - Duration::from_secs(secs);
+    let long = SPAN.as_secs() + 10;
+    // Created long ago, all of them: what counts is when the agent started.
+    for (id, launched) in [
+        ("resumed", Some(ago(10))),
+        ("working for long", Some(ago(long))),
+        ("not resumed", None),
+    ] {
         let mut session = crate::session::Session::suspended_from_persisted(
             id.into(),
             id.into(),
-            at,
-            at,
+            ago(long),
+            ago(long),
             Duration::ZERO,
             None,
             crate::session::Orchestration::Nothing,
         );
-        session.status = crate::session::SessionStatus::Running;
+        session.status = SessionStatus::Running;
+        session.launched_at = launched;
         project.sessions.push(session);
     }
     let _mac = mac(vec![project], with_agent(), cx);
     let offer = ask(wanted("app", Some(REMOTE)), AskedBy::Agent, cx).await;
-    assert_eq!(offer.started_lately, 2, "the one starting and the new one");
+    assert_eq!(
+        offer.started_lately, 2,
+        "the one starting and the resumed one"
+    );
 }
 
-/// A slow git doesn't hold up the answer.
+/// A slow disk or a slow git doesn't hold up the answer, and both together
+/// don't take twice as long.
 #[gpui::test]
 async fn waiting_ends_at_the_limit(cx: &mut TestAppContext) {
     let background = cx.executor();
-    let quick = in_time(std::future::ready(Some("no")), &background).await;
-    assert_eq!(quick, Some("no"));
+    let quick = in_time(ready(1), ready(Some(2)), &background).await;
+    assert_eq!(quick, (Some(1), Some(2)));
     // The test's clock runs ahead by itself, so what counts is how far.
     let start = background.now();
-    assert_eq!(in_time(std::future::pending(), &background).await, None);
-    assert_eq!(background.now() - start, GIT_LIMIT);
-    assert!(GIT_LIMIT < crate::runner::ANSWER_LIMIT);
+    let late = in_time(pending::<u8>(), pending::<Option<u8>>(), &background).await;
+    assert_eq!(late, (None, None));
+    assert_eq!(background.now() - start, LOOK_LIMIT);
+    let known = in_time(pending::<u8>(), ready(Some(2)), &background).await;
+    assert_eq!(known, (None, Some(2)), "what is known still goes out");
+    assert!(LOOK_LIMIT < crate::runner::ANSWER_LIMIT);
+}
+
+/// However often another Mac asks, one git at a time looks at a project.
+#[gpui::test]
+fn questions_about_a_project_share_one_look(cx: &mut TestAppContext) {
+    let looks = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let ask = |cx: &mut App| {
+        let looks = looks.clone();
+        follow("/app".into(), cx, move || {
+            looks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Some("no")
+        })
+    };
+    let count = || looks.load(std::sync::atomic::Ordering::SeqCst);
+    let (first, second) = cx.update(|cx| (ask(cx), ask(cx)));
+    cx.run_until_parked();
+    assert_eq!(count(), 1);
+    assert_eq!(
+        (*first.borrow(), *second.borrow()),
+        (Some(Some("no")), Some(Some("no")))
+    );
+    // An answer is not kept: the next question looks again.
+    let third = cx.update(ask);
+    assert_eq!(*third.borrow(), None);
+    cx.run_until_parked();
+    assert_eq!(count(), 2);
+}
+
+/// Without a remote only the name can match, and it is there twice.
+#[gpui::test]
+async fn a_folder_open_in_two_windows_is_one_project(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let open = || {
+        let mut project = project(folder.path());
+        project.git_remote = None;
+        vec![project]
+    };
+    let _one = mac(open(), with_agent(), cx);
+    let _two = mac(open(), with_agent(), cx);
+    assert_eq!(cx.update(|cx| crate::open_windows::states(cx).len()), 2);
+    let offer = ask(wanted("app", None), AskedBy::Agent, cx).await;
+    assert_eq!(offer.refusal, None);
 }

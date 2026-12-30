@@ -163,6 +163,7 @@ impl AppState {
             } else {
                 "Creating session folder…".into()
             },
+            archiving: false,
         });
         cx.notify();
 
@@ -596,6 +597,7 @@ impl AppState {
             } else {
                 "Creating session folder…".into()
             },
+            archiving: false,
         });
         cx.notify();
 
@@ -1552,6 +1554,7 @@ impl AppState {
             session.operation_error = None;
             session.set_status(SessionStatus::Running);
             session.last_active = std::time::SystemTime::now();
+            session.launched_at = Some(session.last_active);
             // Pin the resolved agent so subsequent resumes pick up the
             // same adapter even if the global default changes. Leaves a
             // previously-stored id alone when nothing could be resolved.
@@ -1713,6 +1716,7 @@ impl AppState {
                 id: placeholder_id.clone(),
                 label: format!("{removed_label} (archiving)"),
                 status: "Archiving session folder…".into(),
+                archiving: true,
             });
         }
 

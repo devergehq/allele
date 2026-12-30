@@ -656,7 +656,9 @@ struct Gated {
 #[async_trait]
 impl RemoteDispatch for Gated {
     async fn call(&self, op: Request, by: Option<AskedBy>) -> Response {
-        self.gate.acquire().await.unwrap().forget();
+        if !matches!(op, Request::RunnerOffer { .. }) {
+            self.gate.acquire().await.unwrap().forget();
+        }
         self.script.call(op, by).await
     }
 }
@@ -790,4 +792,38 @@ fn a_mac_that_gives_no_offer_is_not_waited_for_long() {
     };
     let limit = super::service::call_deadline(&Request::RunnerOffer { project });
     assert_eq!(limit, crate::runner::ANSWER_LIMIT);
+}
+
+/// Creates can hold every slot for minutes. A Mac that didn't answer meanwhile
+/// would look as if it couldn't be reached.
+#[tokio::test]
+async fn an_offer_does_not_wait_for_the_creates() {
+    let net = MemNet::new();
+    let script = Arc::new(Script::default());
+    let gated = Arc::new(Gated {
+        script: script.clone(),
+        gate: tokio::sync::Semaphore::new(0),
+    });
+    let host = Host::start_with(&net, gated, script);
+    let (_laptop, conn) = host.peer(&net, CONTROL).await;
+    let (mut stream, _) = hello(&conn, 1).await;
+    let max = super::control::MAX_IN_FLIGHT as u64;
+    for id in 0..=max {
+        let op = if id < max {
+            create(None)
+        } else {
+            let project = crate::sync::meta::ProjectIdentity {
+                name: "p".into(),
+                git_remote: None,
+            };
+            Request::RunnerOffer { project }
+        };
+        let request = Frame::Request { id, by: None, op };
+        write_frame(&mut stream.send, &request).await.unwrap();
+    }
+    let answer = timeout(Duration::from_secs(5), read_answer(&mut stream)).await;
+    assert!(
+        matches!(answer, Ok(Frame::Response { id, .. }) if id == max),
+        "{answer:?}"
+    );
 }
