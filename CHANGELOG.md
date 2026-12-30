@@ -23,6 +23,10 @@ Changes on `master` awaiting the next tagged release.
   have this version. Claude Code doesn't document where it keeps the plan: if that changes,
   the Plan tab stops appearing.
 
+### Changed
+- **The alert about a flood of permission checks says what to do** (DEV-2076): if it lasts
+  more than ten minutes, save your work and restart the Mac.
+
 ## [0.30.0] - 2026-12-30
 
 ### Added
