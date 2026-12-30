@@ -15,26 +15,14 @@ use crate::actions::{ResumeMode, SessionCursor};
 use crate::app_state::AppState;
 use crate::dispatch::address;
 use crate::dispatch::protocol::{
-    no_such_session, DiscardedSession, ErrorCode, InterruptedSession, ProjectSummary, Request,
-    Response, SessionState, SessionSummary,
+    no_such_session, AskedBy, DiscardedSession, ErrorCode, InterruptedSession, ProjectSummary,
+    Request, Response, SessionState, SessionSummary,
 };
-use crate::dispatch::server::Asker;
 use crate::session::{Session, SessionStatus};
 
-/// [`handle_from`] an agent, which is what `control.sock` carries.
-#[cfg(test)]
 pub fn handle(
     request: Request,
-    state: &mut AppState,
-    window: &mut Window,
-    cx: &mut Context<AppState>,
-) -> Response {
-    handle_from(Asker::Agent, request, state, window, cx)
-}
-
-pub fn handle_from(
-    asker: Asker,
-    request: Request,
+    asked_by: Option<AskedBy>,
     state: &mut AppState,
     window: &mut Window,
     cx: &mut Context<AppState>,
@@ -54,10 +42,11 @@ pub fn handle_from(
         Request::SessionsList => sessions_list(state, cx),
         Request::SessionsStatus { session_id } => sessions_status(state, &session_id, cx),
         Request::SessionsDiscard { session_id } => {
-            sessions_discard(asker, state, &session_id, window, cx)
+            sessions_discard(state, &session_id, asked_by, window, cx)
         }
+        // On this Mac a person clicks; only one at a paired Mac asks here.
         Request::SessionsSuspend { .. } | Request::SessionsResume { .. }
-            if asker == Asker::Agent =>
+            if asked_by != Some(AskedBy::Person) =>
         {
             Response::Error {
                 code: ErrorCode::PermissionDenied,
@@ -128,7 +117,8 @@ fn sessions_status(state: &AppState, session_id: &str, cx: &gpui::App) -> Respon
     no_such_session(session_id)
 }
 
-/// Remove a dispatched session, archiving its work (DEV-429).
+/// Remove a dispatched session, or any session when a person asks from a paired
+/// Mac, archiving its work (DEV-429).
 ///
 /// Bypasses the sidebar's inline Confirm/Cancel gate deliberately: that is a
 /// UI affordance, and a confirmation nobody can answer is the hang this whole
@@ -139,9 +129,9 @@ fn sessions_status(state: &AppState, session_id: &str, cx: &gpui::App) -> Respon
 /// the clone, and keeps a labelled row in the archive browser. That is what
 /// makes this safe to expose to a caller that is not a person.
 fn sessions_discard(
-    asker: Asker,
     state: &mut AppState,
     session_id: &str,
+    asked_by: Option<AskedBy>,
     window: &mut Window,
     cx: &mut Context<AppState>,
 ) -> Response {
@@ -157,9 +147,9 @@ fn sessions_discard(
 
     // A caller may clean up what agents created. A human's session is not the
     // agent's to delete, and a confused orchestrator must not be able to wipe
-    // work someone is in the middle of. A person at a paired Mac was asked to
-    // confirm there, and may discard any session, as at this one (DEV-2205).
-    if asker == Asker::Agent && !session.origin.is_dispatched() {
+    // work someone is in the middle of. The same person at another Mac may
+    // (DEV-1194).
+    if asked_by != Some(AskedBy::Person) && !session.origin.is_dispatched() {
         return Response::Error {
             code: ErrorCode::NotDispatched,
             message: format!(
@@ -287,10 +277,10 @@ mod tests {
 
     use gpui::TestAppContext;
 
-    use super::{handle_from, Asker, ErrorCode, Request, Response, SessionState, SessionStatus};
+    use super::*;
     use crate::app_state::fixture::Fixture;
     use crate::project::Project;
-    use crate::session::{Orchestration, Session};
+    use crate::session::Orchestration;
 
     /// One session, "s", started by hand.
     fn fixture(status: SessionStatus, folder: Option<PathBuf>, cx: &mut TestAppContext) -> Fixture {
@@ -310,9 +300,14 @@ mod tests {
         Fixture::with_projects(vec![project], cx)
     }
 
-    fn ask(fx: &Fixture, asker: Asker, request: Request, cx: &mut TestAppContext) -> Response {
+    fn ask(
+        fx: &Fixture,
+        by: Option<AskedBy>,
+        request: Request,
+        cx: &mut TestAppContext,
+    ) -> Response {
         fx.update(cx, |state, window, cx| {
-            handle_from(asker, request, state, window, cx)
+            handle(request, by, state, window, cx)
         })
     }
 
@@ -341,33 +336,19 @@ mod tests {
         }
     }
 
-    fn discard() -> Request {
-        Request::SessionsDiscard {
-            session_id: "s".into(),
-        }
-    }
-
     #[gpui::test]
-    fn only_a_person_may_discard_what_was_started_by_hand(cx: &mut TestAppContext) {
-        let fx = fixture(SessionStatus::Idle, None, cx);
-        let refused = ask(&fx, Asker::Agent, discard(), cx);
-        assert_eq!(code(&refused), Some(ErrorCode::NotDispatched));
-        assert_eq!(status(&fx, cx), Some(SessionStatus::Idle));
-        let done = ask(&fx, Asker::Person, discard(), cx);
-        assert!(matches!(done, Response::Discarded { .. }), "{done:?}");
-        assert_eq!(status(&fx, cx), None);
-    }
-
-    #[gpui::test]
-    fn an_agent_may_neither_suspend_nor_resume(cx: &mut TestAppContext) {
+    fn only_a_person_suspends_or_resumes(cx: &mut TestAppContext) {
         for (was, request) in [
             (SessionStatus::Idle, suspend()),
             (SessionStatus::Suspended, resume()),
         ] {
             let fx = fixture(was, None, cx);
-            let refused = ask(&fx, Asker::Agent, request, cx);
-            assert_eq!(code(&refused), Some(ErrorCode::PermissionDenied));
-            assert_eq!(status(&fx, cx), Some(was));
+            // `None` is `control.sock`, or an Allele that doesn't say.
+            for by in [None, Some(AskedBy::Agent)] {
+                let refused = ask(&fx, by, request.clone(), cx);
+                assert_eq!(code(&refused), Some(ErrorCode::PermissionDenied), "{by:?}");
+                assert_eq!(status(&fx, cx), Some(was));
+            }
         }
     }
 
@@ -375,7 +356,8 @@ mod tests {
     fn a_person_suspends_a_session_and_asking_again_is_no_error(cx: &mut TestAppContext) {
         let fx = fixture(SessionStatus::Running, None, cx);
         for was in [SessionState::Running, SessionState::Suspended] {
-            let Response::Suspended { session } = ask(&fx, Asker::Person, suspend(), cx) else {
+            let Response::Suspended { session } = ask(&fx, Some(AskedBy::Person), suspend(), cx)
+            else {
                 panic!("not suspended");
             };
             assert_eq!(session.was_state, was);
@@ -405,7 +387,8 @@ mod tests {
             }];
         });
         for was in [SessionState::Suspended, SessionState::Running] {
-            let Response::Resumed { session } = ask(&fx, Asker::Person, resume(), cx) else {
+            let Response::Resumed { session } = ask(&fx, Some(AskedBy::Person), resume(), cx)
+            else {
                 panic!("not resumed");
             };
             assert_eq!(session.was_state, was);
@@ -413,14 +396,14 @@ mod tests {
         }
         let active = fx.update(cx, |state, _, _| state.active);
         assert_eq!(active, None, "nothing here was brought to the front");
-        ask(&fx, Asker::Person, suspend(), cx);
+        ask(&fx, Some(AskedBy::Person), suspend(), cx);
     }
 
     #[gpui::test]
     fn a_session_that_cannot_start_says_why_and_stays_suspended(cx: &mut TestAppContext) {
         let gone = Some(PathBuf::from("/nowhere/session-folder"));
         let fx = fixture(SessionStatus::Suspended, gone, cx);
-        let answer = ask(&fx, Asker::Person, resume(), cx);
+        let answer = ask(&fx, Some(AskedBy::Person), resume(), cx);
         let Response::Error { message, .. } = answer else {
             panic!("{answer:?}");
         };
@@ -432,8 +415,52 @@ mod tests {
     fn an_unknown_session_is_not_found(cx: &mut TestAppContext) {
         let fx = Fixture::new(cx);
         for request in [suspend(), resume()] {
-            let answer = ask(&fx, Asker::Person, request, cx);
+            let answer = ask(&fx, Some(AskedBy::Person), request, cx);
             assert_eq!(code(&answer), Some(ErrorCode::SessionNotFound));
         }
+    }
+
+    /// DEV-1194: a session started by hand is not an agent's to discard, but
+    /// it is its own user's, from whichever Mac they ask.
+    #[gpui::test]
+    fn only_a_person_discards_a_session_started_by_hand(cx: &mut gpui::TestAppContext) {
+        let mut project = crate::project::Project::new("alpha".into(), "/nowhere/alpha".into());
+        let now = SystemTime::now();
+        project.sessions.push(Session::suspended_from_persisted(
+            "by-hand".into(),
+            "By hand".into(),
+            now,
+            now,
+            Duration::ZERO,
+            None,
+            crate::session::Orchestration::Nothing,
+        ));
+        let fx = Fixture::with_projects(vec![project], cx);
+        let mut discard = |by| {
+            fx.update(cx, |state, window, cx| {
+                let request = Request::SessionsDiscard {
+                    session_id: "by-hand".into(),
+                };
+                let answer = handle(request, by, state, window, cx);
+                (answer, state.projects[0].sessions.len())
+            })
+        };
+        for by in [None, Some(AskedBy::Agent)] {
+            let (answer, left) = discard(by);
+            assert!(
+                matches!(
+                    answer,
+                    Response::Error {
+                        code: ErrorCode::NotDispatched,
+                        ..
+                    }
+                ),
+                "{by:?}: {answer:?}"
+            );
+            assert_eq!(left, 1);
+        }
+        let (answer, left) = discard(Some(AskedBy::Person));
+        assert!(matches!(answer, Response::Discarded { .. }), "{answer:?}");
+        assert_eq!(left, 0);
     }
 }

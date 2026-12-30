@@ -208,7 +208,7 @@ fn merge_list(into: protocol::Response, next: protocol::Response) -> protocol::R
 /// Accept and per-connection reads happen on `server`'s own threads because
 /// `UnixListener` is blocking; this is the other end, where a `&mut Window`
 /// exists and session creation is therefore possible.
-fn spawn_control_loop(
+pub(crate) fn spawn_control_loop(
     rx: Receiver<server::ControlRequest>,
     screens: Receiver<server::ScreenLookup>,
     conversations: Receiver<server::ConversationCall>,
@@ -224,8 +224,8 @@ fn spawn_control_loop(
             // dispatches is not paced at one request per interval.
             while let Ok(server::ControlRequest {
                 request,
-                asker,
                 client,
+                asked_by,
                 reply,
             }) = rx.try_recv()
             {
@@ -247,13 +247,16 @@ fn spawn_control_loop(
                     };
                     match request {
                         protocol::Request::SessionsCreate(req) => {
-                            create::spawn(req, reply, this, cx);
+                            create::spawn(req, asked_by, reply, this, cx);
                         }
                         protocol::Request::SessionsInterrupt { session_id } => {
-                            manage::spawn_interrupt(session_id, reply, this, cx);
+                            manage::spawn_interrupt(session_id, asked_by, reply, this, cx);
                         }
                         protocol::Request::SessionsPrompt { session_id, prompt } => {
-                            let from = crate::stream::Sender::of_client(client.as_deref(), &prompt);
+                            let from = match asked_by {
+                                Some(protocol::AskedBy::Person) => crate::stream::Sender::You,
+                                _ => crate::stream::Sender::of_client(client.as_deref(), &prompt),
+                            };
                             manage::spawn_prompt(session_id, prompt, from, reply, this, cx);
                         }
                         _ => unreachable!("matched above"),
@@ -268,7 +271,7 @@ fn spawn_control_loop(
                 let mut response: Option<protocol::Response> = None;
                 for this in windows {
                     let answer = update_in_main_window(&this, cx, |state, window, cx| {
-                        handler::handle_from(asker, request.clone(), state, window, cx)
+                        handler::handle(request.clone(), asked_by, state, window, cx)
                     })
                     .unwrap_or_else(|e| protocol::Response::Error {
                         code: protocol::ErrorCode::Internal,

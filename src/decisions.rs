@@ -1345,7 +1345,7 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) -> Response {
         fx.update(cx, |state, window, cx| {
-            crate::dispatch::handler::handle(request, state, window, cx)
+            crate::dispatch::handler::handle(request, None, state, window, cx)
         })
     }
 

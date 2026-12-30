@@ -23,20 +23,27 @@ Changes on `master` awaiting the next tagged release.
   have this version. Claude Code doesn't document where it keeps the plan: if that changes,
   the Plan tab stops appearing.
 - **Suspend and resume a session on another Mac** (DEV-2205). Its row has a Suspend button
-  next to Discard, and opening a suspended one starts it again on that Mac. You can also
-  discard a session that was started by hand there; agents still can't. Both Macs need this
+  next to Discard, and opening a suspended one starts it again on that Mac. It works for
+  every session there, also one started by hand. Agents can't do either. Both Macs need this
   version.
 
 ### Changed
 - **A session on another Mac has a Discard button on its row** (DEV-2204), as one on this Mac
   has. It asks under the row, and says that the session folder goes. It said "workspace",
   which now means the thing that holds your projects.
+- **What you do on a paired Mac from here counts as you, not as an agent** (DEV-1194). A
+  session you start there is an ordinary one: no "dispatched by an agent", no text added to
+  your prompt, and it doesn't count towards the limit for agents. Without a prompt it simply
+  opens. Interrupt and Discard work on every session there, also on one started by hand. It
+  doesn't take the keyboard from whoever is at that Mac. Both Macs need this version.
 - **The alert about a flood of permission checks says what to do** (DEV-2076): if it lasts
   more than ten minutes, save your work and restart the Mac.
 
 ### Fixed
 - **Clicking away closes the right-click menu of a session on another Mac** (DEV-2203), as it
   does for a session on this one. The file menu in the Reader tab closes the same way.
+- **A first prompt that starts with a dash reaches Claude** (DEV-1194), such as a list. It
+  could be read as an option of the command.
 
 ## [0.30.0] - 2026-12-30
 

@@ -21,6 +21,18 @@ use crate::session::{Orchestration, SessionStatus};
 
 // ── Requests ────────────────────────────────────────────────────────────
 
+/// Who on a paired Mac made a request (DEV-1194). That Mac's Allele says so, in
+/// the frame around the request. `None` wherever this is optional: the request
+/// came over `control.sock`, or from an Allele that doesn't say yet.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AskedBy {
+    /// Someone clicked in that Mac's window. They count as this Mac's user.
+    Person,
+    /// An agent in one of that Mac's sessions.
+    Agent,
+}
+
 /// A call from an MCP client.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -436,7 +448,7 @@ pub enum ErrorCode {
     PromptDeliveryUnconfirmed,
     /// `sessions_discard` and `sessions_interrupt`: the session exists but was
     /// started by a human, not by an agent. Prompting one is allowed (DEV-1805).
-    /// So is discarding one from a paired Mac, where a person asks (DEV-2205).
+    /// A person at a paired Mac is not refused either (DEV-1194).
     ///
     /// A caller may clean up what agents created; a human's session is not
     /// the agent's to delete. Distinct from `bad_request` so a caller can

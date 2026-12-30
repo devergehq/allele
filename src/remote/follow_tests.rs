@@ -46,7 +46,8 @@ use super::testing::{MemNet, MemTransport};
 use super::transport::{PeerConnection, PeerId, PeerStream, PeerTransport, TransportConfig};
 use super::wire::{read_frame_within, write_frame, Frame, MAX_PEER_FRAME, PROTOCOL_VERSION};
 use crate::dispatch::protocol::{
-    CreateRequest, CreatedSession, ErrorCode, ProjectSummary, Request, Response, SessionState,
+    AskedBy, CreateRequest, CreatedSession, ErrorCode, ProjectSummary, Request, Response,
+    SessionState,
 };
 use crate::errors::Result;
 use crate::repositories::fakes::InMemoryPeersRepository;
@@ -551,6 +552,7 @@ async fn a_peer_without_view_is_refused_the_feed() {
         view: false,
         control: false,
         add_projects: false,
+        agents: false,
     };
     let (_feed, _registry, mut stream, conn) = raw_host(&net, no_view).await;
     assert!(matches!(
@@ -604,14 +606,16 @@ async fn a_connected_mac_learns_a_projects_remote_and_can_match_it() {
 #[derive(Default)]
 struct Script {
     asked: Mutex<Vec<Request>>,
+    by: Mutex<Vec<Option<AskedBy>>>,
     /// Never answer: for the timeout test.
     silent: bool,
 }
 
 #[async_trait]
 impl RemoteDispatch for Script {
-    async fn call(&self, op: Request) -> Response {
+    async fn call(&self, op: Request, by: Option<AskedBy>) -> Response {
         self.asked.lock().unwrap().push(op.clone());
+        self.by.lock().unwrap().push(by);
         if self.silent {
             std::future::pending::<()>().await;
         }
@@ -756,6 +760,9 @@ async fn an_op_reaches_the_host_and_its_answer_comes_back() {
         ),
         "the create ran on the host"
     );
+    // This Mac's window is all that can ask (DEV-1194).
+    let person = Some(AskedBy::Person);
+    assert_eq!(*script.by.lock().unwrap(), vec![person; 2]);
 }
 
 #[tokio::test]
@@ -821,6 +828,7 @@ async fn an_op_for_a_host_that_refused_the_feed_is_unreachable() {
         view: false,
         control: true,
         add_projects: false,
+        agents: false,
     };
     desk.svc.registry().add_paired(no_view).unwrap();
     laptop.trust(&desk, "Desk");

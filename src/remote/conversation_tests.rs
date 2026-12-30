@@ -495,7 +495,7 @@ struct NoRequests;
 
 #[async_trait]
 impl RemoteDispatch for NoRequests {
-    async fn call(&self, _: Request) -> Response {
+    async fn call(&self, _: Request, _: Option<crate::dispatch::protocol::AskedBy>) -> Response {
         Response::Sessions { sessions: vec![] }
     }
 }
@@ -578,11 +578,13 @@ const CONTROL: PeerPermissions = PeerPermissions {
     view: true,
     control: true,
     add_projects: false,
+    agents: false,
 };
 const NOTHING: PeerPermissions = PeerPermissions {
     view: false,
     control: false,
     add_projects: false,
+    agents: false,
 };
 
 async fn read(stream: &mut PeerStream) -> Frame {

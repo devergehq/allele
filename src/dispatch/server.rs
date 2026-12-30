@@ -40,7 +40,7 @@ use super::ext;
 use super::hub::Hub;
 use serde::{Deserialize, Serialize};
 
-use super::protocol::{ErrorCode, Request, Response};
+use super::protocol::{AskedBy, ErrorCode, Request, Response};
 use crate::catch_up::facts::CatchUpFacts;
 use crate::settings::AgentKind;
 
@@ -51,24 +51,15 @@ use crate::settings::AgentKind;
 /// produces an error rather than a socket that never replies.
 pub(crate) const REPLY_TIMEOUT: Duration = Duration::from_secs(300);
 
-/// Who a request comes from. Set where it arrives, never read from the wire.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Asker {
-    /// `control.sock`: agents and other programs on this Mac.
-    Agent,
-    /// A paired Mac that holds `control`. Only a click in its window sends
-    /// these: `tests/architecture.rs` keeps agents there from doing it.
-    Person,
-}
-
 /// A request for the foreground drain, with the channel its answer goes back
 /// on. The socket and the remote listener (DEV-1161) both produce these, so
 /// both are answered by one handler and counted against one admission cap.
 pub struct ControlRequest {
     pub request: Request,
-    pub asker: Asker,
     /// The id the client gave in its `hello`, if it said one.
     pub client: Option<String>,
+    /// Who on a paired Mac asked, if one did and said so (DEV-1194).
+    pub asked_by: Option<AskedBy>,
     pub reply: Sender<Response>,
 }
 
@@ -342,7 +333,7 @@ fn serve(stream: UnixStream, tx: Sender<ControlRequest>, hub: &'static Hub) {
         }
 
         let response = match serde_json::from_str::<Request>(&line) {
-            Ok(request) => forward(request, None, Asker::Agent, &tx),
+            Ok(request) => forward(request, None, None, &tx),
             Err(e) => err(
                 ErrorCode::BadRequest,
                 format!("could not parse request: {e}"),
@@ -363,15 +354,15 @@ fn serve(stream: UnixStream, tx: Sender<ControlRequest>, hub: &'static Hub) {
 pub(crate) fn forward(
     request: Request,
     client: Option<String>,
-    asker: Asker,
+    asked_by: Option<AskedBy>,
     tx: &Sender<ControlRequest>,
 ) -> Response {
     let (reply_tx, reply_rx) = channel::<Response>();
     if tx
         .send(ControlRequest {
             request,
-            asker,
             client,
+            asked_by,
             reply: reply_tx,
         })
         .is_err()
@@ -413,7 +404,7 @@ mod tests {
         assert!(spawn_listener_at(path.clone(), tx), "binds");
         std::thread::spawn(move || {
             while let Ok(req) = rx.recv() {
-                assert_eq!(req.asker, Asker::Agent, "nobody on the socket is a person");
+                assert_eq!(req.asked_by, None, "nobody on the socket is a person");
                 let _ = req.reply.send(responder(req.request));
             }
         });

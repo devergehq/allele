@@ -482,6 +482,34 @@ What must stay true whatever the configuration:
 These bound *dispatch* recursion by an agent following its own rules. They
 are not a security control — a session with a shell can reach processes and
 files allele cannot see; see DEV-419.
+
+**A paired Mac acts as its user when they click, and as an agent only when an
+agent asks** (DEV-1194). The Allele that sends a request says which, in the frame
+around it (`by` in `remote::wire::Frame::Request`), never inside the request, so
+nothing on `control.sock` can claim to be a person.
+
+| `by` | Needs | New session | Interrupt and discard | Suspend and resume (DEV-2205) |
+|---|---|---|---|---|
+| `person` | `control` | An ordinary one: no "dispatched by", nothing added to the prompt, outside depth and cap | Every session | Every session |
+| `agent` | `control` and `agents` | Dispatched, at the depth of a caller Allele doesn't know, and counted in this Mac's cap | Only sessions that agents started | Never |
+| left out (an older Allele) | `control` | As for an agent | As for an agent | Never |
+
+- `agents` is on, also for a Mac paired before it existed
+  (`remote::peers::AGENTS_BY_DEFAULT`). No agent can ask yet; the switch to turn it
+  off comes with the first that can (DEV-1778). It never gives more than
+  the pairing does: without `control` it counts for nothing.
+- An agent may send a prompt to any session, whoever started it, as on this Mac
+  (`sessions_prompt`).
+- An agent there can't add a project, whatever the grant (§7.9).
+- `control.sock` can't suspend or resume a session either. Resuming asks nothing on this
+  Mac: a session that would need an answer here stays suspended, and the other Mac says why.
+- A person's session is parked in `pending_dispatch_origins` as `Human`. That
+  keeps the keyboard and the selection of whoever is at this Mac where they are.
+- A paired Mac's agent is refused at once while macOS stands still. An agent here
+  waits (DEV-2077).
+- A person's create is answered once the session exists. Enter is never sent again to
+  confirm the prompt, because the person has the session open.
+
 ### 4.9 `cx.notify()` can flush the dirty flags before you read them
 
 A handler that calls `cx.notify()` schedules a redraw, and `Render::render`

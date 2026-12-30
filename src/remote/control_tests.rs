@@ -34,7 +34,8 @@ use super::wire::{
     read_frame_within, write_frame, Frame, StreamRefusal, MAX_PEER_FRAME, PAIRING_VERSION,
 };
 use crate::dispatch::protocol::{
-    CreateRequest, CreatedSession, ErrorCode, Request, Response, SessionState, SessionSummary,
+    AskedBy, CreateRequest, CreatedSession, ErrorCode, Request, Response, SessionState,
+    SessionSummary,
 };
 use crate::repositories::fakes::InMemoryPeersRepository;
 use crate::session::Orchestration;
@@ -43,6 +44,8 @@ use crate::session::Orchestration;
 #[derive(Default)]
 struct Script {
     calls: Mutex<Vec<Request>>,
+    /// Who each of them was said to be from.
+    by: Mutex<Vec<Option<AskedBy>>>,
 }
 
 impl Script {
@@ -67,8 +70,9 @@ fn summary(id: &str) -> SessionSummary {
 
 #[async_trait]
 impl RemoteDispatch for Script {
-    async fn call(&self, op: Request) -> Response {
+    async fn call(&self, op: Request, by: Option<AskedBy>) -> Response {
         self.calls.lock().unwrap().push(op.clone());
+        self.by.lock().unwrap().push(by);
         match op {
             Request::SessionsList => Response::Sessions {
                 sessions: vec![summary("s-1"), summary("s-2")],
@@ -156,6 +160,7 @@ const CONTROL: PeerPermissions = PeerPermissions {
     view: true,
     control: true,
     add_projects: false,
+    agents: false,
 };
 
 async fn read(stream: &mut PeerStream) -> Frame {
@@ -192,8 +197,13 @@ async fn read_answer(stream: &mut PeerStream) -> Frame {
     }
 }
 
+/// As an older Allele asks: without saying who does.
 async fn call(stream: &mut PeerStream, id: u64, op: Request) -> Response {
-    write_frame(&mut stream.send, &Frame::Request { id, op })
+    call_by(stream, id, None, op).await
+}
+
+async fn call_by(stream: &mut PeerStream, id: u64, by: Option<AskedBy>, op: Request) -> Response {
+    write_frame(&mut stream.send, &Frame::Request { id, by, op })
         .await
         .unwrap();
     match read_answer(stream).await {
@@ -307,6 +317,7 @@ async fn a_control_only_peer_cannot_list() {
                 view: false,
                 control: true,
                 add_projects: false,
+                agents: false,
             },
         )
         .await;
@@ -331,6 +342,192 @@ async fn a_control_peers_create_reaches_the_dispatch_handler() {
         "{result:?}"
     );
     assert_eq!(host.script.calls(), vec![create(None)]);
+}
+
+/// DEV-1194: `control` lets in the person at the other Mac. Their agents need
+/// a switch of their own, and an Allele that doesn't say who asks keeps what
+/// it had.
+#[tokio::test]
+async fn an_agents_request_needs_its_own_switch() {
+    let agents_too = PeerPermissions {
+        agents: true,
+        ..CONTROL
+    };
+    let session_id = || "s-1".to_string();
+    let changes = || {
+        [
+            create(None),
+            Request::SessionsInterrupt {
+                session_id: session_id(),
+            },
+            Request::SessionsDiscard {
+                session_id: session_id(),
+            },
+            Request::SessionsPrompt {
+                session_id: session_id(),
+                prompt: "p".into(),
+            },
+        ]
+    };
+    for (grant, by, let_in) in [
+        (CONTROL, None, true),
+        (CONTROL, Some(AskedBy::Person), true),
+        (CONTROL, Some(AskedBy::Agent), false),
+        (agents_too, Some(AskedBy::Agent), true),
+    ] {
+        let net = MemNet::new();
+        let host = Host::start(&net);
+        let (_laptop, conn) = host.peer(&net, grant).await;
+        let (mut stream, _) = hello(&conn, 1).await;
+        for (id, op) in changes().into_iter().enumerate() {
+            let result = call_by(&mut stream, id as u64, by, op).await;
+            assert_eq!(!is_denied(&result), let_in, "{by:?}: {result:?}");
+        }
+        let heard = if let_in { vec![by; 4] } else { vec![] };
+        assert_eq!(*host.script.by.lock().unwrap(), heard);
+        // Reading needs `view`, whoever asks.
+        let list = call_by(&mut stream, 9, by, Request::SessionsList).await;
+        assert!(matches!(list, Response::Sessions { .. }), "{list:?}");
+    }
+}
+
+/// DEV-2205, from the other Mac's frame to the session here: with every grant
+/// on, an agent there still can't suspend, resume, interrupt or discard what a
+/// person started. The person there can, over the same stream.
+#[gpui::test]
+fn a_paired_macs_agent_leaves_a_persons_session_alone(cx: &mut gpui::TestAppContext) {
+    use crate::session::{Session, SessionStatus};
+    use std::time::SystemTime;
+
+    let now = SystemTime::now();
+    let mut session = Session::suspended_from_persisted(
+        "by-hand".into(),
+        "By hand".into(),
+        now,
+        now,
+        Duration::ZERO,
+        None,
+        Orchestration::Nothing,
+    );
+    session.status = SessionStatus::Running;
+    let mut project = crate::project::Project::new("alpha".into(), "/nowhere/alpha".into());
+    project.sessions.push(session);
+    let fx = crate::app_state::fixture::Fixture::with_projects(vec![project], cx);
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (_screens, screens_rx) = std::sync::mpsc::channel();
+    let (_conversations, conversations_rx) = std::sync::mpsc::channel();
+    cx.update(|cx| {
+        crate::dispatch::spawn_control_loop(rx, screens_rx, conversations_rx, cx);
+    });
+
+    // The other Mac, on a runtime of its own: it asks, and hands on the answer.
+    let (asks, mut asked) = tokio::sync::mpsc::unbounded_channel::<(AskedBy, Request)>();
+    let (answers, answered) = std::sync::mpsc::channel();
+    let laptop = std::thread::spawn(move || {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async move {
+            let net = MemNet::new();
+            let queue = Arc::new(ControlQueue::new(tx));
+            let host = Host::start_with(&net, queue, Arc::new(Script::default()));
+            let everything = PeerPermissions {
+                view: true,
+                control: true,
+                add_projects: true,
+                agents: true,
+            };
+            let (_laptop, conn) = host.peer(&net, everything).await;
+            let (mut stream, _) = hello(&conn, 1).await;
+            let mut id = 0;
+            while let Some((by, op)) = asked.recv().await {
+                id += 1;
+                let answer = call_by(&mut stream, id, Some(by), op).await;
+                answers.send(answer).unwrap();
+            }
+        });
+    });
+    let ask = |by, op, cx: &mut gpui::TestAppContext| {
+        asks.send((by, op)).unwrap();
+        for _ in 0..500 {
+            cx.executor().advance_clock(Duration::from_millis(20));
+            cx.run_until_parked();
+            if let Ok(answer) = answered.try_recv() {
+                return answer;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("no answer");
+    };
+    let status = |cx: &mut gpui::TestAppContext| {
+        fx.update(cx, |state, _, _| {
+            state.projects[0].sessions.first().map(|s| s.status)
+        })
+    };
+    let session_id = || "by-hand".to_string();
+    let suspend = || Request::SessionsSuspend {
+        session_id: session_id(),
+    };
+    let resume = || Request::SessionsResume {
+        session_id: session_id(),
+    };
+    let interrupt = || Request::SessionsInterrupt {
+        session_id: session_id(),
+    };
+    let discard = || Request::SessionsDiscard {
+        session_id: session_id(),
+    };
+
+    for (op, why) in [
+        (suspend(), ErrorCode::PermissionDenied),
+        (resume(), ErrorCode::PermissionDenied),
+        (interrupt(), ErrorCode::NotDispatched),
+        (discard(), ErrorCode::NotDispatched),
+    ] {
+        let answer = ask(AskedBy::Agent, op, cx);
+        assert!(
+            matches!(&answer, Response::Error { code, .. } if *code == why),
+            "{answer:?}"
+        );
+        assert_eq!(status(cx), Some(SessionStatus::Running));
+    }
+
+    // It has no terminal here, so this gets as far as looking for one.
+    let answer = ask(AskedBy::Person, interrupt(), cx);
+    assert!(
+        matches!(&answer, Response::Error { code: ErrorCode::Internal, message }
+            if message.contains("no terminal")),
+        "{answer:?}"
+    );
+    let answer = ask(AskedBy::Person, suspend(), cx);
+    assert!(matches!(answer, Response::Suspended { .. }), "{answer:?}");
+    assert_eq!(status(cx), Some(SessionStatus::Suspended));
+    let answer = ask(AskedBy::Person, discard(), cx);
+    assert!(matches!(answer, Response::Discarded { .. }), "{answer:?}");
+    assert_eq!(status(cx), None);
+
+    drop(asks);
+    laptop.join().unwrap();
+}
+
+/// As on `control.sock` (§7.9), whatever the grant.
+#[tokio::test]
+async fn an_agent_never_adds_a_project() {
+    use crate::project_adds::tests;
+    let net = MemNet::new();
+    let host = Host::start(&net);
+    let everything = PeerPermissions {
+        view: true,
+        control: true,
+        add_projects: true,
+        agents: true,
+    };
+    let (_laptop, conn) = host.peer(&net, everything).await;
+    let (mut stream, _) = hello(&conn, 1).await;
+    let add = || Request::ProjectsAdd(tests::request(tests::URL));
+    let result = call_by(&mut stream, 1, Some(AskedBy::Agent), add()).await;
+    assert!(is_denied(&result), "{result:?}");
+    let result = call_by(&mut stream, 2, Some(AskedBy::Person), add()).await;
+    assert!(!is_denied(&result), "{result:?}");
 }
 
 /// Permissions are read per request: a grant changed mid-connection applies
@@ -496,15 +693,14 @@ async fn the_control_queue_hands_requests_to_the_socket_drain_unchanged() {
     let (tx, rx) = std::sync::mpsc::channel::<crate::dispatch::server::ControlRequest>();
     let drain = std::thread::spawn(move || {
         let req = rx.recv().unwrap();
-        assert_eq!(req.asker, crate::dispatch::server::Asker::Person);
         let _ = req.reply.send(Response::Error {
             code: ErrorCode::CapacityExceeded,
             message: "full".into(),
         });
-        req.request
+        (req.request, req.asked_by)
     });
     let queue = ControlQueue::new(tx);
-    let answer = queue.call(create(None)).await;
+    let answer = queue.call(create(None), Some(AskedBy::Person)).await;
     assert_eq!(
         answer,
         Response::Error {
@@ -512,7 +708,7 @@ async fn the_control_queue_hands_requests_to_the_socket_drain_unchanged() {
             message: "full".into()
         }
     );
-    assert_eq!(drain.join().unwrap(), create(None));
+    assert_eq!(drain.join().unwrap(), (create(None), Some(AskedBy::Person)));
 }
 
 /// A dispatcher whose drain is gone answers rather than hangs.
@@ -520,7 +716,9 @@ async fn the_control_queue_hands_requests_to_the_socket_drain_unchanged() {
 async fn the_control_queue_answers_when_the_app_is_gone() {
     let (tx, rx) = std::sync::mpsc::channel();
     drop(rx);
-    let answer = ControlQueue::new(tx).call(Request::SessionsList).await;
+    let answer = ControlQueue::new(tx)
+        .call(Request::SessionsList, None)
+        .await;
     assert!(matches!(
         answer,
         Response::Error {
@@ -542,6 +740,7 @@ async fn concurrent_requests_are_answered_by_id() {
             &mut stream.send,
             &Frame::Request {
                 id,
+                by: None,
                 op: Request::SessionsList,
             },
         )
@@ -568,9 +767,9 @@ struct Gated {
 
 #[async_trait]
 impl RemoteDispatch for Gated {
-    async fn call(&self, op: Request) -> Response {
+    async fn call(&self, op: Request, by: Option<AskedBy>) -> Response {
         self.gate.acquire().await.unwrap().forget();
-        self.script.call(op).await
+        self.script.call(op, by).await
     }
 }
 
@@ -578,6 +777,30 @@ impl RemoteDispatch for Gated {
 /// gets one: revoking `control` stops it, not just the requests after it.
 #[tokio::test]
 async fn revoking_control_stops_a_create_still_waiting_for_a_slot() {
+    one_is_stopped_in_the_queue(CONTROL, None, |registry, id| {
+        registry.set_control(id, false).unwrap()
+    })
+    .await;
+}
+
+/// DEV-1194: so does turning off its agents, for what an agent asked.
+#[tokio::test]
+async fn turning_off_its_agents_stops_their_create_still_waiting_for_a_slot() {
+    let agents_too = PeerPermissions {
+        agents: true,
+        ..CONTROL
+    };
+    one_is_stopped_in_the_queue(agents_too, Some(AskedBy::Agent), |registry, id| {
+        registry.set_agents(id, false).unwrap()
+    })
+    .await;
+}
+
+async fn one_is_stopped_in_the_queue(
+    grant: PeerPermissions,
+    by: Option<AskedBy>,
+    revoke: impl FnOnce(&PeerRegistry, crate::remote::PeerId),
+) {
     let net = MemNet::new();
     let script = Arc::new(Script::default());
     let gated = Arc::new(Gated {
@@ -585,7 +808,7 @@ async fn revoking_control_stops_a_create_still_waiting_for_a_slot() {
         gate: tokio::sync::Semaphore::new(0),
     });
     let host = Host::start_with(&net, gated.clone(), script.clone());
-    let (laptop, conn) = host.peer(&net, CONTROL).await;
+    let (laptop, conn) = host.peer(&net, grant).await;
     let (mut stream, _) = hello(&conn, 1).await;
     let max = super::control::MAX_IN_FLIGHT as u64;
     for id in 0..=max {
@@ -593,6 +816,7 @@ async fn revoking_control_stops_a_create_still_waiting_for_a_slot() {
             &mut stream.send,
             &Frame::Request {
                 id,
+                by,
                 op: create(None),
             },
         )
@@ -601,7 +825,7 @@ async fn revoking_control_stops_a_create_still_waiting_for_a_slot() {
     }
     // Give the host time to admit all of them: `max` in flight, one queued.
     tokio::time::sleep(Duration::from_millis(100)).await;
-    host.registry.set_control(laptop.local_id(), false).unwrap();
+    revoke(&host.registry, laptop.local_id());
     gated.gate.add_permits(64);
 
     let mut denied = Vec::new();
@@ -653,6 +877,7 @@ async fn a_stream_without_a_hello_is_refused_readably() {
         &mut stream.send,
         &Frame::Request {
             id: 1,
+            by: None,
             op: Request::SessionsList,
         },
     )

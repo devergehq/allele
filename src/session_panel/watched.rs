@@ -268,7 +268,7 @@ mod tests {
                 caller_session_id: Some("a".into()),
             };
             let ask = crate::dispatch::protocol::Request::DecisionsPost(ask);
-            crate::dispatch::handler::handle(ask, state, window, cx);
+            crate::dispatch::handler::handle(ask, None, state, window, cx);
             let note = cx.new(|cx| crate::text_input::TextInput::new(cx, "half a", ""));
             state.decisions.borrow_mut().note = Some(note.clone());
 

@@ -266,8 +266,8 @@ pub(crate) fn can_manage(connected: bool, grant: Option<PeerPermissions>) -> boo
 
 /// The banner text for a remote op that did not succeed, or `None` when it
 /// did. Host refusals keep the host's own words, prefixed with its name so
-/// the banner says which Mac refused — except `not_dispatched`, whose host
-/// wording speaks to an agent, not a person at another Mac.
+/// the banner says which Mac refused — except `not_dispatched`, which only an
+/// Allele from before DEV-1194 answers to a person, in words for an agent.
 pub(crate) fn failure_text(
     host: &str,
     session_label: Option<&str>,
@@ -279,7 +279,8 @@ pub(crate) fn failure_text(
             code: ErrorCode::NotDispatched,
             ..
         }) => Some(format!(
-            "{} was started by hand on {host}, so it can only be interrupted there.",
+            "{} was started by hand on {host}, and Allele there is too old to interrupt or \
+             discard it from here. Update it there first.",
             session_label.map_or("That session".to_string(), |l| format!(
                 "\u{201c}{l}\u{201d}"
             ))
@@ -297,7 +298,7 @@ pub(crate) fn failure_text(
 }
 
 /// [`failure_text`] for what a row's buttons and menu ask. An older Allele
-/// can't read some of it, or still refuses to discard what was started by hand.
+/// can't read some of it.
 pub(crate) fn manage_failure_text(
     what: Manage,
     host: &str,
@@ -309,10 +310,6 @@ pub(crate) fn manage_failure_text(
             code: ErrorCode::BadRequest,
             message,
         }) => message.contains("unknown variant"),
-        Ok(Response::Error {
-            code: ErrorCode::NotDispatched,
-            ..
-        }) => what == Manage::Discard,
         _ => false,
     };
     if too_old {
@@ -526,6 +523,7 @@ mod tests {
         view: true,
         control: true,
         add_projects: false,
+        agents: false,
     };
 
     #[test]
@@ -648,6 +646,7 @@ mod tests {
         });
         let text = failure_text("Desk", Some("fix tests"), &by_hand).unwrap();
         assert!(text.contains("\u{201c}fix tests\u{201d} was started by hand on Desk"));
+        assert!(text.contains("Update it there first"));
         assert!(!text.contains("agent"));
     }
 
@@ -678,7 +677,10 @@ mod tests {
         });
         assert_eq!(
             grant_after(Some(CONTROL), &denied),
-            Some(PeerPermissions::NEW_PEER)
+            Some(PeerPermissions {
+                control: false,
+                ..CONTROL
+            })
         );
         assert_eq!(grant_after(None, &denied), None);
         assert_eq!(
@@ -730,17 +732,5 @@ mod tests {
             assert!(text.contains("too old to"), "{text}");
             assert!(text.contains(verb), "{text}");
         }
-        // It refuses to discard what was started by hand; this one doesn't.
-        let by_hand = Ok(Response::Error {
-            code: ErrorCode::NotDispatched,
-            message: "not an agent's to do".into(),
-        });
-        let discard = manage_failure_text(Manage::Discard, "Desk", "x", &by_hand).unwrap();
-        assert!(discard.contains("too old to discard"), "{discard}");
-        let interrupt = manage_failure_text(Manage::Interrupt, "Desk", "x", &by_hand).unwrap();
-        assert!(
-            interrupt.contains("only be interrupted there"),
-            "{interrupt}"
-        );
     }
 }

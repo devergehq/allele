@@ -29,7 +29,7 @@
 //!     host → client  hello    { protocol: 1, machine_name, permissions }
 //!                  | refused  { code, message }        then the host waits for
 //!                                                      the client to hang up
-//!     client → host  request  { id, op: <dispatch Request> }
+//!     client → host  request  { id, by?, op: <dispatch Request> }
 //!     host → client  response { id, result: <dispatch Response> }
 //!
 //!   status feed (DEV-1162; same control stream, needs `view`)
@@ -72,12 +72,13 @@
 //!
 //! `op` and `result` are `crate::dispatch::protocol`'s own types, nested
 //! unchanged — so `control.sock` and the remote listener cannot drift apart on
-//! what an operation means. Responses may arrive out of order; `id` pairs them.
+//! what an operation means. `by` says who asked, `person` or `agent` (DEV-1194);
+//! an Allele from before that leaves it out, and ignores it. Responses may arrive out of order; `id` pairs them.
 
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-use crate::dispatch::protocol::{ErrorCode, Request, Response};
+use crate::dispatch::protocol::{AskedBy, ErrorCode, Request, Response};
 use crate::errors::{AlleleError, Result};
 use crate::terminal::mirror::ScreenFrame;
 
@@ -185,7 +186,13 @@ pub enum Frame {
         message: String,
     },
     /// Client → host: one dispatch call.
-    Request { id: u64, op: Request },
+    Request {
+        id: u64,
+        /// Who asked. Not part of `op`, so nothing on `control.sock` can say it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<AskedBy>,
+        op: Request,
+    },
     /// Host → client: the answer to request `id`. Exactly one per request.
     Response { id: u64, result: Response },
 
@@ -596,16 +603,34 @@ mod tests {
         };
         assert_eq!(
             serde_json::to_string(&host_hello).unwrap(),
-            r#"{"type":"hello","protocol":1,"machine_name":"Studio","permissions":{"view":true,"control":false}}"#
+            r#"{"type":"hello","protocol":1,"machine_name":"Studio","permissions":{"view":true,"control":false,"agents":true}}"#
         );
         let request = Frame::Request {
             id: 7,
+            by: None,
             op: Request::SessionsList,
         };
         assert_eq!(
             serde_json::to_string(&request).unwrap(),
             r#"{"type":"request","id":7,"op":{"op":"sessions_list"}}"#
         );
+        // DEV-1194. The form above is what an older Allele sends.
+        let by_agent = r#"{"type":"request","id":7,"by":"agent","op":{"op":"sessions_list"}}"#;
+        let Frame::Request { id, op, .. } = request else {
+            unreachable!()
+        };
+        let request = Frame::Request {
+            id,
+            by: Some(AskedBy::Agent),
+            op,
+        };
+        assert_eq!(serde_json::to_string(&request).unwrap(), by_agent);
+        assert_eq!(serde_json::from_str::<Frame>(by_agent).unwrap(), request);
+        // Someone this Allele doesn't know is refused, not taken for one that
+        // didn't say. The number is there to answer to.
+        let by_other = by_agent.replace("agent", "robot");
+        assert!(decode(by_other.as_bytes()).is_err());
+        assert_eq!(request_id(by_other.as_bytes()), Some(7));
         let response = Frame::Response {
             id: 7,
             result: Response::Error {
@@ -647,6 +672,7 @@ mod tests {
     fn a_create_request_round_trips_nested() {
         let frame = Frame::Request {
             id: 1,
+            by: Some(AskedBy::Person),
             op: Request::SessionsCreate(crate::dispatch::protocol::CreateRequest {
                 project: "allele".into(),
                 name: "x".into(),
