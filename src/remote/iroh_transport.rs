@@ -422,10 +422,18 @@ mod tests {
         relay_url: &RelayUrl,
         book: &Arc<MemoryLookup>,
     ) -> IrohTransport {
+        bind_with(identity, &config(relay_url), book).await
+    }
+
+    async fn bind_with(
+        identity: &LocalIdentity,
+        config: &TransportConfig,
+        book: &Arc<MemoryLookup>,
+    ) -> IrohTransport {
         let builder = Endpoint::builder(presets::Minimal)
             .ca_tls_config(CaTlsConfig::insecure_skip_verify())
             .address_lookup(Arc::clone(book));
-        let t = IrohTransport::bind_from(builder, identity, &config(relay_url))
+        let t = IrohTransport::bind_from(builder, identity, config)
             .await
             .unwrap();
         assert!(t.wait_online(Duration::from_secs(10)).await, "never online");
@@ -745,10 +753,15 @@ mod tests {
     fn start_paired(
         identity: &LocalIdentity,
         me: PeerId,
-        relay_url: &RelayUrl,
+        config: &TransportConfig,
         book: &Arc<MemoryLookup>,
     ) -> (Runtime, Arc<IrohTransport>, PeerLink) {
-        let (server_rt, server) = start_server(identity, relay_url, book);
+        let server_rt = rt();
+        let server = server_rt.block_on(async {
+            let s = Arc::new(bind_with(identity, config, book).await);
+            serve_echo(Arc::clone(&s));
+            s
+        });
         let policy = ReconnectPolicy::default();
         let link = PeerLink::spawn(server_rt.handle(), Arc::clone(&server) as _, me, policy);
         (server_rt, server, link)
@@ -757,6 +770,12 @@ mod tests {
     /// A Mac that restarts and connects to us before we notice keeps its old
     /// address chosen here, and our dials go nowhere (DEV-2206). The first
     /// half shows that this happens, the second that `unstick` ends it.
+    ///
+    /// iroh chooses a new address when a path changes, not when a connection
+    /// dies. A new connection's paths change for some seconds (8 s after the
+    /// restart, when measured), and iroh gives up a silent path after 15 s. The
+    /// old connection must die between the two, or iroh helps itself. With the
+    /// app's idle timeout that is a matter of luck, so this test has its own.
     #[test]
     fn a_peer_that_reconnects_first_can_be_reached_again() {
         use crate::remote::peers::TrustedPeer;
@@ -770,8 +789,10 @@ mod tests {
             .block_on(iroh::test_utils::run_relay_server())
             .unwrap();
         let book = Arc::new(MemoryLookup::new());
-        let client =
-            Arc::new(client_rt.block_on(bind(&LocalIdentity::ephemeral(), &relay_url, &book)));
+        let mut config = config(&relay_url);
+        config.heartbeat.idle_timeout = Duration::from_secs(11);
+        let me = LocalIdentity::ephemeral();
+        let client = Arc::new(client_rt.block_on(bind_with(&me, &config, &book)));
         let me = client.local_id();
         let other = LocalIdentity::ephemeral();
 
@@ -797,7 +818,7 @@ mod tests {
             }
         });
 
-        let (server_rt, server, their_link) = start_paired(&other, me, &relay_url, &book);
+        let (server_rt, server, their_link) = start_paired(&other, me, &config, &book);
         let link = PeerLink::spawn(
             client_rt.handle(),
             Arc::clone(&client) as _,
@@ -816,7 +837,7 @@ mod tests {
         kill(server_rt, server);
         // Its connection must not say goodbye either.
         std::mem::forget(their_link);
-        let (server_rt, server, their_link) = start_paired(&other, me, &relay_url, &book);
+        let (server_rt, server, their_link) = start_paired(&other, me, &config, &book);
 
         client_rt.block_on(async {
             let stuck = tokio::time::timeout(within(10), arrivals.recv()).await;
