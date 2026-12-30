@@ -44,6 +44,11 @@ pub enum Request {
     SessionsCreate(CreateRequest),
     /// Remove a dispatched session, archiving its work.
     SessionsDiscard { session_id: String },
+    /// Stop a session's agent and keep its session folder (DEV-2205). Only a
+    /// person may ask, from a paired Mac's window: refused on `control.sock`.
+    SessionsSuspend { session_id: String },
+    /// Start a suspended session again (DEV-2205). As for `SessionsSuspend`.
+    SessionsResume { session_id: String },
     /// Stop whatever a dispatched session is currently doing.
     SessionsInterrupt { session_id: String },
     /// Type a prompt into a session that is between turns, and
@@ -201,6 +206,14 @@ pub enum Response {
         session: DiscardedSession,
     },
     Interrupted {
+        session: InterruptedSession,
+    },
+    /// `sessions_suspend` (DEV-2205).
+    Suspended {
+        session: InterruptedSession,
+    },
+    /// `sessions_resume` (DEV-2205).
+    Resumed {
         session: InterruptedSession,
     },
     /// `sessions_prompt` (DEV-1382). The same states-on-both-sides shape as
@@ -423,6 +436,7 @@ pub enum ErrorCode {
     PromptDeliveryUnconfirmed,
     /// `sessions_discard` and `sessions_interrupt`: the session exists but was
     /// started by a human, not by an agent. Prompting one is allowed (DEV-1805).
+    /// So is discarding one from a paired Mac, where a person asks (DEV-2205).
     ///
     /// A caller may clean up what agents created; a human's session is not
     /// the agent's to delete. Distinct from `bad_request` so a caller can

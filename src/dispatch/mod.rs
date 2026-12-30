@@ -123,6 +123,8 @@ fn route_of(request: &protocol::Request) -> Route {
         R::ProjectsAdd(_) | R::ProjectsCheck { .. } => Route::Session(String::new()),
         R::SessionsStatus { session_id }
         | R::SessionsDiscard { session_id }
+        | R::SessionsSuspend { session_id }
+        | R::SessionsResume { session_id }
         | R::SessionsInterrupt { session_id }
         | R::SessionsPrompt { session_id, .. } => Route::Session(session_id.clone()),
         R::SessionsCreate(req) => Route::Project {
@@ -222,6 +224,7 @@ fn spawn_control_loop(
             // dispatches is not paced at one request per interval.
             while let Ok(server::ControlRequest {
                 request,
+                asker,
                 client,
                 reply,
             }) = rx.try_recv()
@@ -265,7 +268,7 @@ fn spawn_control_loop(
                 let mut response: Option<protocol::Response> = None;
                 for this in windows {
                     let answer = update_in_main_window(&this, cx, |state, window, cx| {
-                        handler::handle(request.clone(), state, window, cx)
+                        handler::handle_from(asker, request.clone(), state, window, cx)
                     })
                     .unwrap_or_else(|e| protocol::Response::Error {
                         code: protocol::ErrorCode::Internal,

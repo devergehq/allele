@@ -540,6 +540,14 @@ fn press(rig: &Rig, at: gpui::Point<gpui::Pixels>, button: MouseButton, cx: &mut
     vcx.run_until_parked();
 }
 
+/// Put the mouse over the row of session `id`, which shows its buttons.
+fn hover(rig: &Rig, id: &str, cx: &mut TestAppContext) {
+    let at = middle(rig, &format!("row-{id}"), cx);
+    let mut vcx = VisualTestContext::from_window(rig.fx.window.into(), cx);
+    vcx.simulate_mouse_move(at, None, Modifiers::none());
+    vcx.run_until_parked();
+}
+
 /// The middle of the drawn row `name`.
 fn middle(rig: &Rig, name: &str, cx: &mut TestAppContext) -> gpui::Point<gpui::Pixels> {
     assert_eq!(rig.drawn(&[name], cx), [name]);
@@ -677,6 +685,7 @@ fn strip(rig: &Rig, id: &str) -> [String; 2] {
 fn a_remote_row_discards_with_its_button_and_asks_first(cx: &mut TestAppContext) {
     let rig = Rig::new(vec![project("web", &["a"])], cx);
     rig.reports(vec![entry("x", "web"), entry("y", "web")], cx);
+    hover(&rig, "x", cx);
     assert_eq!(
         rig.drawn(&["row-x", "discard-x"], cx),
         ["row-x"],
@@ -685,14 +694,8 @@ fn a_remote_row_discards_with_its_button_and_asks_first(cx: &mut TestAppContext)
     grant_control(&rig, cx);
     let [confirm, cancel] = strip(&rig, "x");
 
+    hover(&rig, "x", cx);
     let bin = middle(&rig, "discard-x", cx);
-    // The button shows, and can be pressed, while the mouse is over its row.
-    let hover = |cx: &mut TestAppContext| {
-        let mut vcx = VisualTestContext::from_window(rig.fx.window.into(), cx);
-        vcx.simulate_mouse_move(bin, None, Modifiers::none());
-        vcx.run_until_parked();
-    };
-    hover(cx);
     press(&rig, bin, MouseButton::Left, cx);
     assert_eq!(asking(&rig, cx), Some("x".into()));
     let shown = rig
@@ -712,7 +715,7 @@ fn a_remote_row_discards_with_its_button_and_asks_first(cx: &mut TestAppContext)
     let warning = |cx: &mut TestAppContext| rig.fx.update(cx, |s, _, _| s.pull_warning.clone());
     assert_eq!(warning(cx), None, "cancelling asks the other Mac nothing");
 
-    hover(cx);
+    hover(&rig, "x", cx);
     press(&rig, bin, MouseButton::Left, cx);
     let at = middle(&rig, &confirm, cx);
     press(&rig, at, MouseButton::Left, cx);
@@ -749,4 +752,57 @@ fn the_discard_question_names_the_mac_and_never_a_workspace() {
     let asked = super::remote_rows::remote_discard_prompt("MacBook Pro");
     assert!(asked.contains("session folder on MacBook Pro"), "{asked}");
     assert!(!asked.to_lowercase().contains("workspace"), "{asked}");
+}
+
+#[gpui::test]
+fn a_remote_row_suspends_with_its_button(cx: &mut TestAppContext) {
+    let rig = Rig::new(vec![project("web", &["a"])], cx);
+    let mut asleep = entry("z", "web");
+    asleep.status = FeedStatus::Suspended;
+    rig.reports(vec![entry("x", "web"), asleep], cx);
+    let of = |id: &str, cx: &mut TestAppContext| {
+        hover(&rig, id, cx);
+        let names = ["suspend", "discard"].map(|b| format!("{b}-{id}"));
+        rig.drawn(&[&names[0], &names[1]], cx).len()
+    };
+    assert_eq!(of("x", cx), 0, "no buttons without control");
+    grant_control(&rig, cx);
+    assert_eq!(of("z", cx), 1, "it is suspended already");
+    assert_eq!(of("x", cx), 2);
+
+    let at = middle(&rig, "suspend-x", cx);
+    press(&rig, at, MouseButton::Left, cx);
+    let (told, tab) = rig.fx.update(cx, |s, _, _| {
+        (s.pull_warning.take(), s.remote_tabs.shown_key().is_some())
+    });
+    // No Mac is really there, so the request it sent comes back as a failure.
+    assert!(told.expect("asked").starts_with("MacBook Pro"));
+    assert!(!tab, "the button does not open the session as well");
+}
+
+#[gpui::test]
+fn opening_a_suspended_remote_session_asks_its_mac_to_resume_it(cx: &mut TestAppContext) {
+    let rig = Rig::new(vec![project("web", &["a"])], cx);
+    let mut asleep = entry("z", "web");
+    asleep.status = FeedStatus::Suspended;
+    rig.reports(vec![entry("x", "web"), asleep], cx);
+    // Whether opening `id` asked the other Mac for anything: with no Mac
+    // there, a request comes back as a failure.
+    let asked = |id: &str, cx: &mut TestAppContext| {
+        let open = crate::remote_tab::RemoteTabAction::Open {
+            peer: rig.mac,
+            session_id: id.into(),
+        };
+        rig.fx.dispatch(open, cx);
+        cx.run_until_parked();
+        rig.fx.update(cx, |s, _, _| {
+            let shown = s.remote_tabs.shown_key().map(|k| k.session_id.clone());
+            assert_eq!(shown.as_deref(), Some(id), "it opens either way");
+            s.pull_warning.take().is_some()
+        })
+    };
+    assert!(!asked("z", cx), "without control it only opens");
+    grant_control(&rig, cx);
+    assert!(!asked("x", cx), "one that is running only opens");
+    assert!(asked("z", cx));
 }

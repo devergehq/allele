@@ -47,7 +47,7 @@ use super::screen::{Attachments, Handled, ScreenSource};
 use super::transport::{PeerConnection, PeerId, PeerStream};
 use super::wire::{self, write_frame, Frame, StreamRefusal, MAX_PEER_FRAME, PROTOCOL_VERSION};
 use crate::dispatch::protocol::{ErrorCode, Request, Response};
-use crate::dispatch::server::{forward, ControlRequest};
+use crate::dispatch::server::{forward, Asker, ControlRequest};
 use crate::project_adds::{AddUpdate, Asked, ProjectAdds};
 use crate::ready::ReadyChecks;
 use crate::status_feed::StatusFeed;
@@ -88,6 +88,8 @@ pub fn need(op: &Request) -> Need {
         | Request::SessionsCreate(_)
         | Request::SessionsInterrupt { .. }
         | Request::SessionsPrompt { .. }
+        | Request::SessionsSuspend { .. }
+        | Request::SessionsResume { .. }
         | Request::SessionsDiscard { .. } => Need::Control,
         // A paired machine has no session here to ask as; `localise` strips
         // the caller, so these are refused whatever the grant (DEV-1267).
@@ -116,6 +118,8 @@ pub fn op_name(op: &Request) -> &'static str {
         Request::SessionsInterrupt { .. } => "sessions_interrupt",
         Request::SessionsPrompt { .. } => "sessions_prompt",
         Request::SessionsDiscard { .. } => "sessions_discard",
+        Request::SessionsSuspend { .. } => "sessions_suspend",
+        Request::SessionsResume { .. } => "sessions_resume",
         Request::DecisionsPost(_) => "decisions_post",
         Request::DecisionsList { .. } => "decisions_list",
         Request::DecisionsWithdraw { .. } => "decisions_withdraw",
@@ -176,7 +180,7 @@ impl RemoteDispatch for ControlQueue {
     /// at most [`MAX_IN_FLIGHT`] threads per connection.
     async fn call(&self, op: Request) -> Response {
         let tx = self.tx.clone();
-        tokio::task::spawn_blocking(move || forward(op, None, &tx))
+        tokio::task::spawn_blocking(move || forward(op, None, Asker::Person, &tx))
             .await
             .unwrap_or_else(|_| internal("Allele did not answer"))
     }
@@ -850,6 +854,12 @@ mod tests {
                 prompt: "p".into(),
             },
             Request::SessionsDiscard {
+                session_id: "s".into(),
+            },
+            Request::SessionsSuspend {
+                session_id: "s".into(),
+            },
+            Request::SessionsResume {
                 session_id: "s".into(),
             },
             Request::SessionsCreate(crate::dispatch::protocol::CreateRequest {

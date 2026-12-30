@@ -496,6 +496,7 @@ async fn the_control_queue_hands_requests_to_the_socket_drain_unchanged() {
     let (tx, rx) = std::sync::mpsc::channel::<crate::dispatch::server::ControlRequest>();
     let drain = std::thread::spawn(move || {
         let req = rx.recv().unwrap();
+        assert_eq!(req.asker, crate::dispatch::server::Asker::Person);
         let _ = req.reply.send(Response::Error {
             code: ErrorCode::CapacityExceeded,
             message: "full".into(),

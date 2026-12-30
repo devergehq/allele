@@ -6,11 +6,13 @@ use super::{RemoteSessionView, RemoteTab, RemoteTabEvent, TabKey};
 use crate::actions::PendingAction;
 use crate::app_state::AppState;
 use crate::remote::PeerId;
+use crate::remote_sessions::RemoteSessionKey;
 
 /// What a remote-tab gesture asks for.
 #[derive(Debug)]
 pub enum RemoteTabAction {
-    /// Show this remote session, opening (attaching) its tab if needed. From
+    /// Show this remote session, opening (attaching) its tab if needed, and
+    /// starting it again on its Mac if it is suspended there (DEV-2205). From
     /// a Machines sidebar row or an attention-bar row.
     Open { peer: PeerId, session_id: String },
     /// Close the tab: detach. The session keeps running on its host.
@@ -33,6 +35,13 @@ impl AppState {
     ) {
         match action {
             RemoteTabAction::Open { peer, session_id } => {
+                self.resume_if_suspended(
+                    RemoteSessionKey {
+                        peer,
+                        session_id: session_id.clone(),
+                    },
+                    cx,
+                );
                 let key = TabKey { peer, session_id };
                 let view = match self.remote_tabs.find(&key) {
                     Some(tab) => tab.view.clone(),

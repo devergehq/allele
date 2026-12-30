@@ -37,7 +37,7 @@ use serde::Deserialize;
 
 use super::hub::{Hub, Subscription, View};
 use super::protocol::{ErrorCode, Request, Response};
-use super::server::{forward, ControlRequest};
+use super::server::{forward, Asker, ControlRequest};
 
 /// How long a socket thread waits for the foreground to answer a query.
 /// The drain runs every 20 ms; this only bounds a wedged or exiting app.
@@ -200,6 +200,8 @@ pub(crate) fn handle(
         // Refused by the handler, whatever the connection was granted.
         Request::ProjectsAdd(_)
         | Request::ProjectsCheck { .. }
+        | Request::SessionsSuspend { .. }
+        | Request::SessionsResume { .. }
         | Request::SessionsCreate(_)
         | Request::SessionsDiscard { .. }
         | Request::SessionsInterrupt { .. } => Capability::Dispatch,
@@ -226,7 +228,7 @@ pub(crate) fn handle(
             Ok(view) => status_of(&view, &session_id),
             Err(e) => error_line(contract::ErrorCode::Internal, &e),
         },
-        other => legacy_line(&forward(other, Some(conn.client.clone()), tx)),
+        other => legacy_line(&forward(other, Some(conn.client.clone()), Asker::Agent, tx)),
     })
 }
 

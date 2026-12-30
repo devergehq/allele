@@ -22,6 +22,10 @@ Changes on `master` awaiting the next tagged release.
   you" and above the message box. It works for a session on another Mac too, once both Macs
   have this version. Claude Code doesn't document where it keeps the plan: if that changes,
   the Plan tab stops appearing.
+- **Suspend and resume a session on another Mac** (DEV-2205). Its row has a Suspend button
+  next to Discard, and opening a suspended one starts it again on that Mac. You can also
+  discard a session that was started by hand there; agents still can't. Both Macs need this
+  version.
 
 ### Changed
 - **A session on another Mac has a Discard button on its row** (DEV-2204), as one on this Mac
