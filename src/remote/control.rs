@@ -427,6 +427,16 @@ impl Slots {
     }
 }
 
+/// Closes the slots when the stream's task ends, however it ends: when the
+/// whole connection goes, the listener drops that task where it stands.
+struct ClosesSlots(Slots);
+
+impl Drop for ClosesSlots {
+    fn drop(&mut self) {
+        self.0.close();
+    }
+}
+
 async fn run(
     conn: &Arc<dyn PeerConnection>,
     stream: PeerStream,
@@ -468,6 +478,7 @@ async fn run(
     });
 
     let slots = Slots::default();
+    let closes_slots = ClosesSlots(slots.clone());
     let [open, open_by_agents] = [(); 2].map(|()| Arc::new(Semaphore::new(MAX_OPEN)));
     let mut status_push: Option<JoinHandle<()>> = None;
     // Say how the adds this stream asked for are going, and what the peer may
@@ -616,7 +627,7 @@ async fn run(
         }
     };
 
-    slots.close();
+    drop(closes_slots);
     // Stop the screen streams first: their tasks hold the outbox open.
     drop(attachments);
     // The push holds an outbox sender and never finishes on its own; stop it
