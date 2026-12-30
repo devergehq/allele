@@ -1583,6 +1583,12 @@ impl AppState {
                     warn!("could not change {}'s permissions: {e}", peer.short());
                 }
             }
+            SettingsAction::SetPeerAgents { peer, allowed } => {
+                *skip_refocus = true;
+                if let Err(e) = self.remote.set_agents(peer, allowed) {
+                    warn!("could not change {}'s permissions: {e}", peer.short());
+                }
+            }
             SettingsAction::SetPeerTag { peer, tag } => {
                 *skip_refocus = true;
                 if let Err(e) = self.remote.set_tag(peer, tag) {
@@ -2052,6 +2058,17 @@ mod tests {
                 .map(|p| p.may_add_projects())
         });
         assert_eq!(adds, Some(true));
+
+        // On from the start, so this is where someone turns it off.
+        for allowed in [false, true] {
+            let dirty = fx.dispatch(SettingsAction::SetPeerAgents { peer: id, allowed }, cx);
+            assert_eq!(dirty, (false, false), "permissions live in peers.json");
+            let agents = fx.update(cx, |state, _w, _cx| {
+                let permissions = state.remote.registry().permissions(id);
+                permissions.map(|p| p.may_use_agents())
+            });
+            assert_eq!(agents, Some(allowed));
+        }
 
         fx.dispatch(SettingsAction::RemovePeer(id), cx);
         let gone = fx.update(cx, |state, _w, _cx| {

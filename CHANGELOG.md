@@ -35,6 +35,9 @@ Changes on `master` awaiting the next tagged release.
   of permission checks follows. A banner and a notification say which. Until it is over,
   sessions started by other sessions and those carrying on after a restart wait; *Start them
   anyway* lets them go. You can always start one yourself, and Allele ends no program.
+- **A switch for the agents of a paired Mac** (DEV-1778), under Settings → Machines, for each
+  Mac that has control. Off, its agents can't start, stop or write to sessions here. You
+  still can, from that Mac.
 
 ### Changed
 - **What you do on a paired Mac from here counts as you, not as an agent** (DEV-1194). A

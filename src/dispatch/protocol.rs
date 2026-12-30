@@ -48,6 +48,11 @@ pub enum Request {
     /// Only a paired Mac may ask, as for `ProjectsAdd`: it runs the project's
     /// own command outside any session. [`crate::ready`] answers.
     ProjectsCheck { project: String },
+    /// Could this Mac take a session for `project`, and how busy is it
+    /// (DEV-1778)? Starts and reserves nothing. [`crate::runner`] answers.
+    RunnerOffer {
+        project: crate::sync::meta::ProjectIdentity,
+    },
     /// Every session this allele knows about, dispatched or not.
     SessionsList,
     /// One session, by its stable allele id.
@@ -195,6 +200,10 @@ pub enum Response {
     ProjectChecked {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         readiness: Option<crate::ready::Readiness>,
+    },
+    /// `runner_offer`.
+    RunnerOffer {
+        offer: Box<crate::runner::Offer>,
     },
     Sessions {
         sessions: Vec<SessionSummary>,

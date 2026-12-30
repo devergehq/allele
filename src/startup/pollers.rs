@@ -29,6 +29,8 @@ pub(crate) fn spawn_app(cx: &mut App) {
     crate::pairing_alert::spawn_watcher(cx);
     // Notice when macOS stands still over a permission question (DEV-2077).
     crate::freeze::watch::spawn(cx);
+    // Measure how busy this Mac is, for Macs that choose where to start (DEV-1778).
+    crate::runner::app::start(cx);
     // Check GitHub Releases, stage updates, install on quit (DEV-1494).
     crate::update::spawn(cx);
     // Hold off idle sleep while any session is working (DEV-1156).

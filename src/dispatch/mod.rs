@@ -118,7 +118,7 @@ enum Route {
 fn route_of(request: &protocol::Request) -> Route {
     use protocol::Request as R;
     match request {
-        R::ProjectsList | R::SessionsList => Route::All,
+        R::ProjectsList | R::SessionsList | R::RunnerOffer { .. } => Route::All,
         // Refused whichever window it reaches.
         R::ProjectsAdd(_) | R::ProjectsCheck { .. } => Route::Session(String::new()),
         R::SessionsStatus { session_id }
@@ -227,6 +227,11 @@ fn spawn_control_loop(
                 reply,
             }) = rx.try_recv()
             {
+                // It looks in every window itself, and asks git.
+                if let protocol::Request::RunnerOffer { project } = request {
+                    crate::runner::app::spawn(project, asked_by, reply, cx);
+                    continue;
+                }
                 let route = route_of(&request);
 
                 // Creation, interrupt and follow-up prompts all wait on the

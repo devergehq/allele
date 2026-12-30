@@ -68,6 +68,7 @@ mod repo_prefs;
 mod repositories;
 mod rich;
 mod rt;
+mod runner;
 mod sandbox;
 mod scratch_pad;
 mod senders;

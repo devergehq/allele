@@ -91,7 +91,10 @@ pub fn need(op: &Request, by: Option<AskedBy>) -> Need {
         }
         Request::ProjectsAdd(_) => Need::AddProjects,
         // It runs the project's command, as a session's `startup` does.
+        // An offer is only of use to a Mac that may start sessions here, and it
+        // says how busy this one is.
         Request::ProjectsCheck { .. }
+        | Request::RunnerOffer { .. }
         | Request::SessionsCreate(_)
         | Request::SessionsInterrupt { .. }
         | Request::SessionsPrompt { .. }
@@ -125,6 +128,7 @@ pub fn op_name(op: &Request) -> &'static str {
         Request::ProjectsList => "projects_list",
         Request::ProjectsAdd(_) => "projects_add",
         Request::ProjectsCheck { .. } => "projects_check",
+        Request::RunnerOffer { .. } => "runner_offer",
         Request::SessionsList => "sessions_list",
         Request::SessionsStatus { .. } => "sessions_status",
         Request::SessionsCreate(_) => "sessions_create",

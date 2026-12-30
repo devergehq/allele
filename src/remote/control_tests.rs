@@ -357,6 +357,12 @@ async fn an_agents_request_needs_its_own_switch() {
     let changes = || {
         [
             create(None),
+            Request::RunnerOffer {
+                project: crate::sync::meta::ProjectIdentity {
+                    name: "p".into(),
+                    git_remote: None,
+                },
+            },
             Request::SessionsInterrupt {
                 session_id: session_id(),
             },
@@ -383,7 +389,7 @@ async fn an_agents_request_needs_its_own_switch() {
             let result = call_by(&mut stream, id as u64, by, op).await;
             assert_eq!(!is_denied(&result), let_in, "{by:?}: {result:?}");
         }
-        let heard = if let_in { vec![by; 4] } else { vec![] };
+        let heard = if let_in { vec![by; 5] } else { vec![] };
         assert_eq!(*host.script.by.lock().unwrap(), heard);
         // Reading needs `view`, whoever asks.
         let list = call_by(&mut stream, 9, by, Request::SessionsList).await;
