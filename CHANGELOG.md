@@ -35,6 +35,9 @@ Changes on `master` awaiting the next tagged release.
   "12 reads, 3 searches" and "Worked 12m · 3 calls". A drag over them no longer opens them.
 - **Clicking away closes the right-click menu of a session on another Mac** (DEV-2203), as it
   does for a session on this one. The file menu in the Reader tab closes the same way.
+- **A file path with spaces in it can be clicked in the Session tab** (DEV-2196), when it
+  stands in quotes, or starts with `/` or `~/` and is set as code. In plain words nothing
+  says where such a path ends.
 
 ## [0.30.0] - 2026-12-30
 
