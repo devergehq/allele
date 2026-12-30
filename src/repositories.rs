@@ -605,6 +605,17 @@ mod tests {
         std::fs::write(&path, "{ not json").unwrap();
         assert!(JsonFilePeersRepo::at(path).load().is_err());
     }
+    /// Read as empty, it would let agents in again without a word.
+    #[test]
+    fn a_damaged_agents_off_json_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = JsonFilePeersRepo::at(dir.path().join("peers.json"));
+        repo.save(&PeerList::default()).unwrap();
+        assert!(repo.load().is_ok());
+        std::fs::write(dir.path().join("agents-off.json"), "[\"cut o").unwrap();
+        assert!(repo.load().is_err());
+    }
+
     #[test]
     fn decisions_json_round_trips_and_a_missing_file_is_empty() {
         let dir = tempfile::tempdir().unwrap();

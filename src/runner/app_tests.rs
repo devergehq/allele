@@ -113,6 +113,7 @@ async fn it_says_that_the_project_is_not_there(cx: &mut TestAppContext) {
     let offer = ask(other, AskedBy::Agent, cx).await;
     assert_eq!(offer.project, None);
     assert_eq!(offer.refusal.as_deref(), Some("doesn't have this project"));
+    assert!(!offer.unchecked, "there was nothing to check");
 }
 
 /// The reasons of the project itself. They hold no path, because that names
@@ -354,6 +355,52 @@ async fn a_folder_open_in_two_windows_is_one_project(cx: &mut TestAppContext) {
     assert_eq!(cx.update(|cx| crate::open_windows::states(cx).len()), 2);
     let offer = ask(wanted("app", None), AskedBy::Agent, cx).await;
     assert_eq!(offer.refusal, None);
+}
+
+#[gpui::test]
+async fn the_last_ready_check_goes_along(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let mut project = project(folder.path());
+    let checked = SystemTime::now() - Duration::from_secs(90);
+    let checked = checked.duration_since(UNIX_EPOCH).unwrap();
+    let readiness = Readiness {
+        ready: false,
+        reason: Some("no .env".into()),
+        checked_at_ms: checked.as_millis() as u64,
+    };
+    project.readiness = Some(readiness.clone());
+    let _mac = mac(vec![project], with_agent(), cx);
+    let offer = ask(wanted("app", Some(REMOTE)), AskedBy::Agent, cx).await;
+    assert_eq!(offer.readiness, Some(readiness));
+    let ago = offer.checked_secs_ago.unwrap();
+    assert!((90..150).contains(&ago), "{ago}");
+}
+
+#[gpui::test]
+async fn sessions_that_agents_started_are_counted(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let mut project = project(folder.path());
+    let by_agent = SessionOrigin::Dispatched {
+        by_session_id: "lead".into(),
+        by_label: "Lead".into(),
+        depth: 1,
+    };
+    for (id, origin) in [("one", by_agent), ("two", SessionOrigin::Human)] {
+        let mut session = Session::suspended_from_persisted(
+            id.into(),
+            id.into(),
+            UNIX_EPOCH,
+            UNIX_EPOCH,
+            Duration::ZERO,
+            None,
+            crate::session::Orchestration::Nothing,
+        );
+        session.origin = origin;
+        project.sessions.push(session);
+    }
+    let _mac = mac(vec![project], with_agent(), cx);
+    let offer = ask(wanted("app", Some(REMOTE)), AskedBy::Agent, cx).await;
+    assert_eq!(offer.agent_sessions, 1);
 }
 
 /// Whichever window is in front.

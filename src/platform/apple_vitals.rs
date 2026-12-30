@@ -65,13 +65,7 @@ impl super::Vitals for AppleVitals {
         if rc != 0 {
             return None;
         }
-        // The values of `DISPATCH_MEMORYPRESSURE_*`.
-        match level {
-            1 => Some(Memory::Normal),
-            2 => Some(Memory::Warning),
-            4 => Some(Memory::Critical),
-            _ => None,
-        }
+        pressure(level)
     }
 
     fn free_disk(&self, path: &Path) -> Option<u64> {
@@ -82,6 +76,16 @@ impl super::Vitals for AppleVitals {
         let mut stats: libc::statvfs = unsafe { std::mem::zeroed() };
         let rc = unsafe { libc::statvfs(there.as_ptr(), &mut stats) };
         (rc == 0).then(|| u64::from(stats.f_bavail) * stats.f_frsize)
+    }
+}
+
+/// The values of `DISPATCH_MEMORYPRESSURE_*`.
+fn pressure(level: libc::c_int) -> Option<Memory> {
+    match level {
+        1 => Some(Memory::Normal),
+        2 => Some(Memory::Warning),
+        4 => Some(Memory::Critical),
+        _ => None,
     }
 }
 
@@ -98,6 +102,14 @@ mod tests {
         assert!(AppleVitals.memory().is_some());
         let missing = std::env::temp_dir().join("not-there").join("nor-this");
         assert!(AppleVitals.free_disk(&missing).expect("disk") > 0);
+    }
+
+    #[test]
+    fn each_level_of_memory_pressure_is_known() {
+        assert_eq!(pressure(1), Some(Memory::Normal));
+        assert_eq!(pressure(2), Some(Memory::Warning));
+        assert_eq!(pressure(4), Some(Memory::Critical));
+        assert_eq!(pressure(3), None);
     }
 
     /// `statvfs` has two block sizes, and the wrong one is off by 256 times.
