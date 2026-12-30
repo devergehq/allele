@@ -906,7 +906,7 @@ impl Inner {
 }
 
 /// How long to wait for a host's answer. A create clones a workspace and the
-/// host's drain allows it seven minutes (`dispatch::server::REPLY_TIMEOUT`);
+/// host's drain allows it nine minutes (`dispatch::server::REPLY_TIMEOUT`);
 /// the rest answer in seconds, and a human should not wait minutes to learn
 /// that they won't.
 pub(crate) fn call_deadline(op: &Request) -> Duration {

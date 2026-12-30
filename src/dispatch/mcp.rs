@@ -186,7 +186,8 @@ pub(crate) fn tool_definitions() -> Value {
                  which is fixed at spawn and is not the allele session name. You do NOT need \
                  to tell the new session how to reach you — allele injects your own address \
                  into its prompt automatically. It starts on this Mac unless you name another \
-                 in `machine`. There it has no `reply_to`: follow it with \
+                 in `machine`, or say `auto` there and Allele chooses; `chosen_because` then says \
+                 why. On another Mac it has no `reply_to`: follow it with \
                  allele_sessions_status and write to it with allele_sessions_prompt. It has \
                  only what is pushed; `missing_there` names what isn't. If the answer says it \
                  may have started, look in allele_sessions_list before you create another. A \
@@ -229,7 +230,8 @@ pub(crate) fn tool_definitions() -> Value {
                     "machine": {
                         "type": "string",
                         "description": "Optional: the paired Mac to start it on, by its name \
-                                        or id from allele_machines_list. Omit it for this Mac.",
+                                        or id from allele_machines_list, or `auto` to let Allele \
+                                        choose the Mac with the most room. Omit it for this Mac.",
                     },
                 },
                 "required": ["project", "name", "prompt"],

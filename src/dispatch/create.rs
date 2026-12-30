@@ -117,7 +117,7 @@ async fn may_start(request: &CreateRequest, asked_by: Option<AskedBy>, cx: &mut 
     true
 }
 
-async fn run(
+pub(super) async fn run(
     request: CreateRequest,
     asked_by: Option<AskedBy>,
     this: &WeakEntity<AppState>,
@@ -196,6 +196,7 @@ async fn confirmed(
                         reply_to: observed.reply_to,
                         machine: None,
                         missing_there: None,
+                        chosen_because: None,
                     }),
                 };
             }
@@ -265,6 +266,7 @@ async fn opened(started: Started, this: &WeakEntity<AppState>, cx: &mut AsyncApp
                         reply_to: observed.reply_to,
                         machine: None,
                         missing_there: None,
+                        chosen_because: None,
                     }),
                 }
             }

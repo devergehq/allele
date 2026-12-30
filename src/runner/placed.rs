@@ -30,6 +30,9 @@ pub(crate) struct Row {
     /// The Mac's id, and what it was called.
     pub(crate) peer: String,
     pub(crate) machine: String,
+    /// Why Allele chose that Mac. Empty when the agent named it.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub(crate) why: String,
     /// In Unix seconds.
     pub(crate) at: u64,
 }
@@ -91,6 +94,13 @@ impl Placed {
         lock(&self.rows).clone()
     }
 
+    /// Why Allele chose the Mac that `session_id` is on.
+    pub(crate) fn why(&self, session_id: &str) -> Option<String> {
+        let rows = lock(&self.rows);
+        let row = rows.iter().find(|r| r.session_id == session_id)?;
+        (!row.why.is_empty()).then(|| row.why.clone())
+    }
+
     /// Known from now on; [`save`](Self::save) keeps it after a restart.
     pub(crate) fn note(&self, peer: PeerId, session: &crate::dispatch::protocol::CreatedSession) {
         let at = SystemTime::now().duration_since(UNIX_EPOCH);
@@ -102,6 +112,7 @@ impl Placed {
             project: session.project.clone(),
             peer: peer.to_string(),
             machine: session.machine.clone().unwrap_or_default(),
+            why: session.chosen_because.clone().unwrap_or_default(),
             at: at.map_or(0, |d| d.as_secs()),
         });
         let over = rows.len().saturating_sub(KEPT);
@@ -142,6 +153,7 @@ mod tests {
             reply_to: None,
             machine: Some("Desk".into()),
             missing_there: None,
+            chosen_because: None,
         }
     }
 

@@ -15,6 +15,7 @@
 //! is how another Mac knows that it is too old.
 
 pub(crate) mod app;
+mod auto;
 pub(crate) mod placed;
 pub(crate) mod route;
 mod start;

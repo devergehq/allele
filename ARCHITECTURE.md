@@ -518,6 +518,12 @@ nothing on `control.sock` can claim to be a person.
   once to start it. A create without an answer may have worked, so it is never sent again, and
   a failed one never moves to another Mac. What was started where is kept in `placed.json`,
   so that such a session isn't `session_not_found` after a restart either.
+- **Or Allele chooses it** (`auto`, DEV-2200, `runner::auto`). Every Mac is asked for an offer
+  at once. One that refuses or has no room is left out, and a missing measurement only puts a
+  Mac further back. The least busy processor wins, not the lowest load, because load counts
+  programs that wait for the disk. What is on its way to a Mac counts too, so a burst spreads
+  out. The ready check runs on the winner only, if the last one is over an hour old. After
+  that it is as if the agent had named the Mac.
 - **A create carries who started whom** (`SessionOrigin::Dispatched::chain`). The receiving
   Mac writes its own name for the sender's Mac into it (`session::chain_from`). It is shown
   and logged; the limits count on each Mac by itself.

@@ -29,6 +29,12 @@ Changes on `master` awaiting the next tagged release.
   the Mac and warns about commits and files that aren't pushed, because the new session
   doesn't have them. If that Mac can't take it, nothing starts, there or elsewhere.
 
+- **Or Allele chooses the Mac** (DEV-2200). With `auto` as the `machine`, a session starts on
+  the Mac with the least busy processor that has the project. A Mac with less than 50 GB of
+  disk free is used only if no other can take it, and never below 10 GB. If the project has a
+  ready check, it must pass there. The answer says why that Mac was chosen, and so does the
+  tooltip of a session on a paired Mac.
+
 ### Changed
 - **What you do on a paired Mac from here counts as you, not as an agent** (DEV-1194). A
   session you start there is an ordinary one: no "dispatched by an agent", no text added to

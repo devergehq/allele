@@ -11,6 +11,8 @@
 //!
 //! **A start that fails never moves to another Mac**, and a create that got no
 //! answer isn't sent again: the session may be there.
+//!
+//! [`super::auto`] comes through here too, once it has chosen a Mac.
 
 use std::future::Future;
 use std::path::PathBuf;
@@ -19,10 +21,11 @@ use std::time::Duration;
 
 use gpui::{App, AsyncApp};
 
+use super::auto::{self, Mac};
 use super::{app, route, Offer};
 use crate::app_services::AppServices;
 use crate::dispatch::create::find_session;
-use crate::dispatch::protocol::{CreateRequest, ErrorCode, Machine, Request, Response};
+use crate::dispatch::protocol::{AskedBy, CreateRequest, ErrorCode, Machine, Request, Response};
 use crate::git::NotPushed;
 use crate::remote::follow::CallError;
 use crate::remote::peers::TrustedPeer;
@@ -37,12 +40,19 @@ const GIT_LIMIT: Duration = Duration::from_secs(3);
 const FILES_NAMED: usize = 5;
 
 /// A session to start on `peer`.
-struct Order {
-    remote: RemoteService,
-    peer: TrustedPeer,
-    project: ProjectIdentity,
+pub(super) struct Order {
+    pub(super) peer: TrustedPeer,
+    pub(super) job: Job,
+    /// Why Allele chose that Mac. `None` when the agent named it.
+    pub(super) why: Option<String>,
+}
+
+/// What to start, wherever that is.
+pub(super) struct Job {
+    pub(super) project: ProjectIdentity,
     /// Where the caller works on that project here.
     folder: Option<PathBuf>,
+    /// As asked for, with who asked.
     request: CreateRequest,
 }
 
@@ -57,8 +67,12 @@ pub(super) fn forward(
     let Some(wanted) = wanted.filter(|m| !m.is_empty()) else {
         return false;
     };
-    let order = match cx.update(|cx| order(request, wanted, cx)) {
-        Ok(Some(order)) => order,
+    if wanted.eq_ignore_ascii_case(auto::AUTO) {
+        auto::forward(request.clone(), reply.clone(), cx);
+        return true;
+    }
+    let (remote, order) = match cx.update(|cx| order(request, wanted, cx)) {
+        Ok(Some(found)) => found,
         Ok(None) => return false,
         Err(message) => {
             let _ = reply.send(error(ErrorCode::BadRequest, message));
@@ -67,7 +81,7 @@ pub(super) fn forward(
     };
     let reply = reply.clone();
     cx.spawn(async move |cx| {
-        let (remote, id) = (order.remote.clone(), order.peer.id);
+        let id = order.peer.id;
         let answer = carry_out(order, |op| route::ask(&remote, id, op), cx).await;
         // A client that hung up is normal, not an error.
         let _ = reply.send(answer);
@@ -76,17 +90,20 @@ pub(super) fn forward(
     true
 }
 
-async fn carry_out<F>(order: Order, ask: impl Fn(Request) -> F, cx: &mut AsyncApp) -> Response
+pub(super) async fn carry_out<F>(
+    order: Order,
+    ask: impl Fn(Request) -> F,
+    cx: &mut AsyncApp,
+) -> Response
 where
     F: Future<Output = Result<Response, CallError>>,
 {
-    let Order {
-        peer,
+    let Order { peer, job, why } = order;
+    let Job {
         project,
         folder,
         request,
-        ..
-    } = order;
+    } = job;
     let background = cx.background_executor().clone();
     let git = folder.map(|f| background.spawn(async move { crate::git::not_pushed(&f) }));
     let (machine, id) = (peer.machine_name, peer.id);
@@ -97,6 +114,7 @@ where
     );
     let mut answer = start(&machine, project, request, ask).await;
     if let Response::Created { session } = &mut answer {
+        session.chosen_because = why;
         if let Some(git) = git {
             let known = app::within(git, background.timer(GIT_LIMIT)).await;
             session.missing_there = missing_there(&machine, known.flatten());
@@ -114,7 +132,11 @@ where
 }
 
 /// Find the Mac, the project and the caller. `None` when `wanted` is this Mac.
-fn order(request: &CreateRequest, wanted: &str, cx: &mut App) -> Result<Option<Order>, String> {
+fn order(
+    request: &CreateRequest,
+    wanted: &str,
+    cx: &mut App,
+) -> Result<Option<(RemoteService, Order)>, String> {
     let Some(services) = cx.try_global::<AppServices>() else {
         return Err("Allele is still starting; try again shortly".into());
     };
@@ -123,6 +145,16 @@ fn order(request: &CreateRequest, wanted: &str, cx: &mut App) -> Result<Option<O
     let Some(peer) = named(wanted, own_name.as_deref(), &remote.paired())? else {
         return Ok(None);
     };
+    let order = Order {
+        peer,
+        job: job(request, cx),
+        why: None,
+    };
+    Ok(Some((remote, order)))
+}
+
+/// Find the project and the caller.
+pub(super) fn job(request: &CreateRequest, cx: &mut App) -> Job {
     let (mut request, caller) = (request.clone(), request.caller_session_id.clone());
     request.chain.clear();
     let (project, folder) = here(&request.project, caller.as_deref(), &mut request.chain, cx);
@@ -133,13 +165,11 @@ fn order(request: &CreateRequest, wanted: &str, cx: &mut App) -> Result<Option<O
             machine: None,
         });
     }
-    Ok(Some(Order {
-        remote,
-        peer,
+    Job {
         project,
         folder,
         request,
-    }))
+    }
 }
 
 /// What the project is, and where the caller works on it: in its own folder if
@@ -200,13 +230,6 @@ fn named(
 ) -> Result<Option<TrustedPeer>, String> {
     if let Some(peer) = peers.iter().find(|p| p.id.to_string() == wanted) {
         return Ok(Some(peer.clone()));
-    }
-    if wanted.eq_ignore_ascii_case("auto") {
-        return Err(
-            "Allele can't choose the Mac itself yet; name one, or leave `machine` out \
-                    to start on this one"
-                .into(),
-        );
     }
     let same = |name: &str| name.trim().to_lowercase() == wanted.to_lowercase();
     let here = own_name.is_some_and(same);
@@ -283,6 +306,7 @@ where
             session.machine = Some(machine.to_string());
             session.reply_to = None;
             session.missing_there = None;
+            session.chosen_because = None;
             Response::Created { session }
         }
         Err(e @ (CallError::Dropped | CallError::TimedOut)) => error(
@@ -358,7 +382,7 @@ fn missing_there(machine: &str, work: Option<NotPushed>) -> Option<String> {
     })
 }
 
-/// Answer `machines_list`: this Mac and each paired one, all asked at once.
+/// Answer `machines_list`: this Mac and each paired one.
 pub(super) fn list(
     wanted: String,
     caller: Option<String>,
@@ -366,35 +390,65 @@ pub(super) fn list(
     cx: &mut AsyncApp,
 ) {
     cx.spawn(async move |cx| {
-        let (project, remote) = cx.update(|cx| {
-            let (project, _) = here(&wanted, caller.as_deref(), &mut Vec::new(), cx);
-            let remote = cx.try_global::<AppServices>().map(|s| s.remote.clone());
-            (project, remote)
-        });
-        let asked: Vec<_> = remote
-            .iter()
-            .flat_map(|remote| remote.paired().into_iter().map(move |peer| (remote, peer)))
-            .map(|(remote, peer)| {
-                let project = project.clone();
-                let answer = route::ask(remote, peer.id, Request::RunnerOffer { project });
-                (peer, cx.background_executor().spawn(answer))
-            })
-            .collect();
-        let own_name = remote.as_ref().and_then(RemoteService::own_name);
-        let own = app::offer(&project, None, cx).await;
-        let mut machines = vec![Machine {
-            name: own_name.unwrap_or_else(|| "this Mac".into()),
-            this_mac: true,
-            refusal: own.refusal.clone(),
-            offer: Some(Box::new(own)),
-            ..Machine::default()
-        }];
-        for (peer, answer) in asked {
-            machines.push(machine(peer, answer.await));
-        }
+        let (project, _) = cx.update(|cx| here(&wanted, caller.as_deref(), &mut Vec::new(), cx));
+        let macs = survey(&project, caller.as_deref(), cx).await;
+        let machines = macs.into_iter().map(|mac| mac.machine).collect();
         let _ = reply.send(Response::Machines { machines });
     })
     .detach();
+}
+
+/// Would this Mac and each paired one take a session of `project` for `caller`?
+/// This one is first. All are asked at once.
+pub(super) async fn survey(
+    project: &ProjectIdentity,
+    caller: Option<&str>,
+    cx: &mut AsyncApp,
+) -> Vec<Mac> {
+    let (remote, too_deep) = cx.update(|cx| {
+        let remote = cx.try_global::<AppServices>().map(|s| s.remote.clone());
+        (remote, too_deep(caller, cx))
+    });
+    let asked: Vec<_> = remote
+        .iter()
+        .flat_map(|remote| remote.paired().into_iter().map(move |peer| (remote, peer)))
+        .map(|(remote, peer)| {
+            let project = project.clone();
+            let answer = route::ask(remote, peer.id, Request::RunnerOffer { project });
+            (peer, cx.background_executor().spawn(answer))
+        })
+        .collect();
+    let own_name = remote.as_ref().and_then(RemoteService::own_name);
+    let own = app::offer(project, Some(AskedBy::Agent), cx).await;
+    let mut macs = vec![Mac {
+        peer: None,
+        machine: Machine {
+            name: own_name.unwrap_or_else(|| "this Mac".into()),
+            this_mac: true,
+            refusal: own.refusal.clone().or(too_deep),
+            offer: Some(Box::new(own)),
+            ..Machine::default()
+        },
+    }];
+    for (peer, answer) in asked {
+        macs.push(Mac {
+            machine: machine(peer.clone(), answer.await),
+            peer: Some(peer),
+        });
+    }
+    macs
+}
+
+/// Why this Mac starts no session for `caller`, if other sessions started it.
+/// The offer doesn't know who asks, and depth counts on each Mac by itself.
+fn too_deep(caller: Option<&str>, cx: &App) -> Option<String> {
+    let windows = crate::open_windows::states(cx);
+    windows.iter().filter_map(|w| w.upgrade()).find_map(|w| {
+        let state = w.read(cx);
+        let depth = find_session(state, caller?)?.origin.depth();
+        let limit = state.user_settings.dispatch.max_depth;
+        (depth >= limit).then(|| format!("starts no sessions for agents this deep (limit {limit})"))
+    })
 }
 
 fn machine(peer: TrustedPeer, answer: Result<Response, CallError>) -> Machine {

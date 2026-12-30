@@ -87,6 +87,7 @@ impl RemoteDispatch for Script {
                     reply_to: None,
                     machine: None,
                     missing_there: None,
+                    chosen_because: None,
                 }),
             },
             _ => Response::Projects { projects: vec![] },
