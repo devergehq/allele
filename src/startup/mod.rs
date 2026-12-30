@@ -7,6 +7,7 @@
 //! already recorded as finished.
 
 pub(crate) mod actions;
+mod ended;
 pub(crate) mod pollers;
 pub(crate) mod project_remotes;
 pub(crate) mod window;
