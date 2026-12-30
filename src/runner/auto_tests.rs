@@ -188,12 +188,14 @@ fn a_session_its_mac_has_counted_is_not_counted_here() {
     let macs = [mac!("Desk")];
     let start = Instant::now();
     let first = coming.pick(&macs, start).unwrap();
-    coming.sent(first.ticket);
     let count = |asked| {
         let pick = coming.pick(&macs, asked).unwrap();
         coming.cancel(pick.ticket);
         pick.coming[0]
     };
+    let later = Instant::now() + ON_ITS_WAY * 2;
+    assert_eq!(count(later), 1, "still being checked");
+    coming.sent(first.ticket);
     assert_eq!(count(start), 1, "asked before it was sent");
     assert_eq!(count(start + ON_ITS_WAY / 2), 1, "it may not be there yet");
     assert_eq!(count(Instant::now() + ON_ITS_WAY * 2), 0);
