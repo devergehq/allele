@@ -200,6 +200,14 @@ async fn confirmed(
                     }),
                 };
             }
+            Ok(Some(observed)) if observed.status == SessionStatus::Done => {
+                let shown = update_in_main_window(this, cx, |state, _window, cx| {
+                    last_words(asked_by, || {
+                        crate::dispatch::pty::last_lines(state, &started.session_id, LAST_LINES, cx)
+                    })
+                });
+                return ended(&started, &shown.unwrap_or_default());
+            }
             // The session vanished — closed by a human mid-create, most
             // likely. Report rather than spin to the deadline.
             Ok(None) => {
@@ -235,6 +243,34 @@ async fn confirmed(
             SUBMIT_RETRIES_MS.len() + 1,
         ),
     )
+}
+
+/// How many lines of the terminal say why an agent ended.
+const LAST_LINES: usize = 5;
+
+/// What the terminal showed, for an agent on this Mac. One on a paired Mac isn't
+/// given it: what stands there can be private, and it need not see this Mac's
+/// screens to know that the session ended.
+fn last_words(asked_by: Option<AskedBy>, read: impl FnOnce() -> Vec<String>) -> Vec<String> {
+    if asked_by.is_none() {
+        read()
+    } else {
+        Vec::new()
+    }
+}
+
+/// The agent's process ended before it was seen to take its prompt (DEV-2211).
+fn ended(started: &Started, shown: &[String]) -> Response {
+    let mut message = format!(
+        "session {} started as \u{201c}{}\u{201d}, but its agent ended before Allele saw it take \
+         its prompt. The session is still in the sidebar, as done. Nothing runs in it, so discard \
+         it before you create another",
+        started.session_id, started.name
+    );
+    if !shown.is_empty() {
+        message += &format!(". Its terminal last showed:\n{}", shown.join("\n"));
+    }
+    error(ErrorCode::AgentExited, message)
 }
 
 /// How long a person's create waits for its session. A pull and a clone can be
@@ -1112,7 +1148,7 @@ mod tests {
     /// Ask what a person hears about `new`, whose folder is being made. `then`
     /// is what becomes of it a second later.
     fn heard_about(
-        by: AskedBy,
+        by: impl Into<Option<AskedBy>>,
         then: impl FnOnce(&mut AppState),
         cx: &mut TestAppContext,
     ) -> (Response, Duration) {
@@ -1130,6 +1166,7 @@ mod tests {
             let origins = &mut state.pending_dispatch_origins;
             origins.insert("new".into(), SessionOrigin::Human);
         });
+        let by = by.into();
         let answer = std::rc::Rc::new(std::cell::RefCell::new(None));
         let slot = answer.clone();
         fx.update(cx, |_state, _w, cx| {
@@ -1140,7 +1177,7 @@ mod tests {
                     project: "alpha".into(),
                     claimed_status: SessionStatus::Suspended,
                 };
-                *slot.borrow_mut() = Some(confirmed(started, Some(by), &this, cx).await);
+                *slot.borrow_mut() = Some(confirmed(started, by, &this, cx).await);
             })
             .detach();
         });
@@ -1186,6 +1223,60 @@ mod tests {
             matches!(&answer, Response::Created { session } if session.session_id == "new"),
             "{answer:?}"
         );
+    }
+
+    /// It said that the session was alive, after two minutes (DEV-2211).
+    #[gpui::test]
+    fn an_agent_that_ended_is_reported_at_once(cx: &mut TestAppContext) {
+        for by in [None, Some(AskedBy::Agent)] {
+            let (answer, waited) = heard_about(
+                by,
+                |state| {
+                    let now = std::time::SystemTime::now();
+                    let project = &mut state.projects[0];
+                    project.loading_sessions.clear();
+                    let mut session = Session::suspended_from_persisted(
+                        "new".into(),
+                        "Fix it".into(),
+                        now,
+                        now,
+                        Duration::ZERO,
+                        None,
+                        crate::session::Orchestration::Full,
+                    );
+                    session.status = SessionStatus::Done;
+                    project.sessions.push(session);
+                },
+                cx,
+            );
+            assert!(waited <= Duration::from_secs(2), "{waited:?}");
+            let Response::Error { code, message } = answer else {
+                panic!("{answer:?}");
+            };
+            assert_eq!(code, ErrorCode::AgentExited);
+            assert!(message.contains("session new started as"), "{message}");
+        }
+    }
+
+    #[test]
+    fn only_an_agent_on_this_mac_reads_the_terminal() {
+        let read = || vec!["No, exit".to_string()];
+        assert_eq!(last_words(None, read), ["No, exit"]);
+        for by in [AskedBy::Agent, AskedBy::Person] {
+            assert!(last_words(Some(by), read).is_empty(), "{by:?}");
+        }
+        let started = Started {
+            session_id: "s1".into(),
+            name: "Worker".into(),
+            project: "app".into(),
+            claimed_status: SessionStatus::Suspended,
+        };
+        let says = |shown: &[String]| match ended(&started, shown) {
+            Response::Error { message, .. } => message,
+            other => panic!("{other:?}"),
+        };
+        assert!(says(&read()).ends_with("last showed:\nNo, exit"));
+        assert!(!says(&[]).contains("terminal"));
     }
 
     /// The banner is about another session by then.

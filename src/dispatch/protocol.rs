@@ -541,6 +541,10 @@ pub enum ErrorCode {
     /// `sessions_create`: the named Mac answered that it takes no session now
     /// (DEV-2199). Nothing was started, there or on another Mac.
     MachineRefused,
+    /// `sessions_create`: the session started, but its agent's process ended
+    /// before it was seen to take its prompt (DEV-2211). The session is there,
+    /// as done.
+    AgentExited,
 }
 
 /// The answer to any op naming a session Allele has no record of.

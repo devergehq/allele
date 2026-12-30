@@ -39,6 +39,20 @@ pub(super) fn submit(state: &AppState, session_id: &str, cx: &Context<AppState>)
     })
 }
 
+/// The last lines on the session's screen, also after its process ended.
+pub(super) fn last_lines(
+    state: &AppState,
+    session_id: &str,
+    most: usize,
+    cx: &Context<AppState>,
+) -> Vec<String> {
+    let mut lines = Vec::new();
+    with_terminal(state, session_id, cx, |t| {
+        lines = crate::terminal::last_lines::last_lines(&t.term.lock(), most);
+    });
+    lines
+}
+
 /// Press Escape — stop whatever the agent is currently doing.
 pub(crate) fn interrupt(state: &AppState, session_id: &str, cx: &Context<AppState>) -> bool {
     with_terminal(state, session_id, cx, |t| {

@@ -324,6 +324,9 @@ pub enum ErrorCode {
     /// `sessions_create`: the named Mac answered that it takes no session now.
     /// Nothing was started, there or on another Mac.
     MachineRefused,
+    /// `sessions_create`: the session started, but its agent's process ended
+    /// before it was seen to take its prompt. The session is there, as done.
+    AgentExited,
     #[serde(other)]
     Unknown,
 }

@@ -17,13 +17,19 @@
 //!   so a crash mid-write can't corrupt the file.
 //! - Non-fatal: any failure is logged to stderr and swallowed — clone
 //!   creation is not blocked by trust stamping.
-//! - TOCTOU race with Claude Code's own writes is accepted. Worst case
-//!   the user sees the trust prompt once, which is current behaviour.
+//! - Allele's own writes take turns ([`WRITING`]). Two at once would each
+//!   write back what they read, and one entry would be lost (DEV-2211).
+//! - TOCTOU race with Claude Code's own writes is accepted. Worst case is a
+//!   lost entry, so Claude Code asks about trust at the next start.
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 use serde_json::{json, Map, Value};
+
+/// Held from reading `~/.claude.json` until it is written back.
+static WRITING: Mutex<()> = Mutex::new(());
 
 /// Resolve the path to `~/.claude.json`.
 fn claude_json_path() -> anyhow::Result<PathBuf> {
@@ -124,11 +130,15 @@ fn canonical_key(path: &Path) -> anyhow::Result<String> {
 /// continue, never propagate as fatal.
 pub fn trust_workspace(path: &Path) -> anyhow::Result<()> {
     let target = claude_json_path()?;
-    let key = canonical_key(path)?;
-    let mut root = load_claude_json(&target)?;
-    stamp_trust(&mut root, &key)?;
-    atomic_write(&target, &root)?;
-    Ok(())
+    trust_in(&target, &canonical_key(path)?)
+}
+
+/// [`trust_workspace`] against the file at `target`.
+fn trust_in(target: &Path, key: &str) -> anyhow::Result<()> {
+    let _turn = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut root = load_claude_json(target)?;
+    stamp_trust(&mut root, key)?;
+    atomic_write(target, &root)
 }
 
 /// Move each `projects.<old>` entry to `projects.<new>`, for session folders
@@ -185,6 +195,7 @@ pub(crate) fn rekey_in(target: &Path, moves: &[(String, String)]) -> anyhow::Res
     if moves.is_empty() || !target.exists() {
         return Ok(0);
     }
+    let _turn = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
     let mut root = load_claude_json(target)?;
     let moved = rekey_projects(&mut root, moves)?;
     if moved > 0 {
@@ -217,6 +228,29 @@ mod tests {
         atomic_write(&target, &root).unwrap();
         let raw = fs::read_to_string(&target).unwrap();
         serde_json::from_str(&raw).unwrap()
+    }
+
+    #[test]
+    fn folders_trusted_at_the_same_moment_all_keep_their_entry() {
+        let tmp = TempDir::new().unwrap();
+        let target = tmp.path().join(".claude.json");
+        let keys: Vec<String> = (0..16).map(|n| format!("/folder/{n}")).collect();
+        let together = std::sync::Barrier::new(keys.len());
+        std::thread::scope(|scope| {
+            for key in &keys {
+                scope.spawn(|| {
+                    together.wait();
+                    trust_in(&target, key).unwrap();
+                });
+            }
+        });
+        let root = load_claude_json(&target).unwrap();
+        for key in &keys {
+            assert_eq!(
+                root["projects"][key]["hasTrustDialogAccepted"], true,
+                "{key}"
+            );
+        }
     }
 
     #[test]

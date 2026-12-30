@@ -334,7 +334,7 @@ where
 /// start.
 fn is_there(code: ErrorCode) -> Option<bool> {
     match code {
-        ErrorCode::PromptDeliveryUnconfirmed => Some(true),
+        ErrorCode::PromptDeliveryUnconfirmed | ErrorCode::AgentExited => Some(true),
         ErrorCode::ProjectNotRegistered
         | ErrorCode::SourcePathMissing
         | ErrorCode::WorktreeDirty
