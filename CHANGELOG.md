@@ -24,8 +24,15 @@ Changes on `master` awaiting the next tagged release.
   the Plan tab stops appearing.
 
 ### Changed
+- **A session on another Mac has a Discard button on its row** (DEV-2204), as one on this Mac
+  has. It asks under the row, and says that the session folder goes. It said "workspace",
+  which now means the thing that holds your projects.
 - **The alert about a flood of permission checks says what to do** (DEV-2076): if it lasts
   more than ten minutes, save your work and restart the Mac.
+
+### Fixed
+- **Clicking away closes the right-click menu of a session on another Mac** (DEV-2203), as it
+  does for a session on this one. The file menu in the Reader tab closes the same way.
 
 ## [0.30.0] - 2026-12-30
 
