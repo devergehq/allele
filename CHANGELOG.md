@@ -17,6 +17,10 @@ Changes on `master` awaiting the next tagged release.
 - **The alert about a flood of permission checks says what to do** (DEV-2076): if it lasts
   more than ten minutes, save your work and restart the Mac.
 
+### Fixed
+- **The lines that stand for folded work can be selected and copied** (DEV-2197), such as
+  "12 reads, 3 searches" and "Worked 12m · 3 calls". A drag over them no longer opens them.
+
 ## [0.30.0] - 2026-12-30
 
 ### Added

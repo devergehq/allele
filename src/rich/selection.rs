@@ -706,7 +706,7 @@ mod tests {
 
     use super::word_at;
     use crate::rich::{RichView, RichViewEvent};
-    use crate::stream::{Prompt, RichEvent, ToolOutput};
+    use crate::stream::{Prompt, RichEvent, Said, ToolOutput};
 
     fn text(text: &str) -> RichEvent {
         RichEvent::TextBlock {
@@ -924,6 +924,60 @@ mod tests {
         let (from, to) = (at(&view, cx, "wrong"), at(&view, cx, "ly"));
         drag(cx, from, to);
         assert_eq!(copy(cx), "wrong\nbad");
+    }
+
+    #[gpui::test]
+    fn the_lines_that_stand_for_folded_work_can_be_selected(cx: &mut TestAppContext) {
+        let read = |n: usize| RichEvent::ToolUse {
+            tool_use_id: n.to_string(),
+            tool_name: "Read".into(),
+            input: serde_json::json!({ "file_path": format!("/w/loaf{n}.rs") }),
+            parent_agent_id: None,
+        };
+        let said = |text: &str, said| RichEvent::TextBlock {
+            text: text.into(),
+            said,
+            parent_agent_id: None,
+        };
+        // Still going on, it is a line of calls. With the reply it is work done.
+        let calls = vec![said("Before", Said::Reply), read(1), read(2)];
+        let mut done = calls.clone();
+        done.push(said("After", Said::Reply));
+        for (events, line) in [(calls, "2 reads"), (done, "Worked · 2 calls")] {
+            let (view, cx) = show(cx, 400.0, events);
+            let shown = |view: &Entity<RichView>, cx: &mut VisualTestContext| {
+                view.read_with(cx, |view, _| view.selection.0.borrow().painted.len())
+            };
+            let closed = shown(&view, cx);
+            let from = at(&view, cx, line);
+            let to = from + point(px(200.0), px(0.0));
+            drag(cx, from, to);
+            cx.run_until_parked();
+            let copied = copy(cx);
+            assert!(copied.starts_with(&line[..7]), "{copied}");
+            assert_eq!(shown(&view, cx), closed, "a drag leaves {line:?} closed");
+
+            // From the words above it, the line comes along.
+            let above = at(&view, cx, "Before");
+            drag(cx, above, to);
+            let copied = copy(cx);
+            assert!(
+                copied.starts_with(&format!("Before\n\n{}", &line[..7])),
+                "{copied}"
+            );
+
+            for open in [true, false] {
+                let on = at(&view, cx, line);
+                cx.simulate_click(on, Modifiers::default());
+                cx.run_until_parked();
+                let shown = shown(&view, cx);
+                assert_eq!(
+                    shown > closed,
+                    open,
+                    "{shown} of {closed}, {line:?} at {on:?}"
+                );
+            }
+        }
     }
 
     #[gpui::test]

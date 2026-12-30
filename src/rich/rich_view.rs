@@ -879,7 +879,8 @@ impl RichView {
             if id == Some(start) {
                 let header = render_worked(start, worked, open, font_size, cx);
                 if !open {
-                    return framed(font_size, header).into_any_element();
+                    let line = framed(font_size, header).into_any_element();
+                    return selection::in_block(&self.selection, start, line);
                 }
                 work_header = Some(header);
             }
@@ -911,7 +912,8 @@ impl RichView {
                 let header = render_rail(start_id, &summary, count, open, font_size, cx);
                 if !open {
                     let headers = div().children(work_header).child(header);
-                    return framed(font_size, headers).into_any_element();
+                    let line = framed(font_size, headers).into_any_element();
+                    return selection::in_block(&self.selection, start_id, line);
                 }
                 rail_header = Some(header);
             }
@@ -1362,21 +1364,22 @@ fn render_worked(
         .text_color(theme().text_secondary)
         .hover(|s| s.text_color(theme().text_primary))
         .child(chevron(!open))
-        .child(worked.line())
+        .child(selection::text(worked.line()))
         .children((worked.failed > 0).then(|| {
             div()
                 .text_color(theme().danger)
-                .child(format!("· {} failed", worked.failed))
+                .child(selection::text(format!("· {} failed", worked.failed)))
         }))
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |this, _event, _window, cx| {
-                if !this.open_work.remove(&start) {
-                    this.open_work.insert(start);
-                }
-                cx.notify();
-            }),
-        )
+        .on_click(cx.listener(move |this, _event, _window, cx| {
+            // A drag that ends on the line selects it.
+            if this.selection.any() {
+                return;
+            }
+            if !this.open_work.remove(&start) {
+                this.open_work.insert(start);
+            }
+            cx.notify();
+        }))
 }
 
 /// The collapsed routine rail: one line standing in for a run of low-signal
@@ -1416,24 +1419,25 @@ fn render_rail(
                 .overflow_hidden()
                 .text_color(theme().text_faint)
                 .text_size(px(font_size - 2.0))
-                .child(summary.to_string()),
+                .child(selection::text(summary.to_string())),
         )
         .child(
             div()
                 .flex_shrink_0()
                 .text_color(with_alpha(theme().text_faint, 0.6))
                 .text_size(px(font_size - 3.0))
-                .child(format!("({count} calls)")),
+                .child(selection::text(format!("({count} calls)"))),
         )
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |this, _event, _window, cx| {
-                if !this.expanded_rails.remove(&start_id) {
-                    this.expanded_rails.insert(start_id);
-                }
-                cx.notify();
-            }),
-        )
+        .on_click(cx.listener(move |this, _event, _window, cx| {
+            // A drag that ends on the line selects it.
+            if this.selection.any() {
+                return;
+            }
+            if !this.expanded_rails.remove(&start_id) {
+                this.expanded_rails.insert(start_id);
+            }
+            cx.notify();
+        }))
 }
 
 // ── Navigation strip (DEV-31) ─────────────────────────────────────
