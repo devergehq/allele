@@ -182,6 +182,5 @@ fn answer_of(machine: &str, result: Result<Response, CallError>) -> Response {
     }
 }
 
-#[cfg(test)]
 #[path = "route_tests.rs"]
 mod tests;

@@ -182,7 +182,11 @@ fn localise(op: Request) -> Request {
 }
 
 /// A prompt from a paired Mac's agent, with that Mac in its first line.
-fn signed(op: Request, by: Option<AskedBy>, peer: impl FnOnce() -> Option<TrustedPeer>) -> Request {
+fn signed(
+    op: Request,
+    by: Option<AskedBy>,
+    peer: impl FnOnce() -> Option<crate::remote::peers::TrustedPeer>,
+) -> Request {
     match (op, by) {
         (Request::SessionsPrompt { session_id, prompt }, Some(AskedBy::Agent)) => {
             let mac = peer().map_or_else(String::new, |p| p.machine_name);
