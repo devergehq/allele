@@ -27,6 +27,8 @@ pub use adapter::*;
 pub use ledger::*;
 #[allow(unused_imports)]
 pub use parser::*;
-pub(crate) use prompt::{on_paired_mac, CARRY_ON, DISPATCH_LINE, NO_REPLY_LINE};
+pub(crate) use prompt::{
+    added_on_paired_mac, on_paired_mac, CARRY_ON, DISPATCH_LINE, NO_REPLY_LINE,
+};
 pub use prompt::{unwrapped, Prompt, Sender};
 pub use tool_output::{Picture, ToolOutput, ToolPicture};

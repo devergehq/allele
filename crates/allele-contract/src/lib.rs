@@ -318,6 +318,9 @@ pub enum ErrorCode {
     /// The session is on a paired Mac that didn't answer. It may well be
     /// there, and may have done what was asked: never take this as gone.
     MachineUnreachable,
+    /// A paired Mac listed the session and no longer does: it was archived or
+    /// moved there, or its workspace is closed. Its work may still be there.
+    SessionNotListed,
     #[serde(other)]
     Unknown,
 }

@@ -586,7 +586,7 @@ async fn the_control_queue_hands_requests_to_the_socket_drain_unchanged() {
             code: ErrorCode::CapacityExceeded,
             message: "full".into(),
         });
-        (req.request, req.asked_by)
+        (req.request, req.origin)
     });
     let queue = ControlQueue::new(tx);
     let answer = queue.call(create(None), Some(AskedBy::Person)).await;
@@ -597,7 +597,8 @@ async fn the_control_queue_hands_requests_to_the_socket_drain_unchanged() {
             message: "full".into()
         }
     );
-    assert_eq!(drain.join().unwrap(), (create(None), Some(AskedBy::Person)));
+    let origin = crate::dispatch::server::Origin::PairedMac(Some(AskedBy::Person));
+    assert_eq!(drain.join().unwrap(), (create(None), origin));
 }
 
 /// A dispatcher whose drain is gone answers rather than hangs.

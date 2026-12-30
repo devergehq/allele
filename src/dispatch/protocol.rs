@@ -482,6 +482,9 @@ pub enum ErrorCode {
     /// be there, and may have done what was asked, so this is never
     /// `session_not_found`.
     MachineUnreachable,
+    /// A paired Mac listed the session and no longer does (DEV-2193): archived
+    /// or moved there, or its window is closed. Its work may still be there.
+    SessionNotListed,
 }
 
 /// The answer to any op naming a session Allele has no record of.

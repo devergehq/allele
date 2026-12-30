@@ -86,6 +86,13 @@ pub(crate) fn on_paired_mac(prompt: &str, mac: &str) -> String {
     }
 }
 
+/// How many characters [`on_paired_mac`] adds to `prompt` at most: the name it
+/// writes is the other Mac's to choose.
+pub(crate) fn added_on_paired_mac(prompt: &str) -> usize {
+    let longest = on_paired_mac(prompt, &"m".repeat(MAC_NAME_MAX));
+    longest.chars().count() - prompt.chars().count()
+}
+
 /// How the block above a dispatched session's first prompt begins, with an
 /// address to reply to and without one (`dispatch::address`). An empty line
 /// ends the block.

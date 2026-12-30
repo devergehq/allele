@@ -47,7 +47,7 @@ use super::screen::{Attachments, Handled, ScreenSource};
 use super::transport::{PeerConnection, PeerId, PeerStream};
 use super::wire::{self, write_frame, Frame, StreamRefusal, MAX_PEER_FRAME, PROTOCOL_VERSION};
 use crate::dispatch::protocol::{AskedBy, ErrorCode, Request, Response};
-use crate::dispatch::server::{forward, ControlRequest};
+use crate::dispatch::server::{forward, ControlRequest, Origin};
 use crate::project_adds::{AddUpdate, Asked, ProjectAdds};
 use crate::ready::ReadyChecks;
 use crate::status_feed::StatusFeed;
@@ -226,7 +226,7 @@ impl RemoteDispatch for ControlQueue {
     /// at most [`MAX_IN_FLIGHT`] and [`MAX_OFFERS`] threads per connection.
     async fn call(&self, op: Request, by: Option<AskedBy>) -> Response {
         let tx = self.tx.clone();
-        tokio::task::spawn_blocking(move || forward(op, None, by, &tx))
+        tokio::task::spawn_blocking(move || forward(op, None, Origin::PairedMac(by), &tx))
             .await
             .unwrap_or_else(|_| internal("Allele did not answer"))
     }

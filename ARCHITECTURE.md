@@ -507,8 +507,12 @@ nothing on `control.sock` can claim to be a person.
   from, with its own name for that Mac (`stream::on_paired_mac`).
 - **One way leads from an agent here to a paired Mac** (DEV-2193): `runner::route`, which
   only the drain may take, and only for a request made on this Mac. So nothing is passed on
-  to a third one. A Mac that doesn't answer is `machine_unreachable`, never
-  `session_not_found`, or a dispatcher would start a second worker.
+  to a third one. Where a request was made comes from the side that received it
+  (`dispatch::server::Origin`), because an older Allele doesn't say who asked. A Mac that
+  doesn't answer is `machine_unreachable`, and a session that its Mac listed and no longer
+  does is `session_not_listed`: archived or moved there, or in a window that was closed.
+  Neither is ever `session_not_found`, or a dispatcher would start a second worker. What
+  was listed is remembered until this Allele restarts.
 - An agent there can't add a project, whatever the grant (§7.9).
 - A person's session is parked in `pending_dispatch_origins` as `Human`. That
   keeps the keyboard and the selection of whoever is at this Mac where they are.

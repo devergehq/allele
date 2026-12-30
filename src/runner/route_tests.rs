@@ -4,6 +4,7 @@
 use std::time::Duration;
 
 use super::*;
+use crate::dispatch::protocol::AskedBy;
 use crate::remote::peers::TrustedPeer;
 use crate::remote::LocalIdentity;
 use crate::status_feed::model::StatusSnapshot;
@@ -41,7 +42,7 @@ fn a_listed_session_names_its_mac() {
     let mut host = RemoteHostState::new();
     let now = UNIX_EPOCH + Duration::from_secs(40);
     host.apply_snapshot(snapshot(vec![session("s", FeedStatus::Running)]), now);
-    let entry = entries("Desk", &host, now).remove(0);
+    let entry = entries("Desk", &host, RemoteHostState::sessions, now).remove(0);
     assert_eq!(entry.machine.as_deref(), Some("Desk"));
     assert_eq!((entry.session_id.as_str(), entry.unreachable), ("s", false));
     assert_eq!(entry.state, allele_contract::State::Running);
@@ -49,7 +50,7 @@ fn a_listed_session_names_its_mac() {
     assert_eq!(entry.reply_to, None);
 
     host.connection_lost(now);
-    let entry = entries("Desk", &host, now).remove(0);
+    let entry = entries("Desk", &host, RemoteHostState::sessions, now).remove(0);
     assert!(entry.unreachable);
     assert_eq!(
         entry.state,
@@ -64,8 +65,13 @@ fn a_mac_that_answers_comes_before_one_that_is_gone() {
     let gone = paired(&remote, "Old", vec![session("s", FeedStatus::Idle)]);
     let here = paired(&remote, "Desk", vec![session("s", FeedStatus::Running)]);
     remote.hosts().lost(gone);
-    assert_eq!(find("s", all(&remote)).unwrap().0, here);
-    assert!(find("other", all(&remote)).is_none());
+    assert_eq!(
+        find("s", on_macs(&remote, RemoteHostState::sessions))
+            .unwrap()
+            .0,
+        here
+    );
+    assert!(find("other", on_macs(&remote, RemoteHostState::sessions)).is_none());
 }
 
 fn code_and_text(answer: Response) -> (ErrorCode, String) {
@@ -116,14 +122,17 @@ fn only_this_macs_own_agents_are_led_to_another(cx: &mut gpui::TestAppContext) {
     };
     let mut app = cx.to_async();
 
-    for by in [AskedBy::Agent, AskedBy::Person] {
-        assert!(!forward(&status("s"), Some(by), &reply, &mut app));
+    // An older Allele doesn't say who asked.
+    for by in [Some(AskedBy::Agent), Some(AskedBy::Person), None] {
+        let there = Origin::PairedMac(by);
+        assert!(!forward(&status("s"), there, &reply, &mut app));
     }
-    assert!(!forward(&status("unknown"), None, &reply, &mut app));
-    assert!(!forward(&Request::SessionsList, None, &reply, &mut app));
+    let here = Origin::ThisMac;
+    assert!(!forward(&status("unknown"), here, &reply, &mut app));
+    assert!(!forward(&Request::SessionsList, here, &reply, &mut app));
     assert!(answer.try_recv().is_err());
 
-    assert!(forward(&status("s"), None, &reply, &mut app));
+    assert!(forward(&status("s"), here, &reply, &mut app));
     let Ok(Response::Status { session }) = answer.try_recv() else {
         panic!("no status");
     };
@@ -134,9 +143,74 @@ fn only_this_macs_own_agents_are_led_to_another(cx: &mut gpui::TestAppContext) {
         session_id: "s".into(),
     };
     for request in [status("s"), discard] {
-        assert!(forward(&request, None, &reply, &mut app));
+        assert!(forward(&request, here, &reply, &mut app));
         let (code, text) = code_and_text(answer.try_recv().unwrap());
         assert_eq!(code, ErrorCode::MachineUnreachable);
         assert!(text.contains("Desk"), "{text}");
     }
+}
+
+/// The line that the other Mac writes above it would hide these from its check.
+#[gpui::test]
+fn a_prompt_is_checked_before_it_is_sent(cx: &mut gpui::TestAppContext) {
+    let remote = RemoteService::offline(&Default::default());
+    paired(&remote, "Desk", vec![session("s", FeedStatus::Idle)]);
+    cx.update(|cx| cx.set_global(AppServices::with_remote(remote)));
+    let (reply, answer) = std::sync::mpsc::channel();
+    let mut app = cx.to_async();
+    let mut ask = |prompt: String| {
+        let request = Request::SessionsPrompt {
+            session_id: "s".into(),
+            prompt,
+        };
+        assert!(forward(&request, Origin::ThisMac, &reply, &mut app));
+    };
+    let max = allele_contract::PROMPT_MAX_CHARS;
+    let room = max - crate::stream::added_on_paired_mac("a");
+    for bad in ["", " /exit", "!ls", "#note", &"a".repeat(room + 1)] {
+        ask(bad.to_string());
+        let (code, text) = code_and_text(answer.try_recv().expect("refused at once"));
+        assert_eq!(code, ErrorCode::BadRequest, "{text}");
+    }
+    let longest = "a".repeat(room);
+    let there = crate::stream::on_paired_mac(&longest, &"M".repeat(500));
+    assert_eq!(there.chars().count(), max, "the other Mac takes it");
+    ask(longest);
+    // It got past the check: the refusal is now the missing connection's, and
+    // that comes from the remote service's own threads.
+    cx.executor().allow_parking();
+    let tries = (0..2_000).find_map(|_| {
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(5));
+        answer.try_recv().ok()
+    });
+    let (code, text) = code_and_text(tries.expect("an answer"));
+    assert_eq!(code, ErrorCode::MachineUnreachable, "{text}");
+}
+
+#[gpui::test]
+fn a_session_its_mac_no_longer_lists_is_never_no_such_session(cx: &mut gpui::TestAppContext) {
+    let remote = RemoteService::offline(&Default::default());
+    let desk = paired(&remote, "Desk", vec![session("s", FeedStatus::Idle)]);
+    cx.update(|cx| cx.set_global(AppServices::with_remote(remote.clone())));
+    let (reply, answer) = std::sync::mpsc::channel();
+    let mut app = cx.to_async();
+    let mut ask = || {
+        let request = Request::SessionsStatus {
+            session_id: "s".into(),
+        };
+        assert!(forward(&request, Origin::ThisMac, &reply, &mut app));
+        answer.try_recv().unwrap()
+    };
+
+    remote.hosts().snapshot(desk, snapshot(Vec::new()));
+    let (code, text) = code_and_text(ask());
+    assert_eq!(code, ErrorCode::SessionNotListed);
+    assert!(text.contains("Desk"), "{text}");
+    let (listed, unlisted) = cx.update(|cx| sessions(cx));
+    assert_eq!((listed.len(), unlisted.len()), (0, 1));
+
+    let back = vec![session("s", FeedStatus::Running)];
+    remote.hosts().snapshot(desk, snapshot(back));
+    assert!(matches!(ask(), Response::Status { .. }));
 }

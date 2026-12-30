@@ -223,17 +223,18 @@ fn spawn_control_loop(
             while let Ok(server::ControlRequest {
                 request,
                 client,
-                asked_by,
+                origin,
                 reply,
             }) = rx.try_recv()
             {
+                let asked_by = origin.asked_by();
                 // It looks in every window itself, and asks git.
                 if let protocol::Request::RunnerOffer { project } = request {
                     crate::runner::app::spawn(project, asked_by, reply, cx);
                     continue;
                 }
                 // A session on a paired Mac is that Mac's to answer for.
-                if crate::runner::route::forward(&request, asked_by, &reply, cx) {
+                if crate::runner::route::forward(&request, origin, &reply, cx) {
                     continue;
                 }
                 let route = route_of(&request);
@@ -424,7 +425,8 @@ fn spawn_control_loop(
                     None => cx.update(|cx| ext::empty_view(cx)),
                 };
                 if with_archives {
-                    view.elsewhere = cx.update(|cx| crate::runner::route::sessions(cx));
+                    (view.elsewhere, view.unlisted) =
+                        cx.update(|cx| crate::runner::route::sessions(cx));
                 }
                 hub.publish(view, std::time::Instant::now());
             }
@@ -468,7 +470,7 @@ mod tests {
             .send(server::ControlRequest {
                 request: protocol::Request::RunnerOffer { project },
                 client: None,
-                asked_by: Some(protocol::AskedBy::Agent),
+                origin: server::Origin::PairedMac(Some(protocol::AskedBy::Agent)),
                 reply,
             })
             .unwrap();

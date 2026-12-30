@@ -198,7 +198,7 @@ pub(crate) fn spawn_prompt(
 /// `#` is refused because Claude Code reads it as a slash command, bash mode
 /// or memory, none of which starts a turn Allele can confirm — and `!` runs a
 /// shell command without a permission prompt.
-pub(super) fn check_prompt(prompt: &str, max_chars: usize) -> Result<(), Response> {
+pub(crate) fn check_prompt(prompt: &str, max_chars: usize) -> Result<(), Response> {
     let refuse = |message: String| {
         Err(Response::Error {
             code: ErrorCode::BadRequest,
@@ -1641,7 +1641,7 @@ mod prompt_tests {
             tx.send(ControlRequest {
                 request,
                 client: None,
-                asked_by,
+                origin: crate::dispatch::server::Origin::PairedMac(asked_by),
                 reply,
             })
             .expect("the loop runs");
@@ -1712,7 +1712,7 @@ mod prompt_tests {
     #[gpui::test]
     fn the_control_loop_leads_to_a_paired_mac(cx: &mut TestAppContext) {
         use crate::dispatch::protocol::Request;
-        use crate::dispatch::server::ControlRequest;
+        use crate::dispatch::server::{ControlRequest, Origin};
 
         let rig = Rig::new("paired", cx);
         cx.update(|cx| crate::app_services::pair_for_test(cx, "Desk", &["by-hand", "over-there"]));
@@ -1722,12 +1722,12 @@ mod prompt_tests {
         let (_screens, screens_rx) = channel();
         let (_conversations, conversations_rx) = channel();
         cx.update(|cx| spawn_control_loop(rx, screens_rx, conversations_rx, cx));
-        let ask = |asked_by, request: Request, cx: &mut TestAppContext| {
+        let ask = |origin, request: Request, cx: &mut TestAppContext| {
             let (reply, answer) = channel();
             tx.send(ControlRequest {
                 request,
                 client: None,
-                asked_by,
+                origin,
                 reply,
             })
             .expect("the loop runs");
@@ -1740,15 +1740,18 @@ mod prompt_tests {
             Response::Status { session } => session.name,
             other => panic!("{other:?}"),
         };
-        assert_eq!(name(ask(None, status("by-hand"), cx)), "by-hand");
-        let there = ask(None, status("over-there"), cx);
+        assert_eq!(name(ask(Origin::ThisMac, status("by-hand"), cx)), "by-hand");
+        let there = ask(Origin::ThisMac, status("over-there"), cx);
         assert_eq!(name(there), "over-there on Desk");
-        let agent = Some(AskedBy::Agent);
-        let passed_on = ask(agent, status("over-there"), cx);
-        assert!(
-            matches!(passed_on, Response::Error { code, .. } if code == ErrorCode::SessionNotFound),
-            "{passed_on:?}"
-        );
+        // An older Allele doesn't say who asked.
+        let agent = Origin::PairedMac(Some(AskedBy::Agent));
+        for from in [agent, Origin::PairedMac(None)] {
+            let answer = ask(from, status("over-there"), cx);
+            assert!(
+                matches!(answer, Response::Error { code, .. } if code == ErrorCode::SessionNotFound),
+                "{answer:?}"
+            );
+        }
 
         // Tests share this hub, so another one's view can come first.
         let mut waiting = Vec::new();

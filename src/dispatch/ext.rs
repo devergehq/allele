@@ -227,7 +227,12 @@ pub(crate) fn handle(
             Ok(view) => status_of(&view, &session_id),
             Err(e) => error_line(contract::ErrorCode::Internal, &e),
         },
-        other => legacy_line(&forward(other, Some(conn.client.clone()), None, tx)),
+        other => legacy_line(&forward(
+            other,
+            Some(conn.client.clone()),
+            super::server::Origin::ThisMac,
+            tx,
+        )),
     })
 }
 
@@ -241,7 +246,8 @@ fn listed(view: &View) -> Vec<SessionEntry> {
 }
 
 /// `sessions_status` after `hello`: live first, here and then on a paired Mac,
-/// then archived, and `session_not_found` only for an id Allele never had.
+/// then archived. An id that a paired Mac listed and no longer does isn't
+/// `session_not_found`: a dispatcher starts a second worker on that answer.
 fn status_of(view: &View, session_id: &str) -> String {
     let is_it = |e: &&SessionEntry| e.session_id == session_id;
     let elsewhere = || {
@@ -252,7 +258,10 @@ fn status_of(view: &View, session_id: &str) -> String {
     match live.or_else(|| view.archived.iter().find(is_it)) {
         Some(e) if e.unreachable => legacy_line(&unreachable(e)),
         Some(e) => encode(&Reply::Status { session: e.clone() }),
-        None => legacy_line(&super::protocol::no_such_session(session_id)),
+        None => legacy_line(&match view.unlisted.iter().find(is_it) {
+            Some(e) => unlisted(e),
+            None => super::protocol::no_such_session(session_id),
+        }),
     }
 }
 
@@ -266,6 +275,20 @@ pub(crate) fn unreachable(session: &SessionEntry) -> Response {
             "{machine} isn't connected right now. When last seen, \u{201c}{}\u{201d} there was {}",
             session.name,
             state.as_str().unwrap_or("in an unknown state")
+        ),
+    }
+}
+
+/// The answer about a session that a paired Mac listed and no longer does. Its
+/// feed doesn't say why, so this doesn't either.
+pub(crate) fn unlisted(session: &SessionEntry) -> Response {
+    let machine = session.machine.as_deref().unwrap_or("a paired Mac");
+    Response::Error {
+        code: ErrorCode::SessionNotListed,
+        message: format!(
+            "\u{201c}{}\u{201d} was on {machine}, which doesn't list it any more: it was archived \
+             or moved there, or its workspace is closed. Look there before you start another",
+            session.name
         ),
     }
 }
@@ -892,6 +915,7 @@ mod tests {
             Legacy::SessionAwaitingPerson,
             Legacy::SessionNotLive,
             Legacy::MachineUnreachable,
+            Legacy::SessionNotListed,
         ] {
             let wire = serde_json::to_value(code).expect("encodes");
             let parsed: contract::ErrorCode = serde_json::from_value(wire).expect("parses");
@@ -1089,6 +1113,9 @@ mod tests {
             sessions: vec![entry("moved", None)],
             archived: vec![entry("back", None)],
             elsewhere: vec![on("moved", true), on("back", false), on("lost", true)],
+            unlisted: ["moved", "back", "lost", "gone"]
+                .map(|id| on(id, false))
+                .into(),
             ..View::default()
         };
         let ids: Vec<_> = listed(&view).into_iter().map(|e| e.session_id).collect();
@@ -1100,6 +1127,9 @@ mod tests {
         assert!(status("moved")["session"].get("machine").is_none());
         assert_eq!(status("back")["session"]["machine"], "Desk");
         assert_eq!(status("lost")["code"], "machine_unreachable");
+        let gone = status("gone");
+        assert_eq!(gone["code"], "session_not_listed");
+        assert!(gone["message"].as_str().unwrap().contains("Desk"), "{gone}");
         assert_eq!(status("never")["code"], "session_not_found");
     }
 }

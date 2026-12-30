@@ -141,7 +141,9 @@ pub(crate) fn tool_definitions() -> Value {
                  of resolving `name`, which addresses the process name rather than this one. \
                  `group` is the sidebar group the session sits in, or null. `machine` is the \
                  paired Mac it is on, absent for this one. The error machine_unreachable \
-                 means that Mac isn't connected, not that the session is gone.",
+                 means that Mac isn't connected, not that the session is gone. \
+                 session_not_listed means that Mac no longer lists it: look there before \
+                 you start another.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
