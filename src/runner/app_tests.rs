@@ -384,6 +384,7 @@ async fn sessions_that_agents_started_are_counted(cx: &mut TestAppContext) {
         by_session_id: "lead".into(),
         by_label: "Lead".into(),
         depth: 1,
+        chain: Vec::new(),
     };
     for (id, origin) in [("one", by_agent), ("two", SessionOrigin::Human)] {
         let mut session = Session::suspended_from_persisted(

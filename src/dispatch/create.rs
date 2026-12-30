@@ -194,6 +194,8 @@ async fn confirmed(
                         // not exist until the agent has booted, and by now
                         // allele has watched it consume a prompt, so it has.
                         reply_to: observed.reply_to,
+                        machine: None,
+                        missing_there: None,
                     },
                 };
             }
@@ -261,6 +263,8 @@ async fn opened(started: Started, this: &WeakEntity<AppState>, cx: &mut AsyncApp
                         project: started.project,
                         state: SessionState::from(observed.status),
                         reply_to: observed.reply_to,
+                        machine: None,
+                        missing_there: None,
                     },
                 }
             }
@@ -419,7 +423,7 @@ fn begin_with(
     let name = unique_name(state, request.name.trim());
     let (origin, prompt, sender) = match depth {
         None => own_session(&request.prompt),
-        Some(depth) => dispatched(request, depth, state),
+        Some(depth) => dispatched(request, asked_by, depth, state),
     };
 
     // The id comes back from the call that minted it (DEV-601).
@@ -594,7 +598,25 @@ fn own_session(prompt: &str) -> Start {
 }
 
 /// A session an agent asked for, at `depth`.
-fn dispatched(request: &CreateRequest, depth: u8, state: &AppState) -> Start {
+fn dispatched(
+    request: &CreateRequest,
+    asked_by: Option<AskedBy>,
+    depth: u8,
+    state: &AppState,
+) -> Start {
+    // From `control.sock` a chain is only a claim. `remote::control` has gone
+    // through a paired Mac's.
+    if let (Some(AskedBy::Agent), Some(from)) = (asked_by, request.chain.last()) {
+        let origin = SessionOrigin::Dispatched {
+            by_session_id: from.session_id.clone(),
+            by_label: from.to_string(),
+            depth,
+            chain: request.chain.clone(),
+        };
+        let prompt = address::compose_from_paired_mac(from, &request.prompt);
+        let sender = crate::stream::Sender::Session(Some(from.to_string()));
+        return (origin, Some(prompt), Some(sender));
+    }
     let caller = request
         .caller_session_id
         .as_deref()
@@ -606,6 +628,7 @@ fn dispatched(request: &CreateRequest, depth: u8, state: &AppState) -> Start {
         by_session_id: by_session_id(caller, request.caller_session_id.as_deref()),
         by_label: by_label.clone(),
         depth,
+        chain: caller.map_or_else(Vec::new, |s| s.origin.chain_through(&s.id, &s.label)),
     };
 
     // The reply address goes into the prompt rather than being left to the
@@ -659,7 +682,10 @@ fn unique_name_among(taken: &std::collections::HashSet<String>, requested: &str)
 /// The live session a caller id names. The MCP server sends the caller's
 /// Claude conversation id, which equals its Allele id only until the
 /// conversation rotates, so either is accepted.
-fn find_session<'a>(state: &'a AppState, session_id: &str) -> Option<&'a crate::session::Session> {
+pub(crate) fn find_session<'a>(
+    state: &'a AppState,
+    session_id: &str,
+) -> Option<&'a crate::session::Session> {
     state
         .projects
         .iter()
@@ -951,6 +977,8 @@ mod tests {
             caller_session_id: caller.map(str::to_string),
             caller_reply_to: None,
             group: None,
+            machine: None,
+            chain: Vec::new(),
         };
         cx.update(|cx| crate::freeze::watch::set_for_test(true, cx));
         let answer = std::rc::Rc::new(std::cell::Cell::new(None));
@@ -1161,6 +1189,8 @@ mod tests {
             caller_session_id: None,
             caller_reply_to: None,
             group: None,
+            machine: None,
+            chain: Vec::new(),
         };
         fx.update(cx, |state, _window, cx| {
             let person = Some(AskedBy::Person);
@@ -1243,6 +1273,8 @@ mod tests {
             caller_session_id: None,
             caller_reply_to: None,
             group: Some("g".repeat(200)),
+            machine: None,
+            chain: Vec::new(),
         };
         let mut refused = |by| {
             fx.update(cx, |state, window, cx| {

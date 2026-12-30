@@ -85,6 +85,8 @@ impl RemoteDispatch for Script {
                     project: req.project,
                     state: SessionState::Idle,
                     reply_to: None,
+                    machine: None,
+                    missing_there: None,
                 },
             },
             _ => Response::Projects { projects: vec![] },
@@ -225,6 +227,8 @@ fn create(caller: Option<&str>) -> Request {
         caller_session_id: caller.map(str::to_string),
         caller_reply_to: caller.map(|_| "uds:/tmp/cc-socks/1.sock".to_string()),
         group: None,
+        machine: None,
+        chain: Vec::new(),
     })
 }
 

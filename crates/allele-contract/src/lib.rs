@@ -321,6 +321,9 @@ pub enum ErrorCode {
     /// A paired Mac listed the session and no longer does: it was archived or
     /// moved there, or its workspace is closed. Its work may still be there.
     SessionNotListed,
+    /// `sessions_create`: the named Mac answered that it takes no session now.
+    /// Nothing was started, there or on another Mac.
+    MachineRefused,
     #[serde(other)]
     Unknown,
 }
@@ -356,6 +359,11 @@ pub struct SessionEntry {
     pub parent: Option<String>,
     /// The dispatcher's label at dispatch time, for display.
     pub dispatched_by: Option<String>,
+    /// Who started whom up to this session, the first one first, each with its
+    /// Mac when that isn't this one: `["Lead (Desk)", "Tests"]`. For display:
+    /// `depth` and the limits count on this Mac only.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub chain: Vec<String>,
     /// The session's messaging address (`uds:<path>`), when Allele can find
     /// one bound.
     pub reply_to: Option<String>,

@@ -621,6 +621,8 @@ mod tests {
                 project: "p".into(),
                 state: SessionState::Running,
                 reply_to: None,
+                machine: None,
+                missing_there: None,
             },
         });
         assert_eq!(failure_text("Desk", None, &created), None);

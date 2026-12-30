@@ -516,6 +516,12 @@ pub(crate) fn entry(
         depth: session.origin.depth(),
         parent,
         dispatched_by,
+        chain: session
+            .origin
+            .chain()
+            .iter()
+            .map(ToString::to_string)
+            .collect(),
         reply_to: super::address::for_session(session, cx),
         started_at: super::hub::unix_secs(session.started_at),
         machine: None,
@@ -916,6 +922,7 @@ mod tests {
             Legacy::SessionNotLive,
             Legacy::MachineUnreachable,
             Legacy::SessionNotListed,
+            Legacy::MachineRefused,
         ] {
             let wire = serde_json::to_value(code).expect("encodes");
             let parsed: contract::ErrorCode = serde_json::from_value(wire).expect("parses");
@@ -1036,6 +1043,7 @@ mod tests {
             by_session_id: "lead".into(),
             by_label: "Lead".into(),
             depth: 1,
+            chain: Vec::new(),
         };
         let started = p.sessions[1].started_at;
         let fx = Fixture::with_projects(vec![p], cx);
@@ -1054,6 +1062,7 @@ mod tests {
             by_session_id: id.into(),
             by_label: "Lead".into(),
             depth: 1,
+            chain: Vec::new(),
         }
     }
 

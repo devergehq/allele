@@ -637,6 +637,8 @@ impl RemoteDispatch for Script {
                     project: req.project,
                     state: SessionState::Running,
                     reply_to: None,
+                    machine: None,
+                    missing_there: None,
                 },
             },
             _ => Response::Error {
@@ -668,6 +670,8 @@ fn create(name: &str) -> Request {
         caller_session_id: None,
         caller_reply_to: None,
         group: None,
+        machine: None,
+        chain: Vec::new(),
     })
 }
 

@@ -159,6 +159,22 @@ pub(crate) fn compose_dispatch_prompt(reply_to: Option<&str>, brief: &str) -> St
     format!("{}{}", dispatch_preamble(reply_to), brief)
 }
 
+/// The same for a session that an agent on a paired Mac dispatched (DEV-2199).
+/// `SendMessage` doesn't go from one Mac to another, but Allele's own prompt
+/// does, if this Mac may write to that one.
+pub(crate) fn compose_from_paired_mac(from: &crate::session::Ancestor, brief: &str) -> String {
+    let quoted = |s: &str| s.replace('"', "'");
+    let (name, id) = (quoted(&from.name), quoted(&from.session_id));
+    let machine = quoted(from.machine.as_deref().unwrap_or("unknown"));
+    format!(
+        "{NO_REPLY_LINE} because it runs on another Mac: it is the allele session \"{name}\" \
+         (session_id \"{id}\") on the paired Mac \"{machine}\". SendMessage doesn't reach it. \
+         If allele_sessions_list shows that session_id, report to it with \
+         allele_sessions_prompt. Otherwise leave your report in this session, where it can \
+         look, and say plainly that you could not deliver it.\n\n{brief}"
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -166,8 +182,19 @@ mod tests {
     /// The conversation tells a brief from your own message by its first line.
     #[test]
     fn a_brief_is_not_shown_as_yours_and_only_the_brief_is_shown() {
-        for reply_to in [None, Some("uds:/x.sock")] {
-            let sent = compose_dispatch_prompt(reply_to, "Bake a loaf.\n\nThen rest.");
+        let brief = "Bake a loaf.\n\nThen rest.";
+        let from = crate::session::Ancestor {
+            session_id: "7".into(),
+            name: "The \"Lead\"".into(),
+            machine: Some("Desk".into()),
+        };
+        let from_mac = compose_from_paired_mac(&from, brief);
+        assert!(from_mac.contains("\"The 'Lead'\" (session_id \"7\") on the paired Mac \"Desk\""));
+        for sent in [
+            compose_dispatch_prompt(None, brief),
+            compose_dispatch_prompt(Some("uds:/x.sock"), brief),
+            from_mac,
+        ] {
             let shown = crate::stream::Prompt::from(sent.as_str()).sent_by(None);
             assert_eq!(shown.sender, crate::stream::Sender::Session(None));
             assert_eq!(shown.text, "Bake a loaf.\n\nThen rest.");

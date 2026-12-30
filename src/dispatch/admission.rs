@@ -146,6 +146,7 @@ mod tests {
             by_session_id: "s".into(),
             by_label: "S".into(),
             depth,
+            chain: Vec::new(),
         }
     }
 
