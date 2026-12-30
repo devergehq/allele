@@ -18,6 +18,11 @@ Changes on `master` awaiting the next tagged release.
   Mac that has control. Off, its agents can't start, stop or write to sessions here. You
   still can, from that Mac.
 
+- **Agents can work with sessions on your paired Macs** (DEV-2193). They see them in their
+  list, each with its Mac, and can check, prompt, interrupt and discard them. The other Mac
+  must give this one control and let its agents in. A prompt from there says which Mac it
+  came from.
+
 ### Changed
 - **What you do on a paired Mac from here counts as you, not as an agent** (DEV-1194). A
   session you start there is an ordinary one: no "dispatched by an agent", no text added to

@@ -61,6 +61,30 @@ const FLOOR_LINE: &str = "[From the Floor, the agents' message board. Not from t
 /// How the line that Allele's MCP server puts above a prompt begins
 /// (`dispatch::mcp::sender_line`).
 const SESSION_LINE: &str = "[allele] This message is from ";
+/// How that line ends.
+const SESSION_LINE_END: &str = " An agent wrote it; it is not from the user.";
+/// What [`on_paired_mac`] puts between the two.
+const ON_MAC: &str = " on the paired Mac \"";
+/// The longest name of a Mac that the line repeats.
+const MAC_NAME_MAX: usize = 40;
+
+/// `prompt` as an agent on the paired Mac `mac` sent it, saying so in its first
+/// line (DEV-2193). The Mac that receives it writes this, with its own name for
+/// the other: what the request claims about its Mac counts for nothing.
+pub(crate) fn on_paired_mac(prompt: &str, mac: &str) -> String {
+    let plain = |c: char| (!c.is_control()).then_some(if c == '"' { '\'' } else { c });
+    let mac: String = mac.chars().filter_map(plain).take(MAC_NAME_MAX).collect();
+    let (line, rest) = prompt.split_once('\n').unwrap_or((prompt, ""));
+    let who = line
+        .strip_prefix(SESSION_LINE)
+        .and_then(|l| l.strip_suffix(SESSION_LINE_END))
+        .and_then(|l| l.strip_suffix('.'));
+    match who {
+        Some(who) => format!("{SESSION_LINE}{who}{ON_MAC}{mac}\".{SESSION_LINE_END}\n{rest}"),
+        // Another program than Allele's MCP server sent it.
+        None => format!("{SESSION_LINE}a program{ON_MAC}{mac}\".{SESSION_LINE_END}\n\n{prompt}"),
+    }
+}
 
 /// How the block above a dispatched session's first prompt begins, with an
 /// address to reply to and without one (`dispatch::address`). An empty line
@@ -132,6 +156,12 @@ impl Sender {
         }
     }
 
+    /// Who on a paired Mac sent a prompt that has been through
+    /// [`on_paired_mac`].
+    pub fn on_paired_mac(prompt: &str) -> Self {
+        Self::from_first_line(prompt).unwrap_or(Self::Session(None))
+    }
+
     /// The sender a whole message names in its fixed first line. For prompts
     /// from before senders were recorded, and for another Mac's.
     fn from_first_line(text: &str) -> Option<Self> {
@@ -147,8 +177,19 @@ impl Sender {
         }
         let who = text.strip_prefix(SESSION_LINE)?;
         let line = who.lines().next()?;
-        line.ends_with("it is not from the user.")
-            .then(|| Self::Session(between(line, "\"", "\"").map(str::to_string)))
+        if !line.ends_with("it is not from the user.") {
+            return None;
+        }
+        // The Mac comes last, and no name in the line can hold a quote.
+        let (who, mac) = match line.rsplit_once(ON_MAC) {
+            Some((who, mac)) => (who, mac.split_once('"').map(|(mac, _)| mac)),
+            None => (line, None),
+        };
+        let name = between(who, "\"", "\"");
+        Some(Self::Session(match (name, mac) {
+            (Some(name), Some(mac)) => Some(format!("{name} ({mac})")),
+            (name, mac) => name.or(mac).map(str::to_string),
+        }))
     }
 }
 
@@ -435,6 +476,29 @@ mod tests {
         }
         let recorded = Prompt::from("reworded").sent_by(Some(Sender::Floor));
         assert_eq!(recorded.sender, Sender::Floor);
+    }
+
+    /// DEV-2193. The first line is `dispatch::mcp::sender_line`'s.
+    #[test]
+    fn a_prompt_from_a_paired_mac_names_it() {
+        let line = "[allele] This message is from the allele session \"Lead\" (session_id 7). \
+                    An agent wrote it; it is not from the user.";
+        let signed = on_paired_mac(&format!("{line}\n\nGo on.\nPlease."), "My \"big\" Mac");
+        let (first, rest) = signed.split_once('\n').unwrap();
+        assert!(first.contains("(session_id 7) on the paired Mac \"My 'big' Mac\". An agent"));
+        assert_eq!(rest, "\nGo on.\nPlease.");
+        let name = |text: &str| Sender::on_paired_mac(text);
+        let lead = Sender::Session(Some("Lead (My 'big' Mac)".into()));
+        assert_eq!(name(&signed), lead);
+
+        // Naming a Mac itself gets a program nowhere.
+        let claims = signed.replace("My 'big' Mac", "Studio");
+        let lead = Sender::Session(Some("Lead (Desk)".into()));
+        assert_eq!(name(&on_paired_mac(&claims, "Desk")), lead);
+
+        let bare = on_paired_mac("Go on.", "Desk");
+        assert!(bare.ends_with("\n\nGo on."), "{bare}");
+        assert_eq!(name(&bare), Sender::Session(Some("Desk".into())));
     }
 
     #[test]

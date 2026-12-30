@@ -96,7 +96,7 @@ src/
 ├── hook_events.rs          # apply_hook_event + trigger_auto_naming
 ├── project_adds/           # adding a project because a paired Mac asked (DEV-2030)
 ├── ready/                  # a project's own check whether this Mac can work on it (DEV-2031)
-├── runner/                 # can this Mac take a session, and how busy is it (DEV-1778)
+├── runner/                 # can this Mac take a session, how busy is it (DEV-1778), and an agent's way to a paired Mac (DEV-2193)
 ├── remote/                 # multi-machine transport (DEV-1159)
 │   ├── identity.rs         # per-data-root secret key (Keychain) + machine name
 │   ├── transport.rs        # PeerTransport / PeerConnection seam, PeerId, config
@@ -503,7 +503,12 @@ nothing on `control.sock` can claim to be a person.
   it is. That reserves nothing: the create is checked again. An older Allele answers
   `bad_request`, which is how another Mac knows that it can't tell an agent from a person.
 - An agent may send a prompt to any session, whoever started it, as on this Mac
-  (`sessions_prompt`).
+  (`sessions_prompt`). The receiving Mac writes into its first line which Mac it came
+  from, with its own name for that Mac (`stream::on_paired_mac`).
+- **One way leads from an agent here to a paired Mac** (DEV-2193): `runner::route`, which
+  only the drain may take, and only for a request made on this Mac. So nothing is passed on
+  to a third one. A Mac that doesn't answer is `machine_unreachable`, never
+  `session_not_found`, or a dispatcher would start a second worker.
 - An agent there can't add a project, whatever the grant (§7.9).
 - A person's session is parked in `pending_dispatch_origins` as `Human`. That
   keeps the keyboard and the selection of whoever is at this Mac where they are.

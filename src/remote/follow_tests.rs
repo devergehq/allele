@@ -868,3 +868,40 @@ async fn an_op_the_host_never_answers_times_out() {
         .await;
     assert_eq!(answer, Err(CallError::TimedOut));
 }
+
+/// DEV-2193: an agent here is an agent there. Its refusal is not the person's.
+#[tokio::test]
+async fn an_agents_request_says_so_and_can_be_refused_alone() {
+    let net = MemNet::new();
+    let script = Arc::new(Script::default());
+    let (desk, laptop) = scripted_desk_and_laptop(&net, Arc::clone(&script)).await;
+    desk.svc.set_control(laptop.id, true).unwrap();
+    let prompt = || Request::SessionsPrompt {
+        session_id: "s".into(),
+        prompt: "go on".into(),
+    };
+    let _ = laptop.svc.call_for_agent(desk.id, prompt()).await;
+    let _ = laptop.svc.call(desk.id, prompt()).await;
+    let said: Vec<_> = script.asked.lock().unwrap().clone();
+    let [Request::SessionsPrompt { prompt: agents, .. }, Request::SessionsPrompt {
+        prompt: persons, ..
+    }] = &said[..]
+    else {
+        panic!("{said:?}");
+    };
+    assert!(agents.contains("on the paired Mac \"Laptop\""), "{agents}");
+    assert_eq!(persons, "go on");
+    let by = [Some(AskedBy::Agent), Some(AskedBy::Person)];
+    assert_eq!(*script.by.lock().unwrap(), by);
+
+    desk.svc.set_agents(laptop.id, false).unwrap();
+    let refused = laptop.svc.call_for_agent(desk.id, prompt()).await;
+    let denied = ErrorCode::PermissionDenied;
+    assert!(
+        matches!(refused, Ok(Response::Error { code, .. }) if code == denied),
+        "{refused:?}"
+    );
+    let _ = laptop.svc.call(desk.id, prompt()).await;
+    assert_eq!(script.asked.lock().unwrap().len(), 3, "the person's ran");
+    assert!(laptop.svc.hosts().grant(desk.id).unwrap().control);
+}

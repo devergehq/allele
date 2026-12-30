@@ -315,6 +315,9 @@ pub enum ErrorCode {
     /// `sessions_prompt`: no agent process, or no input editor accepting a
     /// paste, to type into.
     SessionNotLive,
+    /// The session is on a paired Mac that didn't answer. It may well be
+    /// there, and may have done what was asked: never take this as gone.
+    MachineUnreachable,
     #[serde(other)]
     Unknown,
 }
@@ -353,6 +356,16 @@ pub struct SessionEntry {
     /// The session's messaging address (`uds:<path>`), when Allele can find
     /// one bound.
     pub reply_to: Option<String>,
+    /// The paired Mac this session is on, by the name that Mac gave. Absent
+    /// for a session on this one. Only `sessions_list` and `sessions_status`
+    /// carry such sessions; the stream has this Mac's alone. Of what follows
+    /// from the sidebar there, `turn`, `parent`, `dispatched_by`, `reply_to`
+    /// and `started_at` aren't known here.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
+    /// With `machine`: that Mac can't be reached, and this is the last known.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unreachable: bool,
     /// When the session was created, in Unix seconds. Set once.
     pub started_at: u64,
     /// When the session was archived, in Unix seconds. Only with

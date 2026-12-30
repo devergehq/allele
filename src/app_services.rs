@@ -53,6 +53,22 @@ pub(crate) struct AppServices {
 impl Global for AppServices {}
 
 impl AppServices {
+    /// Services around `remote`, with nothing else behind them.
+    #[cfg(test)]
+    pub(crate) fn with_remote(remote: RemoteService) -> Self {
+        let decisions = crate::repositories::fakes::InMemoryDecisionsRepository::default();
+        Self {
+            remote,
+            status_feed: StatusFeed::new(),
+            update: shared(Updater::default()),
+            usage: shared(UsageTracker::load(None)),
+            decisions: shared(Decisions::load(&decisions)),
+            dispatch_limits: Default::default(),
+            hooks_settings_path: None,
+            next_feed_part: Cell::new(0),
+        }
+    }
+
     /// A number for a new window's share of the status feed
     /// ([`StatusFeed::publish_part`]).
     pub(crate) fn next_feed_part(&self) -> u64 {

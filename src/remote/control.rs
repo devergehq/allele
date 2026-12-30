@@ -181,6 +181,20 @@ fn localise(op: Request) -> Request {
     }
 }
 
+/// A prompt from a paired Mac's agent, with that Mac in its first line.
+fn signed(op: Request, by: Option<AskedBy>, peer: impl FnOnce() -> Option<TrustedPeer>) -> Request {
+    match (op, by) {
+        (Request::SessionsPrompt { session_id, prompt }, Some(AskedBy::Agent)) => {
+            let mac = peer().map_or_else(String::new, |p| p.machine_name);
+            Request::SessionsPrompt {
+                session_id,
+                prompt: crate::stream::on_paired_mac(&prompt, &mac),
+            }
+        }
+        (op, _) => op,
+    }
+}
+
 // ── the seam to the dispatch handler ──────────────────────────────────────
 
 /// Answers one dispatch request. Production sends it to the `control.sock`
@@ -607,7 +621,8 @@ async fn run(
                             Err(message) => internal(&message),
                         }
                     } else {
-                        redact(dispatch.call(localise(op), by).await)
+                        let op = signed(localise(op), by, || registry.get(peer));
+                        redact(dispatch.call(op, by).await)
                     };
                     let _ = out.send(Frame::Response { id, result }).await;
                     drop((slot, place));
