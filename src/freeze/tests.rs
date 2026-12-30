@@ -261,6 +261,10 @@ fn messages_name_what_they_mean() {
     assert!(silent
         .body()
         .starts_with("7 of 8 working sessions reported nothing for 5 minutes."));
-    assert!(Alert::Flood { per_second: 44 }.body().contains("44"));
+    let flood = Alert::Flood { per_second: 44 }.body();
+    assert!(flood.contains("44"));
+    assert!(
+        flood.ends_with("If it lasts more than ten minutes, save your work and restart the Mac.")
+    );
     assert_ne!(silent.title(), Alert::Question.title());
 }
