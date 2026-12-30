@@ -1329,12 +1329,12 @@ mod tests {
         };
         let chain: Vec<Ancestor> = (0..9).map(link).collect();
         let request = CreateRequest {
-            session_id: None,
+            session_id: Some(uuid::Uuid::new_v4().to_string()),
             project: "alpha".into(),
             name: "worker".into(),
             prompt: "read the brief".into(),
             orchestration: Default::default(),
-            caller_session_id: Some(uuid::Uuid::new_v4().to_string()),
+            caller_session_id: None,
             caller_reply_to: None,
             group: None,
             machine: None,
