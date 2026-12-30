@@ -19,17 +19,29 @@
 //!   creation is not blocked by trust stamping.
 //! - Allele's own writes take turns ([`WRITING`]). Two at once would each
 //!   write back what they read, and one entry would be lost (DEV-2211).
-//! - TOCTOU race with Claude Code's own writes is accepted. Worst case is a
-//!   lost entry, so Claude Code asks about trust at the next start.
+//! - They also take Claude Code's own lock on the file ([`lock`]), so neither
+//!   side writes back what the other has just changed.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
 
 use serde_json::{json, Map, Value};
 
-/// Held from reading `~/.claude.json` until it is written back.
+mod lock;
+
+/// Held from reading `~/.claude.json` until it is written back. It still keeps
+/// Allele's own writes apart when Claude Code's lock can't be had.
 static WRITING: Mutex<()> = Mutex::new(());
+
+/// How long a new session's folder waits for Claude Code's lock. Always in the
+/// background, because making the folder is.
+const LOCK_WAIT: Duration = Duration::from_secs(2);
+
+/// The same at launch, on the main thread before there is a window. Only a
+/// launch that has entries to move waits at all.
+const LAUNCH_LOCK_WAIT: Duration = Duration::from_millis(250);
 
 /// Resolve the path to `~/.claude.json`.
 fn claude_json_path() -> anyhow::Result<PathBuf> {
@@ -135,10 +147,27 @@ pub fn trust_workspace(path: &Path) -> anyhow::Result<()> {
 
 /// [`trust_workspace`] against the file at `target`.
 fn trust_in(target: &Path, key: &str) -> anyhow::Result<()> {
+    change(target, LOCK_WAIT, |root| {
+        stamp_trust(root, key).map(|()| true)
+    })
+}
+
+/// Read the file at `target`, let `edit` change it, and write it back if
+/// `edit` says that there is something to write. Waits up to `wait` for Claude
+/// Code's lock, so not on the UI thread.
+fn change(
+    target: &Path,
+    wait: Duration,
+    edit: impl FnOnce(&mut Value) -> anyhow::Result<bool>,
+) -> anyhow::Result<()> {
+    // Before `WRITING`, so that several starts wait side by side.
+    let _lock = lock::ConfigLock::take(target, wait);
     let _turn = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
     let mut root = load_claude_json(target)?;
-    stamp_trust(&mut root, key)?;
-    atomic_write(target, &root)
+    if edit(&mut root)? {
+        atomic_write(target, &root)?;
+    }
+    Ok(())
 }
 
 /// Move each `projects.<old>` entry to `projects.<new>`, for session folders
@@ -195,12 +224,15 @@ pub(crate) fn rekey_in(target: &Path, moves: &[(String, String)]) -> anyhow::Res
     if moves.is_empty() || !target.exists() {
         return Ok(0);
     }
-    let _turn = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
-    let mut root = load_claude_json(target)?;
-    let moved = rekey_projects(&mut root, moves)?;
-    if moved > 0 {
-        atomic_write(target, &root)?;
+    // This runs at every launch, and nearly always finds nothing to move.
+    if rekey_projects(&mut load_claude_json(target)?, moves)? == 0 {
+        return Ok(0);
     }
+    let mut moved = 0;
+    change(target, LAUNCH_LOCK_WAIT, |root| {
+        moved = rekey_projects(root, moves)?;
+        Ok(moved > 0)
+    })?;
     Ok(moved)
 }
 
