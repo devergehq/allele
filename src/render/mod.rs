@@ -792,10 +792,6 @@ impl AppState {
             .border_color(theme().border_default)
             .rounded(px(6.0))
             .shadow_lg()
-            .on_mouse_down_out(cx.listener(|this: &mut Self, _event, _window, cx| {
-                this.project_context_menu = None;
-                cx.notify();
-            }))
             .child(
                 menu_item(
                     "project-ctx-new-session",
@@ -1014,10 +1010,6 @@ impl AppState {
             .border_color(theme().border_default)
             .rounded(px(6.0))
             .shadow_lg()
-            .on_mouse_down_out(cx.listener(|this: &mut Self, _event, _window, cx| {
-                this.group_headers.context_menu = None;
-                cx.notify();
-            }))
             .child(move_entry(
                 "group-ctx-up",
                 "Move Up",
@@ -1133,10 +1125,6 @@ impl AppState {
             .border_color(theme().border_default)
             .rounded(px(6.0))
             .shadow_lg()
-            .on_mouse_down_out(cx.listener(|this: &mut Self, _event, _window, cx| {
-                this.session_context_menu = None;
-                cx.notify();
-            }))
             .child(
                 menu_item("session-ctx-edit", "Edit Session…", theme().text_primary).on_mouse_down(
                     MouseButton::Left,
