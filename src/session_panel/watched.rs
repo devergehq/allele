@@ -44,6 +44,7 @@ impl AppState {
         }
         let answers = watched.entry(session_id.to_string()).or_default();
         if answers.ask(&asking, now) {
+            let asking = asking.clone();
             cx.spawn(async move |this, cx| {
                 let (asked, made) = cx
                     .background_executor()
@@ -62,8 +63,10 @@ impl AppState {
         }
         let made = self.session_panel.watched.get(session_id);
         let made = made.and_then(|w| w.made.as_ref()).map(|(_, m)| m.clone());
+        let claude = asking.claude_session_id;
+        let plan = self.plan_of(session_id, &claude, cx);
         let (_, session) = self.find_session(session_id)?;
-        Some(self.panel_facts(session, made))
+        Some(self.panel_facts(session, made, plan))
     }
 
     /// An answer given in another Mac's panel. That it may control this one

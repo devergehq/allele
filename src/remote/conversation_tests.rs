@@ -389,7 +389,8 @@ fn panel() -> PanelFacts {
             "rows": [{"label": "Pull request 1", "value": "Merged", "tone": "Good",
                 "opens": {"Url": "https://github.com/o/r/pull/1"}}],
             "posts": {"Known": {"count": 1, "newest": [{"id": 1, "kind": "Post", "body": "warm"}]}}
-        }
+        },
+        "plan": {"path": "/plans/bread.md", "written_at": 5, "text": "# Bread"}
     }))
     .unwrap()
 }

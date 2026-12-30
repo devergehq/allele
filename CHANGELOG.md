@@ -14,6 +14,14 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 Changes on `master` awaiting the next tagged release.
 
 ### Added
+- **The Session tab shows the plan Claude wants you to read** (DEV-2191). Claude Code opens
+  a plan in a pane of its terminal, which the Session tab doesn't have, so all you saw was a
+  short reply about it. The side panel now has a Plan tab while a session has a plan. Click a
+  line to comment on it, then send your comments together, or start the plan. After Claude
+  changes it, the changed lines are marked. A plan that waits for you is also under "Needs
+  you" and above the message box. It works for a session on another Mac too, once both Macs
+  have this version. Claude Code doesn't document where it keeps the plan: if that changes,
+  the Plan tab stops appearing.
 - **A switch for the agents of a paired Mac** (DEV-1778), under Settings → Machines, for each
   Mac that has control. Off, its agents can't start, stop or write to sessions here. You
   still can, from that Mac.
@@ -24,6 +32,8 @@ Changes on `master` awaiting the next tagged release.
   your prompt, and it doesn't count towards the limit for agents. Without a prompt it simply
   opens. Interrupt and Discard work on every session there, also on one started by hand. It
   doesn't take the keyboard from whoever is at that Mac. Both Macs need this version.
+- **The alert about a flood of permission checks says what to do** (DEV-2076): if it lasts
+  more than ten minutes, save your work and restart the Mac.
 
 ### Fixed
 - **A first prompt that starts with a dash reaches Claude** (DEV-1194), such as a list. It
