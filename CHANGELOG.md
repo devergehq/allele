@@ -13,28 +13,38 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+## [0.30.0] - 2026-12-30
+
 ### Added
 - **Add a project to another Mac** (DEV-2030). Right-click a project and choose "Add to
   another Mac…", or pick a Mac in New Session that doesn't have the project yet: it clones
   the repository, and then the session starts. The other Mac signs in to the repository by
-  itself, over SSH or HTTPS, and the sidebar shows how far the clone is. Turn it on for each
-  paired Mac with "Add projects" under Settings → Machines, on the Mac that gets the
-  project. It is off until you do. The folder for these projects is a setting there too.
+  itself, over SSH or HTTPS, and the sidebar shows how far the clone is. It is off until you
+  turn on control and "Add projects" for this Mac under Settings → Machines, on the Mac that
+  gets the project. The folder for these projects, `~/Projects` unless you change it, is a
+  setting there too. That Mac needs this version and an open workspace. Work you haven't
+  pushed, `.env` files and databases don't come along.
 - **A project can say whether a Mac is ready for it** (DEV-2031). Set a "Ready check"
   command in the project's settings, or `ready` in its `allele.json`. Exit code 0 means
-  ready; otherwise the last line it prints is the reason, such as "no .env file". It runs
-  after a project is added from another Mac, and when you ask: from the project's menu, its
+  ready; otherwise the last line it prints is the reason, such as "no .env file". A check
+  that takes longer than a minute is stopped and counts as not ready. It runs after a
+  project is added from another Mac, and when you ask: from the project's menu, its
   settings, or New Session for a paired Mac. Both Macs show the reason. You can still start
   a session there. The command's full output stays on the Mac that ran it.
-- **Build folders left behind are removed once a day** (DEV-1903): those in cargo's
-  one-folder-per-workspace layout whose session or scratch copy is gone, and that did not
-  change for a day. Settings → Sessions shows how many went and how much space that gave
-  back. The same switch turns it off, and further places can be added there.
+- **Build folders left behind are removed once a day** (DEV-1903). This is on unless you
+  turned off "Clean up after discarded sessions", and it first looks ten minutes after
+  Allele starts. It takes only cargo build folders in the one-folder-per-workspace layout
+  whose session or scratch copy is gone, and that did not change for a day. Settings →
+  Sessions shows how many went last and how much space that gave back, and
+  `~/.allele/clean-up.json` names them. Further places to look in can be added in Settings.
 - **Allele says when macOS itself stands still** (DEV-2077): a macOS question has waited a
-  minute for your answer, many working sessions report nothing for five minutes, or a flood
-  of permission checks follows. A banner and a notification say which. Until it is over,
-  sessions started by other sessions and those carrying on after a restart wait; *Start them
-  anyway* lets them go. You can always start one yourself, and Allele ends no program.
+  minute for your answer, most of your working sessions (four or more) report nothing for
+  five minutes, or a flood of permission checks follows. A banner and a notification say
+  which. Meanwhile Allele starts nothing by itself, from the moment a question is open:
+  sessions that reopen or carry on after a restart or an update wait until it is over, and a
+  session that wants to start another is told to try again after two and a half minutes.
+  *Start them anyway* on the banner lets them go. You can always start one yourself, and
+  Allele ends no program.
 
 ### Changed
 - **What you do on a paired Mac from here counts as you, not as an agent** (DEV-1194). A
@@ -49,14 +59,16 @@ Changes on `master` awaiting the next tagged release.
 - **Deleting a deeply nested folder no longer crashes Allele** (DEV-2168). Deleting an
   archive whose scratch folder held a few hundred folders inside each other ended the whole
   app. Copying such a folder for a new session, or discarding a session that held one,
-  could do the same, and is fixed too.
+  could do the same, and is fixed too. Cleaning up a discarded session also no longer goes
+  through a folder that is replaced by a link while it runs, which could delete
+  `node_modules` folders outside the session.
 - **A paired Mac notices at once what it may do** (DEV-2030). Turning on control for a Mac
   that was already connected had no effect there until it connected again: "Add to another
   Mac…" and New Session kept saying "view only".
 - **A working session no longer uses most of a CPU core** (DEV-2081). The pulsing status
   dots and the turning marks redrew the whole window on every display frame. They now move
-  eight times a second, and not at all while the window is covered or hidden. A redraw also
-  costs less, because the sidebar no longer resolves every project's settings each time.
+  in steps, eight times a second, and not at all while the window is covered or hidden. In
+  one measurement with a working session, Allele went from 61% of a core to about 6%.
 
 ## [0.29.0] - 2026-12-28
 
@@ -1109,7 +1121,8 @@ merge batch. Core proof-of-concept complete and runnable.
   browser with merge/delete actions.
 - Per-session drawer terminal panel and auto-naming of sessions from the first prompt.
 
-[Unreleased]: https://github.com/devergehq/allele/compare/v0.29.0...HEAD
+[Unreleased]: https://github.com/devergehq/allele/compare/v0.30.0...HEAD
+[0.30.0]: https://github.com/devergehq/allele/compare/v0.29.0...v0.30.0
 [0.29.0]: https://github.com/devergehq/allele/compare/v0.28.0...v0.29.0
 [0.28.0]: https://github.com/devergehq/allele/compare/v0.27.0...v0.28.0
 [0.27.0]: https://github.com/devergehq/allele/compare/v0.26.0...v0.27.0
