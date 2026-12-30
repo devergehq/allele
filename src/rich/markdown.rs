@@ -288,6 +288,8 @@ struct InlineText {
     runs: Vec<TextRun>,
     /// Byte ranges of link text in `text`, each with its destination.
     links: Vec<(Range<usize>, SharedString)>,
+    /// Byte ranges of `text` that are set as code.
+    code: Vec<Range<usize>>,
 }
 
 /// Per-render link state: the caller's sink (if any) and a serial so every
@@ -305,6 +307,7 @@ impl LinkCtx {
             text,
             runs,
             links: Vec::new(),
+            code: Vec::new(),
         };
         match &self.sink {
             Some(_) => self.element(with_plain_links(inline, files), false),
@@ -339,7 +342,7 @@ impl LinkCtx {
 /// Add the addresses, and with `files` the files, that are written out rather
 /// than linked (DEV-1942).
 fn with_plain_links(mut inline: InlineText, files: bool) -> InlineText {
-    for (at, target) in links::find(&inline.text, files) {
+    for (at, target) in links::find(&inline.text, files, &inline.code) {
         let taken = |link: &Range<usize>| link.start < at.end && at.start < link.end;
         if inline.links.iter().any(|(link, _)| taken(link)) {
             continue;
@@ -390,6 +393,7 @@ struct InlineBuilder {
     /// The link being written, as (start byte, destination).
     open_link: Option<(usize, SharedString)>,
     links: Vec<(Range<usize>, SharedString)>,
+    code: Vec<Range<usize>>,
 }
 
 impl InlineBuilder {
@@ -401,6 +405,7 @@ impl InlineBuilder {
             style: InlineStyle::default(),
             open_link: None,
             links: Vec::new(),
+            code: Vec::new(),
         }
     }
 
@@ -425,6 +430,9 @@ impl InlineBuilder {
         let start = self.text.len();
         self.text.push_str(segment);
         let len = self.text.len() - start;
+        if self.style.code {
+            self.code.push(start..self.text.len());
+        }
         self.runs
             .push(self.style.to_run(len, base_color, self.type_style));
     }
@@ -449,6 +457,7 @@ impl InlineBuilder {
             text: self.text.into(),
             runs: self.runs,
             links: self.links,
+            code: self.code,
         })
     }
 }
@@ -1350,6 +1359,7 @@ mod tests {
             text: SharedString::from(text.to_string()),
             runs: vec![],
             links: vec![],
+            code: Vec::new(),
         }
     }
 

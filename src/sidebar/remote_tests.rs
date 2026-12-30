@@ -531,3 +531,222 @@ fn a_starting_session_is_drawn_last_in_its_project(cx: &mut TestAppContext) {
         ]
     );
 }
+
+/// Press `button` at `at`, as a person does.
+fn press(rig: &Rig, at: gpui::Point<gpui::Pixels>, button: MouseButton, cx: &mut TestAppContext) {
+    let mut vcx = VisualTestContext::from_window(rig.fx.window.into(), cx);
+    vcx.simulate_mouse_down(at, button, Modifiers::none());
+    vcx.simulate_mouse_up(at, button, Modifiers::none());
+    vcx.run_until_parked();
+}
+
+/// The middle of the drawn row `name`.
+fn middle(rig: &Rig, name: &str, cx: &mut TestAppContext) -> gpui::Point<gpui::Pixels> {
+    assert_eq!(rig.drawn(&[name], cx), [name]);
+    let mut vcx = VisualTestContext::from_window(rig.fx.window.into(), cx);
+    vcx.debug_bounds(this_draw(name)).unwrap().center()
+}
+
+/// A press well clear of the sidebar and of any menu opened in it.
+fn far_away(rig: &Rig, cx: &mut TestAppContext) -> gpui::Point<gpui::Pixels> {
+    let size = rig.fx.update(cx, |_, window, _| window.viewport_size());
+    gpui::point(size.width - gpui::px(20.), size.height - gpui::px(20.))
+}
+
+/// A Mac that lets this one manage its sessions, so their rows have a menu.
+fn grant_control(rig: &Rig, cx: &mut TestAppContext) {
+    let grant = crate::remote::peers::PeerPermissions {
+        control: true,
+        ..crate::remote::peers::PeerPermissions::NEW_PEER
+    };
+    rig.fx.update(cx, |state, _, _| {
+        state.remote.hosts().set_grant(rig.mac, grant)
+    });
+}
+
+/// The session whose remote menu is open.
+fn remote_menu(rig: &Rig, cx: &mut TestAppContext) -> Option<String> {
+    rig.fx.update(cx, |state, _, _| {
+        let menu = state.remote_ui.menu.as_ref()?;
+        Some(menu.key.session_id.clone())
+    })
+}
+
+#[gpui::test]
+fn clicking_away_closes_a_remote_sessions_menu(cx: &mut TestAppContext) {
+    let rig = Rig::new(vec![project("web", &["a"])], cx);
+    rig.reports(vec![entry("x", "web"), entry("y", "web")], cx);
+    grant_control(&rig, cx);
+    let (x, y) = (middle(&rig, "row-x", cx), middle(&rig, "row-y", cx));
+    let away = far_away(&rig, cx);
+
+    for button in [MouseButton::Left, MouseButton::Right] {
+        press(&rig, x, MouseButton::Right, cx);
+        assert_eq!(remote_menu(&rig, cx), Some("x".into()));
+        press(&rig, away, button, cx);
+        assert_eq!(remote_menu(&rig, cx), None, "{button:?}");
+    }
+
+    // A press on the menu itself is not a press away.
+    press(&rig, x, MouseButton::Right, cx);
+    let inside = x + gpui::point(gpui::px(20.), gpui::px(12.));
+    press(&rig, inside, MouseButton::Left, cx);
+    assert_eq!(remote_menu(&rig, cx), Some("x".into()));
+    press(&rig, away, MouseButton::Left, cx);
+
+    // A right-click on another row moves the menu there. From the lower row,
+    // because the menu opens downwards and covers what is below it.
+    press(&rig, y, MouseButton::Right, cx);
+    press(&rig, x, MouseButton::Right, cx);
+    assert_eq!(remote_menu(&rig, cx), Some("x".into()));
+}
+
+#[gpui::test]
+fn clicking_away_closes_the_menus_of_this_mac(cx: &mut TestAppContext) {
+    let rig = Rig::new(vec![project("web", &["a"])], cx);
+    let row = middle(&rig, "row-a", cx);
+    let away = far_away(&rig, cx);
+
+    press(&rig, row, MouseButton::Right, cx);
+    let open = |cx: &mut TestAppContext| {
+        rig.fx.update(cx, |s, _, _| {
+            (
+                s.session_context_menu.is_some(),
+                s.project_context_menu.is_some(),
+                s.group_headers.context_menu.is_some(),
+                s.reader.context_menu.is_some(),
+            )
+        })
+    };
+    assert_eq!(open(cx), (true, false, false, false));
+    press(&rig, away, MouseButton::Left, cx);
+    assert_eq!(open(cx), (false, false, false, false), "session");
+
+    rig.fx.update(cx, |s, _, cx| {
+        s.project_context_menu = Some((0, row));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    press(&rig, away, MouseButton::Left, cx);
+    assert_eq!(open(cx), (false, false, false, false), "project");
+
+    rig.fx.update(cx, |s, _, cx| {
+        s.group_headers.context_menu = Some((0, "g".into(), row));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    press(&rig, away, MouseButton::Left, cx);
+    assert_eq!(open(cx), (false, false, false, false), "group");
+
+    // The Reader tab's file menu. Drawn once first, because the reader starts
+    // over when the session it shows changes.
+    rig.fx.update(cx, |s, _, cx| {
+        s.active = Some(crate::actions::SessionCursor {
+            project_idx: 0,
+            session_idx: 0,
+        });
+        s.main_tab = crate::app_state::MainTab::Reader;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    rig.fx.update(cx, |s, _, cx| {
+        s.reader.context_menu = Some((PathBuf::from("/tmp/web/a.txt"), row));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert_eq!(open(cx), (false, false, false, true));
+    press(&rig, away, MouseButton::Left, cx);
+    assert_eq!(open(cx), (false, false, false, false), "reader");
+}
+
+/// The session whose row asks to confirm a discard.
+fn asking(rig: &Rig, cx: &mut TestAppContext) -> Option<String> {
+    rig.fx.update(cx, |state, _, _| {
+        let key = state.remote_ui.confirming_discard.as_ref()?;
+        Some(key.session_id.clone())
+    })
+}
+
+/// The strip's buttons for session `id`, as they are named on screen.
+fn strip(rig: &Rig, id: &str) -> [String; 2] {
+    let mac = rig.mac.short();
+    ["confirm", "cancel"].map(|b| format!("remote-discard-{mac}-{id}-{b}"))
+}
+
+#[gpui::test]
+fn a_remote_row_discards_with_its_button_and_asks_first(cx: &mut TestAppContext) {
+    let rig = Rig::new(vec![project("web", &["a"])], cx);
+    rig.reports(vec![entry("x", "web"), entry("y", "web")], cx);
+    assert_eq!(
+        rig.drawn(&["row-x", "discard-x"], cx),
+        ["row-x"],
+        "no button without control"
+    );
+    grant_control(&rig, cx);
+    let [confirm, cancel] = strip(&rig, "x");
+
+    let bin = middle(&rig, "discard-x", cx);
+    // The button shows, and can be pressed, while the mouse is over its row.
+    let hover = |cx: &mut TestAppContext| {
+        let mut vcx = VisualTestContext::from_window(rig.fx.window.into(), cx);
+        vcx.simulate_mouse_move(bin, None, Modifiers::none());
+        vcx.run_until_parked();
+    };
+    hover(cx);
+    press(&rig, bin, MouseButton::Left, cx);
+    assert_eq!(asking(&rig, cx), Some("x".into()));
+    let shown = rig
+        .fx
+        .update(cx, |s, _, _| s.remote_tabs.shown_key().is_some());
+    assert!(!shown, "the button does not open the session as well");
+    assert_eq!(
+        rig.drawn(&["row-x", &confirm, "row-y"], cx),
+        ["row-x", confirm.as_str(), "row-y"],
+        "the question is under its own row"
+    );
+
+    let at = middle(&rig, &cancel, cx);
+    press(&rig, at, MouseButton::Left, cx);
+    assert_eq!(asking(&rig, cx), None);
+    assert_eq!(rig.drawn(&[&confirm], cx), [] as [&str; 0]);
+    let warning = |cx: &mut TestAppContext| rig.fx.update(cx, |s, _, _| s.pull_warning.clone());
+    assert_eq!(warning(cx), None, "cancelling asks the other Mac nothing");
+
+    hover(cx);
+    press(&rig, bin, MouseButton::Left, cx);
+    let at = middle(&rig, &confirm, cx);
+    press(&rig, at, MouseButton::Left, cx);
+    assert_eq!(asking(&rig, cx), None);
+    // No Mac is really there, so the request it sent comes back as a failure.
+    let told = warning(cx).expect("the other Mac was asked");
+    assert!(told.starts_with("MacBook Pro"), "{told}");
+}
+
+#[gpui::test]
+fn the_menus_discard_asks_in_the_same_place(cx: &mut TestAppContext) {
+    let rig = Rig::new(vec![project("web", &["a"])], cx);
+    rig.reports(vec![entry("x", "web")], cx);
+    grant_control(&rig, cx);
+    let x = middle(&rig, "row-x", cx);
+    press(&rig, x, MouseButton::Right, cx);
+    let item = middle(&rig, "remote-ctx-discard", cx);
+    press(&rig, item, MouseButton::Left, cx);
+    assert_eq!(remote_menu(&rig, cx), None);
+    assert_eq!(asking(&rig, cx), Some("x".into()));
+    let [confirm, _] = strip(&rig, "x");
+    assert_eq!(rig.drawn(&[&confirm], cx), [confirm.as_str()]);
+
+    // With control taken away there is nothing left to confirm.
+    rig.fx.update(cx, |state, _, _| {
+        let view_only = crate::remote::peers::PeerPermissions::NEW_PEER;
+        state.remote.hosts().set_grant(rig.mac, view_only)
+    });
+    assert_eq!(rig.drawn(&[&confirm], cx), [] as [&str; 0]);
+}
+
+#[test]
+fn the_discard_question_names_the_mac_and_never_a_workspace() {
+    let asked = super::remote_rows::remote_discard_prompt("MacBook Pro");
+    assert!(asked.contains("session folder on MacBook Pro"), "{asked}");
+    assert!(!asked.to_lowercase().contains("workspace"), "{asked}");
+}

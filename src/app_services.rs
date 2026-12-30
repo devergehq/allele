@@ -85,7 +85,7 @@ impl AppServices {
 /// before the first window opens.
 pub(crate) fn start(cx: &mut App, settings: &Settings, hooks_settings_path: Option<PathBuf>) {
     let drains = crate::dispatch::spawn_control_socket(cx);
-    let status_feed = StatusFeed::new();
+    let status_feed = StatusFeed::starting();
     let remote = RemoteService::production(
         crate::platform::global().secrets.clone(),
         &settings.remote,
@@ -118,6 +118,8 @@ pub(crate) fn start(cx: &mut App, settings: &Settings, hooks_settings_path: Opti
         next_feed_part: Cell::new(0),
     });
 
+    keep_list_at_quit(cx);
+
     crate::notifications::start(cx, settings.notifications_enabled);
 
     // Auto-start the base infrastructure (Traefik + network) if enabled.
@@ -137,6 +139,16 @@ pub(crate) fn start(cx: &mut App, settings: &Settings, hooks_settings_path: Opti
     crate::startup::actions::register_all(cx);
     crate::welcome::register_actions(cx);
     crate::workspace_ui::register_actions(cx);
+}
+
+/// Leave paired Macs the sessions they list when Allele quits. Every quit path
+/// ends in `App::shutdown`, which runs this before it closes the windows.
+fn keep_list_at_quit(cx: &mut App) {
+    cx.on_app_quit(|cx| {
+        get(cx).status_feed.quitting();
+        async {}
+    })
+    .detach();
 }
 
 /// The services. Panics before [`start`], which `main` runs first.
@@ -173,4 +185,73 @@ pub(crate) fn pair_for_test(cx: &mut App, machine: &str, ids: &[&str]) {
         remote.hosts().snapshot(id, snapshot);
     }
     cx.set_global(AppServices::with_remote(remote));
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+
+    use super::*;
+    use crate::app_state::fixture::Fixture;
+    use crate::status_feed::host::entries_from_projects;
+
+    /// A window with one session, wired to the feed as `startup::window` does.
+    fn window_with_a_session(cx: &mut TestAppContext) -> (Fixture, StatusFeed) {
+        let folder = PathBuf::from("/tmp/alpha");
+        let mut project = crate::project::Project::new("alpha".into(), folder);
+        let now = std::time::SystemTime::now();
+        project
+            .sessions
+            .push(crate::session::Session::suspended_from_persisted(
+                "s1".into(),
+                "one".into(),
+                now,
+                now,
+                Default::default(),
+                None,
+                crate::session::Orchestration::Full,
+            ));
+        let fx = Fixture::with_projects(vec![project], cx);
+        let feed = fx.update(cx, |state, _w, cx| {
+            state
+                .status_feed
+                .publish_part(state.feed_part, entries_from_projects(&state.projects));
+            crate::startup::window::leave_feed_when_closed(cx);
+            state.status_feed.clone()
+        });
+        cx.update(|cx| {
+            let mut services =
+                AppServices::with_remote(RemoteService::offline(&Default::default()));
+            services.status_feed = feed.clone();
+            cx.set_global(services);
+            keep_list_at_quit(cx);
+        });
+        (fx, feed)
+    }
+
+    fn listed(feed: &StatusFeed) -> Vec<String> {
+        let sessions = feed.subscribe().snapshot.sessions;
+        sessions.into_iter().map(|s| s.id).collect()
+    }
+
+    #[gpui::test]
+    fn quitting_leaves_paired_macs_the_list_they_have(cx: &mut TestAppContext) {
+        let (_fx, feed) = window_with_a_session(cx);
+        let mut paired = feed.subscribe();
+        cx.quit();
+        assert!(paired.deltas.try_recv().is_err(), "nothing was taken out");
+        assert_eq!(listed(&feed), ["s1"]);
+    }
+
+    #[gpui::test]
+    fn a_window_closed_on_its_own_takes_its_sessions_along(cx: &mut TestAppContext) {
+        let (fx, feed) = window_with_a_session(cx);
+        let mut paired = feed.subscribe();
+        fx.window
+            .update(cx, |_, window, _| window.remove_window())
+            .expect("live");
+        cx.run_until_parked();
+        assert!(paired.deltas.try_recv().is_ok(), "a paired Mac is told");
+        assert!(listed(&feed).is_empty());
+    }
 }
