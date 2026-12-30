@@ -1162,6 +1162,18 @@ mod tests {
         assert_eq!(req.group.as_deref(), Some("g"), "everything else kept");
     }
 
+    /// It would ask every Mac that is paired with this one.
+    #[test]
+    fn no_paired_mac_gets_the_list_of_macs() {
+        let list = Request::MachinesList {
+            project: "p".into(),
+            caller_session_id: None,
+        };
+        for by in [Some(AskedBy::Agent), Some(AskedBy::Person), None] {
+            assert_eq!(need(&list, by), Need::Person, "{by:?}");
+        }
+    }
+
     /// DEV-2199: the last link is on the Mac that sent it, whatever it says.
     #[test]
     fn a_creates_chain_ends_at_the_mac_that_sent_it() {

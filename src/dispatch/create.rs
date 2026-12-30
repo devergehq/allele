@@ -613,6 +613,11 @@ fn dispatched(
             depth,
             chain: request.chain.clone(),
         };
+        let who: Vec<String> = request.chain.iter().map(ToString::to_string).collect();
+        tracing::info!(
+            "dispatch: a session is started by {}",
+            who.join(" \u{203a} ")
+        );
         let prompt = address::compose_from_paired_mac(from, &request.prompt);
         let sender = crate::stream::Sender::Session(Some(from.to_string()));
         return (origin, Some(prompt), Some(sender));
@@ -1220,6 +1225,69 @@ mod tests {
                 crate::terminal::InitialFocus::Take
             );
         });
+    }
+
+    /// DEV-2199: what this Mac keeps and says of a session that an agent on a
+    /// paired Mac starts. The limits count here only, however long the chain.
+    #[gpui::test]
+    fn a_paired_macs_agent_is_named_with_its_mac(cx: &mut TestAppContext) {
+        use crate::session::Ancestor;
+        let dir = tempfile::tempdir().expect("a folder");
+        let settings = crate::settings::Settings {
+            agents: vec![stand_in()],
+            ..Default::default()
+        };
+        let spec = crate::app_state::fixture::FixtureSpec {
+            projects: vec![Project::new("alpha".into(), dir.path().into())],
+            settings,
+            ..Default::default()
+        };
+        let fx = Fixture::build(spec, cx);
+        let link = |n: usize| Ancestor {
+            session_id: format!("s{n}"),
+            name: format!("Lead {n}"),
+            machine: Some("Desk".into()),
+        };
+        let chain: Vec<Ancestor> = (0..9).map(link).collect();
+        let request = CreateRequest {
+            project: "alpha".into(),
+            name: "worker".into(),
+            prompt: "read the brief".into(),
+            orchestration: Default::default(),
+            caller_session_id: None,
+            caller_reply_to: None,
+            group: None,
+            machine: None,
+            chain: chain.clone(),
+        };
+        let start = |asked_by, id: &'static str, cx: &mut TestAppContext| {
+            fx.update(cx, |state, _window, cx| {
+                let mut told = String::new();
+                let started = begin_with(&request, asked_by, state, cx, |state, _, name, p, _| {
+                    told = p.unwrap_or_default();
+                    let loading = crate::project::LoadingSession {
+                        id: id.into(),
+                        label: name,
+                        status: String::new(),
+                        archiving: false,
+                    };
+                    state.projects[0].loading_sessions.push(loading);
+                    Some(id.into())
+                });
+                assert!(started.is_ok());
+                (told, state.pending_dispatch_origins[id].clone())
+            })
+        };
+        let (told, origin) = start(Some(AskedBy::Agent), "from-desk", cx);
+        assert!(told.contains("\"Lead 8\" (session_id \"s8\") on the paired Mac \"Desk\""));
+        assert!(told.ends_with("read the brief"), "{told}");
+        assert_eq!(origin.dispatched_by(), Some("Lead 8 (Desk)"));
+        assert_eq!((origin.depth(), origin.chain()), (1, &chain[..]));
+
+        // On this Mac's own socket a chain is only a claim.
+        let (told, origin) = start(None, "from-here", cx);
+        assert!(!told.contains("Desk"), "{told}");
+        assert!(origin.is_dispatched() && origin.chain().is_empty());
     }
 
     /// An agent that is there on every Mac.
