@@ -364,7 +364,7 @@ impl AppState {
             .children(submenu)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
 
-        self.dismissable_popover(
+        self.backdrop_popover(
             point(px(ANCHOR.0), px(ANCHOR.1)),
             popover,
             |this: &mut Self, cx| this.close_workspace_menu(cx),

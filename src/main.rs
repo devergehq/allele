@@ -569,6 +569,7 @@ impl AppState {
                         this.send_suggestion(text, cx);
                     }
                 }
+                rich::RichViewEvent::OpenPlan => this.open_plan(cx),
                 rich::RichViewEvent::OpenLink { url } => {
                     // The agent wrote this link, so it is confined to the clone
                     // of the session the view belongs to — not whichever
@@ -729,12 +730,39 @@ impl AppState {
         .detach();
     }
 
-    /// Wrap a floating `menu` (anchored at `position`) in a full-screen
-    /// transparent backdrop, so clicking anywhere outside it — or right-clicking
-    /// — dismisses it. `dismiss` clears whatever state hides the popover. This is
-    /// the shared dismiss affordance for Allele's floating menus (DEV-67); menu
-    /// items `stop_propagation`, so clicks on them never reach the backdrop.
+    /// Float `menu` at `position`, and `dismiss` it on a press of any button
+    /// outside it. This is the one place that decides how Allele's right-click
+    /// menus close (DEV-67, DEV-2203). The press still reaches what it landed
+    /// on, so a right-click on another row opens that row's menu.
+    ///
+    /// Only for a `menu` drawn within its own bounds: a press on a child that
+    /// hangs outside them counts as outside. Use [`Self::backdrop_popover`] then.
     pub(crate) fn dismissable_popover(
+        &self,
+        position: Point<Pixels>,
+        menu: impl IntoElement,
+        dismiss: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        deferred(
+            anchored().position(position).snap_to_window().child(
+                div()
+                    .occlude()
+                    .on_mouse_down_out(
+                        cx.listener(move |this: &mut Self, _e, _w, cx| dismiss(this, cx)),
+                    )
+                    .child(menu),
+            ),
+        )
+    }
+
+    /// Float `menu` over a transparent backdrop that takes the press outside it
+    /// and calls `dismiss`. The menu's own presses must `stop_propagation`.
+    ///
+    /// The backdrop is as large as the element this is put in, so add it to the
+    /// window's root directly: inside an empty `div()` it has no size and never
+    /// sees a press (DEV-2203).
+    pub(crate) fn backdrop_popover(
         &self,
         position: Point<Pixels>,
         menu: impl IntoElement,

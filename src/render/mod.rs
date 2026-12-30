@@ -507,7 +507,10 @@ impl AppState {
             .and_then(crate::rich::working::Working::of_session);
         let context_window = self.active_session().and_then(|s| s.context_window);
         let suggestion = self.follow_suggestion(cx);
+        self.look_for_plan(cx);
+        let plan = self.plan_card(cx);
         view.update(cx, |view, cx| {
+            view.set_plan(plan, cx);
             view.set_suggestion(suggestion, cx);
             view.set_working(working, cx);
             view.set_context_window(context_window, cx);
@@ -789,10 +792,6 @@ impl AppState {
             .border_color(theme().border_default)
             .rounded(px(6.0))
             .shadow_lg()
-            .on_mouse_down_out(cx.listener(|this: &mut Self, _event, _window, cx| {
-                this.project_context_menu = None;
-                cx.notify();
-            }))
             .child(
                 menu_item(
                     "project-ctx-new-session",
@@ -1011,10 +1010,6 @@ impl AppState {
             .border_color(theme().border_default)
             .rounded(px(6.0))
             .shadow_lg()
-            .on_mouse_down_out(cx.listener(|this: &mut Self, _event, _window, cx| {
-                this.group_headers.context_menu = None;
-                cx.notify();
-            }))
             .child(move_entry(
                 "group-ctx-up",
                 "Move Up",
@@ -1130,10 +1125,6 @@ impl AppState {
             .border_color(theme().border_default)
             .rounded(px(6.0))
             .shadow_lg()
-            .on_mouse_down_out(cx.listener(|this: &mut Self, _event, _window, cx| {
-                this.session_context_menu = None;
-                cx.notify();
-            }))
             .child(
                 menu_item("session-ctx-edit", "Edit Session…", theme().text_primary).on_mouse_down(
                     MouseButton::Left,

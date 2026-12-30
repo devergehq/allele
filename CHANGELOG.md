@@ -13,13 +13,28 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+### Added
+- **The Session tab shows the plan Claude wants you to read** (DEV-2191). Claude Code opens
+  a plan in a pane of its terminal, which the Session tab doesn't have, so all you saw was a
+  short reply about it. The side panel now has a Plan tab while a session has a plan. Click a
+  line to comment on it, then send your comments together, or start the plan. After Claude
+  changes it, the changed lines are marked. A plan that waits for you is also under "Needs
+  you" and above the message box. It works for a session on another Mac too, once both Macs
+  have this version. Claude Code doesn't document where it keeps the plan: if that changes,
+  the Plan tab stops appearing.
+
 ### Changed
+- **A session on another Mac has a Discard button on its row** (DEV-2204), as one on this Mac
+  has. It asks under the row, and says that the session folder goes. It said "workspace",
+  which now means the thing that holds your projects.
 - **The alert about a flood of permission checks says what to do** (DEV-2076): if it lasts
   more than ten minutes, save your work and restart the Mac.
 
 ### Fixed
 - **The lines that stand for folded work can be selected and copied** (DEV-2197), such as
   "12 reads, 3 searches" and "Worked 12m · 3 calls". A drag over them no longer opens them.
+- **Clicking away closes the right-click menu of a session on another Mac** (DEV-2203), as it
+  does for a session on this one. The file menu in the Reader tab closes the same way.
 
 ## [0.30.0] - 2026-12-30
 
