@@ -40,7 +40,7 @@ use super::ext;
 use super::hub::Hub;
 use serde::{Deserialize, Serialize};
 
-use super::protocol::{ErrorCode, Request, Response};
+use super::protocol::{AskedBy, ErrorCode, Request, Response};
 use crate::catch_up::facts::CatchUpFacts;
 use crate::settings::AgentKind;
 
@@ -58,6 +58,8 @@ pub struct ControlRequest {
     pub request: Request,
     /// The id the client gave in its `hello`, if it said one.
     pub client: Option<String>,
+    /// Who on a paired Mac asked, if one did and said so (DEV-1194).
+    pub asked_by: Option<AskedBy>,
     pub reply: Sender<Response>,
 }
 
@@ -331,7 +333,7 @@ fn serve(stream: UnixStream, tx: Sender<ControlRequest>, hub: &'static Hub) {
         }
 
         let response = match serde_json::from_str::<Request>(&line) {
-            Ok(request) => forward(request, None, &tx),
+            Ok(request) => forward(request, None, None, &tx),
             Err(e) => err(
                 ErrorCode::BadRequest,
                 format!("could not parse request: {e}"),
@@ -352,6 +354,7 @@ fn serve(stream: UnixStream, tx: Sender<ControlRequest>, hub: &'static Hub) {
 pub(crate) fn forward(
     request: Request,
     client: Option<String>,
+    asked_by: Option<AskedBy>,
     tx: &Sender<ControlRequest>,
 ) -> Response {
     let (reply_tx, reply_rx) = channel::<Response>();
@@ -359,6 +362,7 @@ pub(crate) fn forward(
         .send(ControlRequest {
             request,
             client,
+            asked_by,
             reply: reply_tx,
         })
         .is_err()

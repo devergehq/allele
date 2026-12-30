@@ -25,6 +25,13 @@
 //! session is deliberately **left alive and visible**: a human can see an idle
 //! session and recover it, whereas a phantom success reported to an
 //! orchestrator is unrecoverable, because nothing ever looks at it again.
+//!
+//! ## A person at a paired Mac (DEV-1194)
+//!
+//! They get what New Session gives them here: a session of their own, outside
+//! the cap and the depth limit, with their prompt as they wrote it. The answer
+//! comes once the session exists, prompt or not, because they are looking at
+//! it from then on.
 
 use std::sync::mpsc::Sender;
 use std::time::Duration;
@@ -34,7 +41,9 @@ use gpui::{AsyncApp, WeakEntity};
 use crate::app_state::AppState;
 use crate::dispatch::address;
 use crate::dispatch::admission;
-use crate::dispatch::protocol::{CreateRequest, CreatedSession, ErrorCode, Response, SessionState};
+use crate::dispatch::protocol::{
+    AskedBy, CreateRequest, CreatedSession, ErrorCode, Response, SessionState,
+};
 use crate::dispatch::update_in_main_window;
 use crate::session::{SessionOrigin, SessionStatus};
 use crate::{agents, config, git};
@@ -70,12 +79,13 @@ const SUBMIT_RETRIES_MS: [u128; 7] = [1_000, 2_500, 5_000, 10_000, 20_000, 40_00
 /// Run a create request to completion and answer on `reply`.
 pub(crate) fn spawn(
     request: CreateRequest,
+    asked_by: Option<AskedBy>,
     reply: Sender<Response>,
     this: WeakEntity<AppState>,
     cx: &mut AsyncApp,
 ) {
     cx.spawn(async move |cx| {
-        let response = run(request, &this, cx).await;
+        let response = run(request, asked_by, &this, cx).await;
         // A client that hung up is normal, not an error.
         let _ = reply.send(response);
     })
@@ -89,11 +99,12 @@ pub(crate) fn spawn(
 const HOLD_LIMIT: Duration = Duration::from_secs(150);
 
 /// Wait while macOS stands still. False if it still does after [`HOLD_LIMIT`].
-/// Only an agent's request waits: one without a calling session is a person's,
-/// from another Mac or a shell.
-async fn may_start(request: &CreateRequest, cx: &mut AsyncApp) -> bool {
+/// Only an agent's request waits, from here or from a paired Mac. One without a
+/// calling session is otherwise a person's, from another Mac or a shell.
+async fn may_start(request: &CreateRequest, asked_by: Option<AskedBy>, cx: &mut AsyncApp) -> bool {
+    let agents = request.caller_session_id.is_some() || asked_by == Some(AskedBy::Agent);
     let mut waited = Duration::ZERO;
-    while request.caller_session_id.is_some() && cx.update(|cx| crate::freeze::watch::holds(cx)) {
+    while agents && cx.update(|cx| crate::freeze::watch::holds(cx)) {
         if waited >= HOLD_LIMIT {
             return false;
         }
@@ -103,8 +114,13 @@ async fn may_start(request: &CreateRequest, cx: &mut AsyncApp) -> bool {
     true
 }
 
-async fn run(request: CreateRequest, this: &WeakEntity<AppState>, cx: &mut AsyncApp) -> Response {
-    if !may_start(&request, cx).await {
+async fn run(
+    request: CreateRequest,
+    asked_by: Option<AskedBy>,
+    this: &WeakEntity<AppState>,
+    cx: &mut AsyncApp,
+) -> Response {
+    if !may_start(&request, asked_by, cx).await {
         return error(
             ErrorCode::CapacityExceeded,
             "macOS on this Mac stands still, probably over an unanswered permission \
@@ -114,7 +130,7 @@ async fn run(request: CreateRequest, this: &WeakEntity<AppState>, cx: &mut Async
         );
     }
     let started = match update_in_main_window(this, cx, |state, window, cx| {
-        begin(&request, state, window, cx)
+        begin(&request, asked_by, state, window, cx)
     }) {
         Ok(inner) => inner,
         Err(e) => return error(ErrorCode::Internal, e.to_string()),
@@ -128,7 +144,15 @@ async fn run(request: CreateRequest, this: &WeakEntity<AppState>, cx: &mut Async
     // Wait for allele to observe the prompt being submitted, re-sending the
     // submit keystroke on a backoff until it does. See `SUBMIT_RETRIES_MS`.
     let deadline = PROMPT_CONFIRM_TIMEOUT.as_millis() / POLL_INTERVAL.as_millis();
-    let mut retries = SUBMIT_RETRIES_MS.iter().peekable();
+    let by_person = asked_by == Some(AskedBy::Person);
+    // Enter in a session that a person has open could answer what it asks them.
+    let mut retries = if by_person {
+        &[][..]
+    } else {
+        &SUBMIT_RETRIES_MS[..]
+    }
+    .iter()
+    .peekable();
     let mut elapsed_ms: u128 = 0;
 
     for _ in 0..deadline {
@@ -148,10 +172,7 @@ async fn run(request: CreateRequest, this: &WeakEntity<AppState>, cx: &mut Async
             observe(state, &started.session_id, cx)
         });
         match state {
-            Ok(Some(observed))
-                if consumed_prompt(observed.status)
-                    && observed.status != started.claimed_status =>
-            {
+            Ok(Some(observed)) if answers(&observed, started.claimed_status, by_person) => {
                 return Response::Created {
                     session: CreatedSession {
                         session_id: started.session_id,
@@ -212,6 +233,8 @@ struct Started {
 /// never describe a different moment than the status it is reported beside.
 struct Observed {
     status: SessionStatus,
+    /// Its folder is still being made, so there is no session to open yet.
+    loading: bool,
     reply_to: Option<String>,
 }
 
@@ -223,6 +246,7 @@ struct Observed {
 /// modal raised for a caller that is not a person is a hang.
 fn begin(
     request: &CreateRequest,
+    asked_by: Option<AskedBy>,
     state: &mut AppState,
     window: &mut gpui::Window,
     cx: &mut gpui::Context<AppState>,
@@ -276,6 +300,114 @@ fn begin(
         ));
     }
 
+    // A person's own session is neither counted nor limited, as one started in
+    // this Mac's window isn't.
+    let by_person = asked_by == Some(AskedBy::Person);
+    let depth = if by_person {
+        None
+    } else {
+        Some(admit(request, state, cx)?)
+    };
+
+    // Validated *before* a workspace is provisioned, so a refused group does
+    // not leave a clone and a branch behind for a request that failed. Interned
+    // in the same step, which is what makes `Review` join an existing `review`
+    // rather than creating a second group (DEV-853).
+    let group = match request.group.as_deref() {
+        Some(raw) => state.projects[project_idx]
+            .intern_group(raw)
+            .map_err(|e| (ErrorCode::BadRequest, e.message()))?,
+        None => None,
+    };
+
+    let name = unique_name(state, request.name.trim());
+    let (origin, prompt, sender) = match depth {
+        None => own_session(&request.prompt),
+        Some(depth) => dispatched(request, depth, state),
+    };
+
+    // The id comes back from the call that minted it (DEV-601).
+    //
+    // It used to be inferred: snapshot `sessions` before, then take the first
+    // entry in `loading_sessions` that was not in that snapshot. The snapshot
+    // never included `loading_sessions`, and the new session is appended last,
+    // so any other entry already provisioning — a concurrent dispatch, a
+    // human's New Session, or a discard's "(archiving)" placeholder — was
+    // claimed in its place. Deterministic, not a race: wrong every time the
+    // list was non-empty. The caller then received a foreign id, the dispatch
+    // attribution was filed under it (leaving the real session `human` and
+    // undiscardable), and the submit retries below were typed into someone
+    // else's terminal.
+    let session_id = state
+        .add_session_to_project_with_details(
+            project_idx,
+            name.clone(),
+            None,
+            None,
+            prompt.clone(),
+            request.orchestration,
+            window,
+            cx,
+        )
+        .ok_or_else(|| {
+            (
+                ErrorCode::CloneFailed,
+                "allele did not begin provisioning a session folder".to_string(),
+            )
+        })?;
+    // Before the prompt is typed, which waits for the session to start.
+    if let (Some(sender), Some(prompt)) = (sender, &prompt) {
+        crate::senders::record(&session_id, &sender, prompt);
+    }
+
+    // A session created a moment ago cannot already have consumed a prompt.
+    // If one has, the id does not describe this request, and confirming it
+    // would report success for a prompt this caller never delivered. The id
+    // fix above should make this unreachable; it is here so that any future
+    // path handing back a stale or already-running session fails loudly
+    // instead of silently certifying someone else's work.
+    let claimed_status = observe(state, &session_id, cx)
+        .map(|observed| observed.status)
+        .unwrap_or(SessionStatus::Suspended);
+    if consumed_prompt(claimed_status) {
+        return Err((
+            ErrorCode::Internal,
+            format!(
+                "session {session_id} had already consumed a prompt when it was claimed, \
+                 so it cannot be the session this request created"
+            ),
+        ));
+    }
+
+    // Recorded against the loading session so attribution survives even if
+    // provisioning fails and a human is left looking at the wreckage. A
+    // person's own is recorded too: it says that nobody at this window asked,
+    // so the keyboard and the selection stay where they are.
+    state
+        .pending_dispatch_origins
+        .insert(session_id.clone(), origin);
+    // Likewise the group: the clone lands asynchronously, so there is no
+    // `Session` to set it on yet. Claimed at materialisation (DEV-853).
+    if let Some(group) = group {
+        state
+            .pending_session_groups
+            .insert(session_id.clone(), group);
+    }
+
+    Ok(Started {
+        session_id,
+        name,
+        project: state.projects[project_idx].name.clone(),
+        claimed_status,
+    })
+}
+
+/// The depth of the session an agent asks for, or why it may not have one.
+fn admit(
+    request: &CreateRequest,
+    state: &AppState,
+    cx: &mut gpui::Context<AppState>,
+) -> Result<u8, (ErrorCode, String)> {
     // Depth comes from allele's own record of the calling session, not from
     // the request. An unknown caller is depth 0 — see `caller_session_id`.
     //
@@ -302,7 +434,7 @@ fn begin(
             .iter()
             .map(|o| admission::live_dispatched_count(o.read(cx)))
             .sum::<usize>();
-    let depth = admission::admit(&caller_origin, live, &limits).map_err(|code| {
+    admission::admit(&caller_origin, live, &limits).map_err(|code| {
         // Announced on the `allele.ext/1` stream, because a refusal leaves no
         // trace in any session's state for a subscriber to notice (DEV-1254).
         let (wire, limit) = match code {
@@ -329,20 +461,21 @@ fn begin(
             ),
         };
         (code, message)
-    })?;
+    })
+}
 
-    // Validated *before* a workspace is provisioned, so a refused group does
-    // not leave a clone and a branch behind for a request that failed. Interned
-    // in the same step, which is what makes `Review` join an existing `review`
-    // rather than creating a second group (DEV-853).
-    let group = match request.group.as_deref() {
-        Some(raw) => state.projects[project_idx]
-            .intern_group(raw)
-            .map_err(|e| (ErrorCode::BadRequest, e.message()))?,
-        None => None,
-    };
+/// What a new session is recorded as, what it is told, and who told it when
+/// that was not the user.
+type Start = (SessionOrigin, Option<String>, Option<crate::stream::Sender>);
 
-    let name = unique_name(state, request.name.trim());
+/// A person's own session: their prompt as they wrote it, or none.
+fn own_session(prompt: &str) -> Start {
+    let prompt = (!prompt.trim().is_empty()).then(|| prompt.to_string());
+    (SessionOrigin::Human, prompt, None)
+}
+
+/// A session an agent asked for, at `depth`.
+fn dispatched(request: &CreateRequest, depth: u8, state: &AppState) -> Start {
     let caller = request
         .caller_session_id
         .as_deref()
@@ -363,81 +496,8 @@ fn begin(
     // that in its first line — see `dispatch_preamble`. See DEV-440.
     let prompt =
         address::compose_dispatch_prompt(request.caller_reply_to.as_deref(), &request.prompt);
-
-    // The id comes back from the call that minted it (DEV-601).
-    //
-    // It used to be inferred: snapshot `sessions` before, then take the first
-    // entry in `loading_sessions` that was not in that snapshot. The snapshot
-    // never included `loading_sessions`, and the new session is appended last,
-    // so any other entry already provisioning — a concurrent dispatch, a
-    // human's New Session, or a discard's "(archiving)" placeholder — was
-    // claimed in its place. Deterministic, not a race: wrong every time the
-    // list was non-empty. The caller then received a foreign id, the dispatch
-    // attribution was filed under it (leaving the real session `human` and
-    // undiscardable), and the submit retries below were typed into someone
-    // else's terminal.
-    let session_id = state
-        .add_session_to_project_with_details(
-            project_idx,
-            name.clone(),
-            None,
-            None,
-            Some(prompt.clone()),
-            request.orchestration,
-            window,
-            cx,
-        )
-        .ok_or_else(|| {
-            (
-                ErrorCode::CloneFailed,
-                "allele did not begin provisioning a session folder".to_string(),
-            )
-        })?;
-    // Before the prompt is typed, which waits for the session to start.
-    crate::senders::record(
-        &session_id,
-        &crate::stream::Sender::Session(Some(by_label)),
-        &prompt,
-    );
-
-    // A session created a moment ago cannot already have consumed a prompt.
-    // If one has, the id does not describe this request, and confirming it
-    // would report success for a prompt this caller never delivered. The id
-    // fix above should make this unreachable; it is here so that any future
-    // path handing back a stale or already-running session fails loudly
-    // instead of silently certifying someone else's work.
-    let claimed_status = observe(state, &session_id, cx)
-        .map(|observed| observed.status)
-        .unwrap_or(SessionStatus::Suspended);
-    if consumed_prompt(claimed_status) {
-        return Err((
-            ErrorCode::Internal,
-            format!(
-                "session {session_id} had already consumed a prompt when it was claimed, \
-                 so it cannot be the session this request created"
-            ),
-        ));
-    }
-
-    // Recorded against the loading session so attribution survives even if
-    // provisioning fails and a human is left looking at the wreckage.
-    state
-        .pending_dispatch_origins
-        .insert(session_id.clone(), origin);
-    // Likewise the group: the clone lands asynchronously, so there is no
-    // `Session` to set it on yet. Claimed at materialisation (DEV-853).
-    if let Some(group) = group {
-        state
-            .pending_session_groups
-            .insert(session_id.clone(), group);
-    }
-
-    Ok(Started {
-        session_id,
-        name,
-        project: state.projects[project_idx].name.clone(),
-        claimed_status,
-    })
+    let sender = crate::stream::Sender::Session(Some(by_label));
+    (origin, Some(prompt), Some(sender))
 }
 
 /// A name no session has ever carried, live or archived.
@@ -512,6 +572,7 @@ fn observe(state: &AppState, session_id: &str, cx: &gpui::App) -> Option<Observe
         // process there is nothing to address.
         return Some(Observed {
             status: SessionStatus::Suspended,
+            loading: true,
             reply_to: None,
         });
     }
@@ -522,8 +583,18 @@ fn observe(state: &AppState, session_id: &str, cx: &gpui::App) -> Option<Observe
         .find(|s| s.id == session_id)
         .map(|s| Observed {
             status: s.status,
+            loading: false,
             reply_to: address::for_session(s, cx),
         })
+}
+
+/// Whether a create can be answered: for a person once the session exists,
+/// otherwise once it is seen to have taken its prompt.
+fn answers(observed: &Observed, claimed: SessionStatus, by_person: bool) -> bool {
+    if by_person {
+        return !observed.loading;
+    }
+    consumed_prompt(observed.status) && observed.status != claimed
 }
 
 /// Whether a status implies the agent consumed its prompt.
@@ -753,6 +824,15 @@ mod tests {
         ends: Option<Duration>,
         cx: &mut gpui::TestAppContext,
     ) -> (bool, Duration) {
+        asked_in_a_freeze_by(None, caller, ends, cx)
+    }
+
+    fn asked_in_a_freeze_by(
+        asked_by: Option<AskedBy>,
+        caller: Option<&str>,
+        ends: Option<Duration>,
+        cx: &mut gpui::TestAppContext,
+    ) -> (bool, Duration) {
         let request = CreateRequest {
             project: "alpha".into(),
             name: "worker".into(),
@@ -765,8 +845,10 @@ mod tests {
         cx.update(|cx| crate::freeze::watch::set_for_test(true, cx));
         let answer = std::rc::Rc::new(std::cell::Cell::new(None));
         let slot = answer.clone();
-        cx.spawn(|mut cx| async move { slot.set(Some(may_start(&request, &mut cx).await)) })
-            .detach();
+        cx.spawn(
+            |mut cx| async move { slot.set(Some(may_start(&request, asked_by, &mut cx).await)) },
+        )
+        .detach();
         let mut waited = Duration::ZERO;
         loop {
             cx.run_until_parked();
@@ -800,6 +882,93 @@ mod tests {
     #[gpui::test]
     fn a_persons_own_request_does_not_wait(cx: &mut gpui::TestAppContext) {
         assert_eq!(asked_in_a_freeze(None, None, cx), (true, Duration::ZERO));
+        assert_eq!(
+            asked_in_a_freeze_by(Some(AskedBy::Person), None, None, cx),
+            (true, Duration::ZERO)
+        );
+    }
+
+    /// Its session is on the other Mac, so the request names none (DEV-1194).
+    #[gpui::test]
+    fn an_agent_at_a_paired_mac_waits_too(cx: &mut gpui::TestAppContext) {
+        let (may, waited) = asked_in_a_freeze_by(Some(AskedBy::Agent), None, None, cx);
+        assert!(!may);
+        assert!(waited >= HOLD_LIMIT, "{waited:?}");
+    }
+
+    // ── Who asked (DEV-1194) ────────────────────────────────────────────
+
+    #[test]
+    fn a_persons_session_is_their_own_with_their_words_only() {
+        let (origin, prompt, sender) = own_session("read the brief");
+        assert_eq!(origin, SessionOrigin::Human);
+        assert_eq!(prompt.as_deref(), Some("read the brief"));
+        assert_eq!(sender, None);
+        assert_eq!(own_session(" \n").1, None, "no prompt, so nothing is sent");
+    }
+
+    #[test]
+    fn a_persons_create_is_answered_once_the_session_exists() {
+        let seen = |status, loading| Observed {
+            status,
+            loading,
+            reply_to: None,
+        };
+        let claimed = SessionStatus::Suspended;
+        assert!(!answers(&seen(claimed, true), claimed, true));
+        assert!(answers(&seen(SessionStatus::Idle, false), claimed, true));
+        // Anyone else is told only when the prompt was taken.
+        assert!(!answers(&seen(SessionStatus::Idle, false), claimed, false));
+        assert!(answers(
+            &seen(SessionStatus::Running, false),
+            claimed,
+            false
+        ));
+    }
+
+    /// With the cap at zero. The group is too long, so the one that gets past
+    /// the limits is refused there and no folder is made.
+    #[gpui::test]
+    fn only_a_persons_session_is_outside_the_cap(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().expect("a folder");
+        let mut settings = crate::settings::Settings {
+            agents: vec![crate::settings::AgentConfig {
+                id: "stand-in".into(),
+                kind: crate::settings::AgentKind::Generic,
+                display_name: "Stand-in".into(),
+                path: Some("/bin/sh".into()),
+                extra_args: Vec::new(),
+                enabled: true,
+            }],
+            ..Default::default()
+        };
+        settings.dispatch.max_sessions = 0;
+        let fx = Fixture::build(
+            crate::app_state::fixture::FixtureSpec {
+                projects: vec![Project::new("alpha".into(), dir.path().into())],
+                settings,
+                ..Default::default()
+            },
+            cx,
+        );
+        let request = CreateRequest {
+            project: "alpha".into(),
+            name: "worker".into(),
+            prompt: String::new(),
+            orchestration: Default::default(),
+            caller_session_id: None,
+            caller_reply_to: None,
+            group: Some("g".repeat(200)),
+        };
+        let mut refused = |by| {
+            fx.update(cx, |state, window, cx| {
+                begin(&request, by, state, window, cx).err().map(|e| e.0)
+            })
+        };
+        assert_eq!(refused(Some(AskedBy::Person)), Some(ErrorCode::BadRequest));
+        for by in [None, Some(AskedBy::Agent)] {
+            assert_eq!(refused(by), Some(ErrorCode::CapacityExceeded), "{by:?}");
+        }
     }
 
     #[test]

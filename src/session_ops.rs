@@ -767,9 +767,9 @@ impl AppState {
                 // clone lands here, so it is already readable. DEV-425 made
                 // the same call for the sidebar selection further down.
                 let initial_focus = InitialFocus::unless_dispatched(
-                    this.pending_dispatch_origins
-                        .get(&session_id)
-                        .is_some_and(|origin| origin.is_dispatched()),
+                    // Also a person's own from a paired Mac: they are not at
+                    // this keyboard (DEV-1194).
+                    this.pending_dispatch_origins.contains_key(&session_id),
                 );
                 let initial_font_size = this.user_settings.font_size;
                 let terminal_view = cx.new(|cx| {
@@ -902,7 +902,9 @@ impl AppState {
                 session.branch_locked = branch_locked;
                 // Claim any dispatch attribution parked for this id while the
                 // workspace was being provisioned (DEV-415).
-                if let Some(origin) = this.pending_dispatch_origins.remove(&session.id) {
+                let parked = this.pending_dispatch_origins.remove(&session.id);
+                let asked_here = parked.is_none();
+                if let Some(origin) = parked {
                     session.origin = origin;
                 }
                 // Same for the sidebar group (DEV-853) — and for the same
@@ -913,7 +915,6 @@ impl AppState {
                 if let Some(group) = this.pending_session_groups.remove(&session.id) {
                     session.group = Some(group);
                 }
-                let dispatched = session.origin.is_dispatched();
 
                 let Some(project) = this.projects.get_mut(project_idx) else {
                     return;
@@ -931,8 +932,8 @@ impl AppState {
                 // *more* disruptive than starting them by hand, which defeats
                 // the point. The session still appears in the sidebar with its
                 // "dispatched by …" attribution, so it is announced without
-                // interrupting.
-                if !dispatched {
+                // interrupting. A person at a paired Mac isn't here either.
+                if asked_here {
                     this.active = Some(cursor);
                 }
                 this.apply_project_config(cursor, initial_focus, window, cx);

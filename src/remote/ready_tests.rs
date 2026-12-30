@@ -84,7 +84,7 @@ struct Lists;
 
 #[async_trait]
 impl RemoteDispatch for Lists {
-    async fn call(&self, _: Request) -> Response {
+    async fn call(&self, _: Request, _: Option<crate::dispatch::protocol::AskedBy>) -> Response {
         Response::Projects { projects: vec![] }
     }
 }

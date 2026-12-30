@@ -8,7 +8,7 @@
 //!                                       ◄───  hello {protocol, name, permissions}
 //!                                             | refused {code, message}, then
 //!                                               wait for the client to hang up
-//!   request {id, op}                     ───► permissions(peer), read now
+//!   request {id, by, op}                 ───► permissions(peer), read now
 //!                                             ├ not granted → permission_denied
 //!                                             └ granted     → the control.sock
 //!                                                             drain, unchanged
@@ -46,7 +46,7 @@ use super::registry::PeerRegistry;
 use super::screen::{Attachments, Handled, ScreenSource};
 use super::transport::{PeerConnection, PeerId, PeerStream};
 use super::wire::{self, write_frame, Frame, StreamRefusal, MAX_PEER_FRAME, PROTOCOL_VERSION};
-use crate::dispatch::protocol::{ErrorCode, Request, Response};
+use crate::dispatch::protocol::{AskedBy, ErrorCode, Request, Response};
 use crate::dispatch::server::{forward, ControlRequest};
 use crate::project_adds::{AddUpdate, Asked, ProjectAdds};
 use crate::ready::ReadyChecks;
@@ -73,12 +73,19 @@ pub enum Need {
     Control,
     /// Adds a project to this machine: `control`, and the switch for it.
     AddProjects,
+    /// Changes something for an agent: `control`, and the switch for it.
+    Agents,
+    /// For a person only. No grant covers it.
+    Person,
 }
 
 /// The grant `op` needs. Exhaustive on purpose: a new dispatch op does not
 /// compile until someone decides what it needs remotely.
-pub fn need(op: &Request) -> Need {
-    match op {
+///
+/// A request that doesn't say who asked comes from an older Allele. It needs
+/// what it always did.
+pub fn need(op: &Request, by: Option<AskedBy>) -> Need {
+    let need = match op {
         Request::ProjectsList | Request::SessionsList | Request::SessionsStatus { .. } => {
             Need::View
         }
@@ -93,6 +100,12 @@ pub fn need(op: &Request) -> Need {
         // the caller, so these are refused whatever the grant (DEV-1267).
         Request::DecisionsList { .. } => Need::View,
         Request::DecisionsPost(_) | Request::DecisionsWithdraw { .. } => Need::Control,
+    };
+    match (need, by) {
+        (Need::Control, Some(AskedBy::Agent)) => Need::Agents,
+        // As on `control.sock`: adding a project is not for agents (§7.9).
+        (Need::AddProjects, Some(AskedBy::Agent)) => Need::Person,
+        (need, _) => need,
     }
 }
 
@@ -101,6 +114,8 @@ pub fn allows(permissions: PeerPermissions, need: Need) -> bool {
         Need::View => permissions.view,
         Need::Control => permissions.control,
         Need::AddProjects => permissions.may_add_projects(),
+        Need::Agents => permissions.may_use_agents(),
+        Need::Person => false,
     }
 }
 
@@ -126,7 +141,8 @@ pub fn op_name(op: &Request) -> &'static str {
 /// `caller_reply_to` name a session and a socket *on this machine*; a peer has
 /// neither, so a value it sends is either wrong or borrowed from a local
 /// session. Absent, the request is treated like any caller with no session —
-/// which still counts against the cap and the depth limit.
+/// which still counts against the cap and the depth limit unless a person made
+/// it ([`AskedBy`]).
 fn localise(op: Request) -> Request {
     match op {
         Request::SessionsCreate(mut req) => {
@@ -155,7 +171,7 @@ fn localise(op: Request) -> Request {
 /// foreground drain; tests answer from a script.
 #[async_trait]
 pub trait RemoteDispatch: Send + Sync {
-    async fn call(&self, op: Request) -> Response;
+    async fn call(&self, op: Request, by: Option<AskedBy>) -> Response;
 }
 
 /// The production [`RemoteDispatch`]: the same channel `control.sock` feeds.
@@ -174,9 +190,9 @@ impl RemoteDispatch for ControlQueue {
     /// `control.sock`'s own hand-off, so the two cannot differ on timeouts or
     /// errors. It blocks on a std channel, so it runs on the blocking pool —
     /// at most [`MAX_IN_FLIGHT`] threads per connection.
-    async fn call(&self, op: Request) -> Response {
+    async fn call(&self, op: Request, by: Option<AskedBy>) -> Response {
         let tx = self.tx.clone();
-        tokio::task::spawn_blocking(move || forward(op, None, &tx))
+        tokio::task::spawn_blocking(move || forward(op, None, by, &tx))
             .await
             .unwrap_or_else(|_| internal("Allele did not answer"))
     }
@@ -189,7 +205,7 @@ pub struct Unavailable;
 #[cfg(test)]
 #[async_trait]
 impl RemoteDispatch for Unavailable {
-    async fn call(&self, _: Request) -> Response {
+    async fn call(&self, _: Request, _: Option<AskedBy>) -> Response {
         internal("remote dispatch is not available in this Allele")
     }
 }
@@ -410,8 +426,8 @@ async fn run(
         let Ok(body) = body else {
             break Ended::Stream; // the client finished, or the stream broke
         };
-        let (id, op) = match wire::decode(&body) {
-            Ok(Frame::Request { id, op }) => (id, op),
+        let (id, by, op) = match wire::decode(&body) {
+            Ok(Frame::Request { id, by, op }) => (id, by, op),
             Ok(Frame::SubscribeStatus) => {
                 match subscribe_status(registry, peer, ctx, &out, &mut status_push).await {
                     Subscribed::Started | Subscribed::Refused => continue,
@@ -452,7 +468,7 @@ async fn run(
             },
         };
 
-        match admit(registry, peer, &op) {
+        match admit(registry, peer, &op, by) {
             Admission::Gone => break Ended::Connection(NOT_PAIRED.into()),
             Admission::Refused(result) => {
                 if out.send(Frame::Response { id, result }).await.is_err() {
@@ -465,13 +481,13 @@ async fn run(
                 };
                 // The wait for a slot can be long (creates clone workspaces);
                 // a grant revoked meanwhile must stop this request too.
-                if !still_allowed(registry, peer, &op) {
+                if !still_allowed(registry, peer, &op, by) {
                     tracing::debug!(
                         "remote: {} {} refused: grant changed while queued",
                         peer.short(),
                         op_name(&op)
                     );
-                    let result = denied(&op, need(&op));
+                    let result = denied(&op, need(&op, by));
                     if out.send(Frame::Response { id, result }).await.is_err() {
                         break Ended::Stream;
                     }
@@ -511,7 +527,7 @@ async fn run(
                 }
                 let (out, dispatch) = (out.clone(), Arc::clone(&ctx.dispatch));
                 tokio::spawn(async move {
-                    let result = redact(dispatch.call(localise(op)).await);
+                    let result = redact(dispatch.call(localise(op), by).await);
                     let _ = out.send(Frame::Response { id, result }).await;
                     drop(permit);
                 });
@@ -699,7 +715,7 @@ enum Admission {
 
 /// Decide one request against the peer's grant as it is now, and write its
 /// one log line.
-fn admit(registry: &PeerRegistry, peer: PeerId, op: &Request) -> Admission {
+fn admit(registry: &PeerRegistry, peer: PeerId, op: &Request, by: Option<AskedBy>) -> Admission {
     let Some(trusted) = registry.get(peer) else {
         tracing::info!(
             "remote: {} {} refused: no longer paired",
@@ -708,13 +724,17 @@ fn admit(registry: &PeerRegistry, peer: PeerId, op: &Request) -> Admission {
         );
         return Admission::Gone;
     };
-    let need = need(op);
+    let need = need(op, by);
     let granted = allows(trusted.permissions, need);
     tracing::info!(
-        "remote: \u{201c}{}\u{201d} ({}) {} {}",
+        "remote: \u{201c}{}\u{201d} ({}) {}{} {}",
         trusted.machine_name,
         peer.short(),
         op_name(op),
+        match by {
+            Some(AskedBy::Agent) => " for an agent",
+            _ => "",
+        },
         if granted {
             "allowed"
         } else {
@@ -722,6 +742,8 @@ fn admit(registry: &PeerRegistry, peer: PeerId, op: &Request) -> Admission {
                 Need::View => "refused: needs view",
                 Need::Control => "refused: needs control",
                 Need::AddProjects => "refused: needs control and \u{201c}Add projects\u{201d}",
+                Need::Agents => "refused: its agents are not let in",
+                Need::Person => "refused: only a person may",
             }
         }
     );
@@ -732,10 +754,10 @@ fn admit(registry: &PeerRegistry, peer: PeerId, op: &Request) -> Admission {
     }
 }
 
-fn still_allowed(registry: &PeerRegistry, peer: PeerId, op: &Request) -> bool {
+fn still_allowed(registry: &PeerRegistry, peer: PeerId, op: &Request, by: Option<AskedBy>) -> bool {
     registry
         .permissions(peer)
-        .is_some_and(|p| allows(p, need(op)))
+        .is_some_and(|p| allows(p, need(op, by)))
 }
 
 fn denied(op: &Request, need: Need) -> Response {
@@ -743,6 +765,22 @@ fn denied(op: &Request, need: Need) -> Response {
         Need::View => "view",
         Need::Control => "control",
         Need::AddProjects => "control and \u{201c}Add projects\u{201d}",
+        Need::Agents => {
+            return Response::Error {
+                code: ErrorCode::PermissionDenied,
+                message: format!(
+                    "{}: the other Mac doesn't let agents on this Mac start or change \
+                     sessions there",
+                    op_name(op)
+                ),
+            }
+        }
+        Need::Person => {
+            return Response::Error {
+                code: ErrorCode::PermissionDenied,
+                message: format!("{} is for a person, not for an agent", op_name(op)),
+            }
+        }
     };
     Response::Error {
         code: ErrorCode::PermissionDenied,
@@ -863,10 +901,15 @@ mod tests {
             }),
         ];
         for op in &view {
-            assert_eq!(need(op), Need::View, "{op:?}");
+            for by in [None, Some(AskedBy::Person), Some(AskedBy::Agent)] {
+                assert_eq!(need(op, by), Need::View, "{op:?} {by:?}");
+            }
         }
         for op in &control {
-            assert_eq!(need(op), Need::Control, "{op:?}");
+            for by in [None, Some(AskedBy::Person)] {
+                assert_eq!(need(op, by), Need::Control, "{op:?} {by:?}");
+            }
+            assert_eq!(need(op, Some(AskedBy::Agent)), Need::Agents, "{op:?}");
         }
     }
 
@@ -879,9 +922,19 @@ mod tests {
             view: false,
             control: true,
             add_projects: false,
+            agents: false,
         };
         assert!(!allows(control_only, Need::View));
         assert!(allows(control_only, Need::Control));
+        assert!(!allows(control_only, Need::Agents));
+        let everything = PeerPermissions {
+            view: true,
+            control: true,
+            add_projects: true,
+            agents: true,
+        };
+        assert!(allows(everything, Need::Agents));
+        assert!(!allows(everything, Need::Person));
     }
 
     /// Captures formatted log lines for the duration of a closure.
@@ -931,7 +984,7 @@ mod tests {
             ),
         ] {
             let lines = logged(|| {
-                admit(&registry, id, &op);
+                admit(&registry, id, &op, None);
             });
             assert_eq!(lines.len(), 1, "{lines:?}");
             let line = &lines[0];

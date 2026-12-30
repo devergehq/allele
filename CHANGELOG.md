@@ -37,6 +37,11 @@ Changes on `master` awaiting the next tagged release.
   anyway* lets them go. You can always start one yourself, and Allele ends no program.
 
 ### Changed
+- **What you do on a paired Mac from here counts as you, not as an agent** (DEV-1194). A
+  session you start there is an ordinary one: no "dispatched by an agent", no text added to
+  your prompt, and it doesn't count towards the limit for agents. Without a prompt it simply
+  opens. Interrupt and Discard work on every session there, also on one started by hand. It
+  doesn't take the keyboard from whoever is at that Mac. Both Macs need this version.
 - New Session no longer picks an unrelated project when the chosen Mac doesn't have this one
   (DEV-2030).
 

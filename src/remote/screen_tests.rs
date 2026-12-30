@@ -143,7 +143,7 @@ struct Lists;
 
 #[async_trait]
 impl RemoteDispatch for Lists {
-    async fn call(&self, _: Request) -> Response {
+    async fn call(&self, _: Request, _: Option<crate::dispatch::protocol::AskedBy>) -> Response {
         Response::Sessions { sessions: vec![] }
     }
 }
@@ -228,11 +228,13 @@ const CONTROL: PeerPermissions = PeerPermissions {
     view: true,
     control: true,
     add_projects: false,
+    agents: false,
 };
 const NOTHING: PeerPermissions = PeerPermissions {
     view: false,
     control: false,
     add_projects: false,
+    agents: false,
 };
 
 async fn read(stream: &mut PeerStream) -> Frame {
@@ -420,6 +422,7 @@ async fn requests_are_still_answered_while_a_session_is_attached() {
 
     let request = Frame::Request {
         id: 7,
+        by: None,
         op: Request::SessionsList,
     };
     write_frame(&mut control.send, &request).await.unwrap();
@@ -931,6 +934,7 @@ async fn a_resize_from_another_mac_is_ignored_and_the_host_keeps_its_size() {
     // The stream carries on: requests are still answered.
     let list = Frame::Request {
         id: 7,
+        by: None,
         op: Request::SessionsList,
     };
     write_frame(&mut control.send, &list).await.unwrap();

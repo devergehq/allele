@@ -426,6 +426,10 @@ pub(crate) struct AppState {
     /// otherwise a dispatched session would appear human-started for the
     /// several seconds it takes to clone, and would stay that way if allele
     /// were quit in between.
+    ///
+    /// A session that a person started from a paired Mac is parked as `Human`
+    /// (DEV-1194). An entry means nobody at this window asked for it, so it takes
+    /// neither the keyboard nor the selection.
     pub(crate) pending_dispatch_origins:
         std::collections::HashMap<String, crate::session::SessionOrigin>,
     /// Sidebar group for sessions still being provisioned (DEV-853).

@@ -45,7 +45,7 @@ use super::peers::PeerPermissions;
 use super::screen::{PendingAttach, ScreenClient};
 use super::transport::{PathInfo, PeerConnection, PeerId, PeerStream, PeerTransport};
 use super::wire::{read_frame_within, write_frame, Frame, MAX_PEER_FRAME, PROTOCOL_VERSION};
-use crate::dispatch::protocol::{Request, Response};
+use crate::dispatch::protocol::{AskedBy, Request, Response};
 use crate::project_adds::AddUpdate;
 use crate::status_feed::client::Reachability;
 use crate::status_feed::{DeltaOutcome, RemoteHostState, StatusDelta, StatusSnapshot, Transition};
@@ -151,6 +151,7 @@ impl fmt::Display for CallError {
 /// One op on its way to a host, with where to send the answer.
 pub(crate) struct OpCall {
     pub(crate) op: Request,
+    pub(crate) by: AskedBy,
     pub(crate) reply: oneshot::Sender<Result<Response, CallError>>,
 }
 
@@ -582,7 +583,7 @@ async fn session(
                 pending.retain(|_, reply| !reply.is_closed());
                 let id = next_id;
                 next_id += 1;
-                let request = Frame::Request { id, op: call.op };
+                let request = Frame::Request { id, by: Some(call.by), op: call.op };
                 if write_frame(&mut send, &request).await.is_err() {
                     let _ = call.reply.send(Err(CallError::Dropped));
                     break SessionEnd::Dropped;

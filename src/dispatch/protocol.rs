@@ -21,6 +21,18 @@ use crate::session::{Orchestration, SessionStatus};
 
 // ── Requests ────────────────────────────────────────────────────────────
 
+/// Who on a paired Mac made a request (DEV-1194). That Mac's Allele says so, in
+/// the frame around the request. `None` wherever this is optional: the request
+/// came over `control.sock`, or from an Allele that doesn't say yet.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AskedBy {
+    /// Someone clicked in that Mac's window. They count as this Mac's user.
+    Person,
+    /// An agent in one of that Mac's sessions.
+    Agent,
+}
+
 /// A call from an MCP client.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "op", rename_all = "snake_case")]
