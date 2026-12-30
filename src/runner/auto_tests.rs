@@ -201,6 +201,58 @@ fn a_session_its_mac_has_counted_is_not_counted_here() {
     assert_eq!(count(Instant::now() + ON_ITS_WAY * 2), 0);
 }
 
+/// That Mac is asked again first. Until the create leaves, others count it, and
+/// a start that is refused before that is given up.
+#[gpui::test]
+fn a_session_counts_until_its_create_has_left(cx: &mut gpui::TestAppContext) {
+    cx.executor().allow_parking();
+    for refused in [false, true] {
+        let coming = Coming::default();
+        let desk = mac!("Desk");
+        let ticket = coming.pick(&[desk], Instant::now()).unwrap().ticket;
+        let request = serde_json::json!({ "project": "app", "name": "Worker", "prompt": "go" });
+        let order = Order {
+            peer: TrustedPeer::newly_paired(LocalIdentity::ephemeral().id(), "Desk"),
+            job: start::Job {
+                project: serde_json::from_value(serde_json::json!({ "name": "app" })).unwrap(),
+                folder: None,
+                request: serde_json::from_value(request).unwrap(),
+            },
+            why: None,
+        };
+        let (reply, told) = std::sync::mpsc::channel();
+        let tickets = coming.clone();
+        cx.update(|cx| {
+            cx.spawn(async move |cx| {
+                let sent = RefCell::new(Vec::new());
+                let ask = |op| {
+                    sent.borrow_mut().push(tickets.lock()[0].sent.is_some());
+                    let refusal = refused.then_some("is full");
+                    let offer = mac!("Desk", refusal: refusal).machine.offer.unwrap();
+                    at_once(match op {
+                        Request::RunnerOffer { .. } => Ok(Response::RunnerOffer { offer }),
+                        _ => Err(CallError::Dropped),
+                    })
+                };
+                start_there(order, ticket, &tickets, ask, cx).await;
+                let _ = reply.send(sent.into_inner());
+            })
+            .detach();
+        });
+        let sent = (0..2_000).find_map(|_| {
+            cx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(5));
+            told.try_recv().ok()
+        });
+        let (sent, left) = (sent.expect("in time"), coming.lock().len());
+        if refused {
+            assert_eq!((sent, left), (vec![false], 0));
+        } else {
+            assert_eq!((sent, left), (vec![false, true], 1));
+        }
+    }
+}
+
 #[tokio::test]
 async fn the_next_mac_is_chosen_when_the_project_is_not_ready() {
     let checked = RefCell::new(Vec::new());
@@ -240,7 +292,11 @@ fn a_check_counts_for_an_hour() {
     };
     assert_eq!(offer(true, 3599), Some(Ok(())));
     let failed = offer(false, 3599).unwrap().unwrap_err();
-    assert_eq!(failed, "isn't ready for this project: no key");
+    let again = "\u{201c}Check if Ready\u{201d} there checks again)";
+    let why = "isn't ready for this project: no key";
+    assert_eq!(failed, format!("{why} (checked 59 min ago; {again}"));
+    let failed = offer(false, 59).unwrap().unwrap_err();
+    assert_eq!(failed, format!("{why} (checked just now; {again}"));
     assert_eq!(offer(true, 3600), None);
     assert_eq!(last_check(&mac!("Desk").machine.offer.unwrap()), None);
 }
@@ -316,7 +372,7 @@ fn auto_goes_the_way_of_a_session_here(cx: &mut gpui::TestAppContext) {
     assert_eq!(code, ErrorCode::MachineRefused);
     assert_eq!(
         text,
-        "No Mac can take this session now: this Mac isn't ready for this project: no key. \
-         Nothing was started"
+        "No Mac can take this session now: this Mac isn't ready for this project: no key \
+         (checked just now; \u{201c}Check if Ready\u{201d} there checks again). Nothing was started"
     );
 }

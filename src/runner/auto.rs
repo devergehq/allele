@@ -11,6 +11,7 @@
 //! Once a Mac is chosen it is as if the agent had named it: a start that fails
 //! there doesn't move to another one.
 
+use std::cell::Cell;
 use std::cmp::Ordering;
 use std::future::Future;
 use std::sync::mpsc::Sender;
@@ -26,6 +27,7 @@ use crate::dispatch;
 use crate::dispatch::protocol::{CreateRequest, ErrorCode, Machine, Request, Response};
 use crate::platform::Memory;
 use crate::ready::Readiness;
+use crate::remote::follow::CallError;
 use crate::remote::peers::TrustedPeer;
 use crate::remote::PeerId;
 
@@ -237,6 +239,8 @@ impl Coming {
         }
     }
 
+    /// Nothing was sent, or will be. Only for a ticket that wasn't
+    /// [`sent`](Self::sent): one that was goes by itself, and its id with it.
     fn cancel(&self, ticket: u64) {
         self.lock().retain(|t| t.id != ticket);
     }
@@ -311,7 +315,14 @@ fn reason(at: usize, mut facts: Vec<String>, out: &[String]) -> String {
 fn last_check(offer: &Offer) -> Option<Result<(), String>> {
     let age = Duration::from_secs(offer.checked_secs_ago?);
     let found = offer.readiness.as_ref().filter(|_| age < CHECK_COUNTS)?;
-    Some(ready(Some(found)))
+    let ago = match age.as_secs() / 60 {
+        0 => "just now".to_string(),
+        minutes => format!("{minutes} min ago"),
+    };
+    // The agent can't ask for a new check, so it has to know who can.
+    Some(ready(Some(found)).map_err(|why| {
+        format!("{why} (checked {ago}; \u{201c}Check if Ready\u{201d} there checks again)")
+    }))
 }
 
 /// A project without a check is ready.
@@ -377,8 +388,12 @@ async fn run(mut request: CreateRequest, cx: &mut AsyncApp) -> Response {
     let until = Instant::now() + CHECKS_LIMIT;
     let choice = choose(macs, asked, &coming, |mac| {
         let check = is_ready(mac.peer.clone(), mac.machine.offer.clone(), app.clone());
-        let limit = background.timer(until.saturating_duration_since(Instant::now()));
+        let left = until.saturating_duration_since(Instant::now());
+        let limit = background.timer(left);
         async move {
+            if left.is_zero() {
+                return Err("wasn't checked, because the other checks took too long".into());
+            }
             let found = app::within(check, limit).await;
             found.unwrap_or_else(|| Err("took too long to say whether it is ready".into()))
         }
@@ -398,8 +413,8 @@ async fn run(mut request: CreateRequest, cx: &mut AsyncApp) -> Response {
         }
     };
     tracing::info!("runner: auto: {why}");
-    coming.sent(ticket);
     let Some(peer) = mac.peer else {
+        coming.sent(ticket);
         request.machine = None;
         let mut answer = dispatch::create_here(request, cx).await;
         if let Response::Created { session } = &mut answer {
@@ -409,6 +424,7 @@ async fn run(mut request: CreateRequest, cx: &mut AsyncApp) -> Response {
     };
     let Some(remote) = cx.update(|cx| cx.try_global::<AppServices>().map(|s| s.remote.clone()))
     else {
+        coming.cancel(ticket);
         return Response::Error {
             code: ErrorCode::Internal,
             message: "Allele is shutting down. Nothing was started".into(),
@@ -420,7 +436,34 @@ async fn run(mut request: CreateRequest, cx: &mut AsyncApp) -> Response {
         job,
         why: Some(why),
     };
-    start::carry_out(order, |op| route::ask(&remote, id, op), cx).await
+    start_there(order, ticket, &coming, |op| route::ask(&remote, id, op), cx).await
+}
+
+/// [`start::carry_out`], with the ticket counting until the create leaves: that
+/// Mac is asked again first, and can be slow to answer.
+async fn start_there<F>(
+    order: Order,
+    ticket: u64,
+    coming: &Coming,
+    ask: impl Fn(Request) -> F,
+    cx: &mut AsyncApp,
+) -> Response
+where
+    F: Future<Output = Result<Response, CallError>>,
+{
+    let left = Cell::new(false);
+    let ask = |op| {
+        if matches!(op, Request::SessionsCreate(_)) {
+            coming.sent(ticket);
+            left.set(true);
+        }
+        ask(op)
+    };
+    let answer = start::carry_out(order, ask, cx).await;
+    if !left.get() {
+        coming.cancel(ticket);
+    }
+    answer
 }
 
 #[path = "auto_tests.rs"]

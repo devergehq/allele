@@ -289,7 +289,8 @@ async fn opened(started: Started, this: &WeakEntity<AppState>, cx: &mut AsyncApp
     )
 }
 
-/// Its window went while its caller waited. The session may well go on.
+/// Its window went while its caller waited. The session may well come back with
+/// its workspace. Until then it is in no window, so its status says "not found".
 fn lost_sight(started: &Started, why: &crate::errors::AlleleError) -> Response {
     let Started {
         session_id, name, ..
@@ -298,7 +299,8 @@ fn lost_sight(started: &Started, why: &crate::errors::AlleleError) -> Response {
         ErrorCode::Internal,
         format!(
             "\u{201c}{name}\u{201d} was started, with the id {session_id}, but then Allele lost \
-             sight of it: {why}. Ask allele_sessions_status for it before you create it again"
+             sight of it: {why}. If its workspace was closed, allele_sessions_status doesn't find \
+             it until that is open again. Don't create it again before you have looked there"
         ),
     )
 }
@@ -1247,7 +1249,8 @@ mod tests {
             "was started",
             "s1",
             "main window is gone",
-            "before you create",
+            "until that is open again",
+            "Don't create it again",
         ] {
             assert!(message.contains(says), "{message}");
         }

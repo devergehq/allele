@@ -55,9 +55,9 @@ pub(super) struct Order {
 pub(super) struct Job {
     pub(super) project: ProjectIdentity,
     /// Where the caller works on that project here.
-    folder: Option<PathBuf>,
+    pub(super) folder: Option<PathBuf>,
     /// As asked for, with who asked.
-    request: CreateRequest,
+    pub(super) request: CreateRequest,
 }
 
 /// Start what `request` asks for on the Mac it names. `false` when that is this

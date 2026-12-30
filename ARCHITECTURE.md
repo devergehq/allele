@@ -937,7 +937,7 @@ the first one after a lost connection, follows it. It is cloned into a temporary
 folder and renamed when complete.
 
 **A ready check runs outside any session** (DEV-2031), so `projects_check` is refused
-on `control.sock` too. A paired Mac needs `control`. `ready` runs the project's own
+on `control.sock` too; a create with `auto` asks for one itself. A paired Mac needs `control`. `ready` runs the project's own
 command on a thread, one per project, and kills its process group after 60 seconds.
 What it can't find out is "not ready", never a pass. Only the reason and the time go
 to another Mac; the output stays in a file that only this user can read.

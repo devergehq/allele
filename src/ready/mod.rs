@@ -2,6 +2,7 @@
 //!
 //! ```text
 //!   project added ─┐
+//!   `auto` asks ───┤
 //!   the user asks ─┼─► ReadyChecks::ask ─► `ready` in the source copy ([`run`])
 //!   a paired Mac ──┘    │ joins the check                │ own thread, 60 s
 //!   (control stream)    │ that runs                      ▼
