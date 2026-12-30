@@ -2,8 +2,7 @@
 //! (DEV-1168). Only opened on a row whose host granted this Mac `control`
 //! (see `render_remote_session_row`), so a `view`-only Mac never sees it.
 //!
-//! Discard asks first, in the menu itself: the session is on another Mac, and
-//! the person clicking may not be looking at it.
+//! Discard asks first, under the session's row, as the row's own button does.
 
 use gpui::*;
 
@@ -22,6 +21,7 @@ impl AppState {
         let item = |id: &'static str, label: String, color: Hsla| {
             div()
                 .id(id)
+                .debug_selector(move || super::remote_rows::drawn_as(id.into()))
                 .px(px(14.0))
                 .py(px(6.0))
                 .text_size(px(12.0))
@@ -40,7 +40,7 @@ impl AppState {
                 .child(text)
         };
 
-        let mut body = div()
+        let body = div()
             .flex()
             .flex_col()
             .min_w(px(200.0))
@@ -49,84 +49,41 @@ impl AppState {
             .border_1()
             .border_color(theme().border_default)
             .rounded(px(6.0))
-            .shadow_lg();
-
-        if menu.confirming_discard {
-            body = body
-                .child(caption(format!(
-                    "Discard \u{201c}{}\u{201d} on {}? Its work is committed and its branch \
-                     archived there, then the workspace is removed.",
-                    menu.label, menu.host_name
-                )))
-                .child(
-                    item(
-                        "remote-ctx-discard-confirm",
-                        "Discard".to_string(),
-                        theme().danger,
-                    )
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener({
-                            let menu = menu.clone();
-                            move |this: &mut Self, _e, _w, cx| {
-                                cx.stop_propagation();
-                                this.remote_ui.menu = None;
-                                this.queue_remote(discard(&menu), cx);
-                            }
-                        }),
-                    ),
+            .shadow_lg()
+            .child(caption(format!("On {}", menu.host_name)))
+            .child(
+                item(
+                    "remote-ctx-interrupt",
+                    "Interrupt".to_string(),
+                    theme().text_primary,
                 )
-                .child(
-                    item(
-                        "remote-ctx-discard-cancel",
-                        "Cancel".to_string(),
-                        theme().text_primary,
-                    )
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this: &mut Self, _e, _w, cx| {
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener({
+                        let menu = menu.clone();
+                        move |this: &mut Self, _e, _w, cx| {
                             cx.stop_propagation();
                             this.remote_ui.menu = None;
+                            this.queue_remote(interrupt(&menu), cx);
+                        }
+                    }),
+                ),
+            )
+            .child(div().w_full().h(px(1.0)).my(px(4.0)).bg(theme().bg_raised))
+            .child(
+                item("remote-ctx-discard", "Discard…".to_string(), theme().danger).on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener({
+                        let key = menu.key.clone();
+                        move |this: &mut Self, _e, _w, cx| {
+                            cx.stop_propagation();
+                            this.remote_ui.menu = None;
+                            this.remote_ui.confirming_discard = Some(key.clone());
                             cx.notify();
-                        }),
-                    ),
-                );
-        } else {
-            body = body
-                .child(caption(format!("On {}", menu.host_name)))
-                .child(
-                    item(
-                        "remote-ctx-interrupt",
-                        "Interrupt".to_string(),
-                        theme().text_primary,
-                    )
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener({
-                            let menu = menu.clone();
-                            move |this: &mut Self, _e, _w, cx| {
-                                cx.stop_propagation();
-                                this.remote_ui.menu = None;
-                                this.queue_remote(interrupt(&menu), cx);
-                            }
-                        }),
-                    ),
-                )
-                .child(div().w_full().h(px(1.0)).my(px(4.0)).bg(theme().bg_raised))
-                .child(
-                    item("remote-ctx-discard", "Discard…".to_string(), theme().danger)
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this: &mut Self, _e, _w, cx| {
-                                cx.stop_propagation();
-                                if let Some(menu) = this.remote_ui.menu.as_mut() {
-                                    menu.confirming_discard = true;
-                                }
-                                cx.notify();
-                            }),
-                        ),
-                );
-        }
+                        }
+                    }),
+                ),
+            );
 
         root.child(self.dismissable_popover(
             menu.position,
@@ -139,7 +96,7 @@ impl AppState {
         ))
     }
 
-    fn queue_remote(&mut self, action: RemoteSessionAction, cx: &mut Context<Self>) {
+    pub(super) fn queue_remote(&mut self, action: RemoteSessionAction, cx: &mut Context<Self>) {
         self.pending_action = Some(SessionAction::Remote(action).into());
         cx.notify();
     }
@@ -147,14 +104,6 @@ impl AppState {
 
 fn interrupt(menu: &RemoteMenu) -> RemoteSessionAction {
     RemoteSessionAction::Interrupt {
-        key: menu.key.clone(),
-        label: menu.label.clone(),
-        host_name: menu.host_name.clone(),
-    }
-}
-
-fn discard(menu: &RemoteMenu) -> RemoteSessionAction {
-    RemoteSessionAction::Discard {
         key: menu.key.clone(),
         label: menu.label.clone(),
         host_name: menu.host_name.clone(),

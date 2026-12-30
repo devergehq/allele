@@ -51,7 +51,7 @@ impl PushReadiness {
         }
         Some(format!(
             "This session's code isn't fully on the remote ({}). \
-             The other machine rebuilds the workspace from git, so push the branch first.",
+             The other machine rebuilds the session folder from git, so push the branch first.",
             reasons.join("; ")
         ))
     }
