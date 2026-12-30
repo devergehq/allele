@@ -631,7 +631,7 @@ impl RemoteDispatch for Script {
                 }],
             },
             Request::SessionsCreate(req) => Response::Created {
-                session: CreatedSession {
+                session: Box::new(CreatedSession {
                     session_id: "s-new".into(),
                     name: req.name,
                     project: req.project,
@@ -639,7 +639,7 @@ impl RemoteDispatch for Script {
                     reply_to: None,
                     machine: None,
                     missing_there: None,
-                },
+                }),
             },
             _ => Response::Error {
                 code: ErrorCode::BadRequest,

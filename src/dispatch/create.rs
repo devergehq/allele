@@ -185,7 +185,7 @@ async fn confirmed(
                     && observed.status != started.claimed_status =>
             {
                 return Response::Created {
-                    session: CreatedSession {
+                    session: Box::new(CreatedSession {
                         session_id: started.session_id,
                         name: started.name,
                         project: started.project,
@@ -196,7 +196,7 @@ async fn confirmed(
                         reply_to: observed.reply_to,
                         machine: None,
                         missing_there: None,
-                    },
+                    }),
                 };
             }
             // The session vanished — closed by a human mid-create, most
@@ -257,7 +257,7 @@ async fn opened(started: Started, this: &WeakEntity<AppState>, cx: &mut AsyncApp
             Ok(Ok(observed)) if observed.loading => {}
             Ok(Ok(observed)) => {
                 return Response::Created {
-                    session: CreatedSession {
+                    session: Box::new(CreatedSession {
                         session_id: started.session_id,
                         name: started.name,
                         project: started.project,
@@ -265,7 +265,7 @@ async fn opened(started: Started, this: &WeakEntity<AppState>, cx: &mut AsyncApp
                         reply_to: observed.reply_to,
                         machine: None,
                         missing_there: None,
-                    },
+                    }),
                 }
             }
             Ok(Err(reason)) => {

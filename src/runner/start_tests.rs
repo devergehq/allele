@@ -51,7 +51,7 @@ fn offer(project: Option<&str>, refusal: Option<&str>) -> Answer {
 
 fn created() -> Answer {
     Ok(Response::Created {
-        session: CreatedSession {
+        session: Box::new(CreatedSession {
             session_id: "new".into(),
             name: "Worker 2".into(),
             project: "app".into(),
@@ -59,7 +59,7 @@ fn created() -> Answer {
             reply_to: Some("uds:/there.sock".into()),
             machine: Some("what that Mac claims".into()),
             missing_there: Some("the same".into()),
-        },
+        }),
     })
 }
 

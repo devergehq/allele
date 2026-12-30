@@ -615,7 +615,7 @@ mod tests {
     #[test]
     fn success_shows_nothing() {
         let created = Ok(Response::Created {
-            session: CreatedSession {
+            session: Box::new(CreatedSession {
                 session_id: "s".into(),
                 name: "n".into(),
                 project: "p".into(),
@@ -623,7 +623,7 @@ mod tests {
                 reply_to: None,
                 machine: None,
                 missing_there: None,
-            },
+            }),
         });
         assert_eq!(failure_text("Desk", None, &created), None);
     }

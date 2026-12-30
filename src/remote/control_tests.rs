@@ -79,7 +79,7 @@ impl RemoteDispatch for Script {
                 sessions: vec![summary("s-1"), summary("s-2")],
             },
             Request::SessionsCreate(req) => Response::Created {
-                session: CreatedSession {
+                session: Box::new(CreatedSession {
                     session_id: "s-new".into(),
                     name: req.name,
                     project: req.project,
@@ -87,7 +87,7 @@ impl RemoteDispatch for Script {
                     reply_to: None,
                     machine: None,
                     missing_there: None,
-                },
+                }),
             },
             _ => Response::Projects { projects: vec![] },
         }

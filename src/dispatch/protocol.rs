@@ -236,7 +236,7 @@ pub enum Response {
         session: Box<SessionSummary>,
     },
     Created {
-        session: CreatedSession,
+        session: Box<CreatedSession>,
     },
     Discarded {
         session: DiscardedSession,

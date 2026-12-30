@@ -145,8 +145,9 @@ pub(crate) fn get(cx: &App) -> &AppServices {
 }
 
 /// Set services that are paired with a Mac called `machine`, which has a
-/// session under each of `ids`, and had one called `left`. For tests in `src/dispatch/`, which may not
-/// name what this is made of (`tests/architecture.rs`).
+/// session under each of `ids`, and had one called `left`. For tests in
+/// `src/dispatch/`, which may not name what this is made of
+/// (`tests/architecture.rs`).
 #[cfg(test)]
 pub(crate) fn pair_for_test(cx: &mut App, machine: &str, ids: &[&str]) {
     use crate::status_feed::model::{FeedStatus, SessionEntry, StatusSnapshot};
