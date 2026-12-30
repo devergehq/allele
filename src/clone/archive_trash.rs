@@ -299,25 +299,33 @@ fn remove_listed_files(root: &Path, paths: &[PathBuf]) -> usize {
 }
 
 /// Remove every directory called `name` under `root`, at any depth. Never
-/// follows a symlink, and never enters `.git`.
-fn remove_dirs_named(root: &Path, name: &str) {
-    let Ok(read) = std::fs::read_dir(root) else {
-        return;
-    };
-    for child in read.flatten() {
-        let Ok(kind) = child.file_type() else {
-            continue;
-        };
-        if !kind.is_dir() || kind.is_symlink() || child.file_name() == ".git" {
+/// follows a symlink, and never enters `.git`. Walks with an explicit list, so
+/// that a deep tree cannot overflow the stack (DEV-2168).
+pub(super) fn remove_dirs_named(root: &Path, name: &str) {
+    let mut todo = vec![root.to_path_buf()];
+    while let Some(dir) = todo.pop() {
+        // Looked at again here, not trusted from the listing: `read_dir`
+        // follows links, so a directory replaced by one since then would lead
+        // the walk, and what it deletes, outside `root`.
+        if !std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
             continue;
         }
-        let path = child.path();
-        if child.file_name() == name {
-            if let Err(e) = remove_entry(&path) {
+        let Ok(read) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for child in read.flatten() {
+            let Ok(kind) = child.file_type() else {
+                continue;
+            };
+            if !kind.is_dir() || kind.is_symlink() || child.file_name() == ".git" {
+                continue;
+            }
+            let path = child.path();
+            if child.file_name() != name {
+                todo.push(path);
+            } else if let Err(e) = remove_entry(&path) {
                 warn!("strip: could not remove {}: {e}", path.display());
             }
-        } else {
-            remove_dirs_named(&path, name);
         }
     }
 }
