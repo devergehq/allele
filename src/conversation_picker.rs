@@ -249,7 +249,7 @@ impl Render for ConversationPickerModal {
                     .text_size(px(11.5))
                     .text_color(theme().text_secondary)
                     .child(SharedString::from(format!(
-                        "“{}” has {count} Claude conversations in its workspace. \
+                        "“{}” has {count} Claude conversations in its session folder. \
                          They can look alike — compare the last message in each.",
                         self.session_label
                     ))),
