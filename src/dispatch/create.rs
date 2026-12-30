@@ -329,7 +329,7 @@ fn begin(
         asked_by,
         state,
         cx,
-        |state, project, name, prompt, cx| {
+        |state, project, name, prompt, id, cx| {
             state.add_session_to_project_with_details(
                 project,
                 name,
@@ -337,7 +337,7 @@ fn begin(
                 None,
                 prompt,
                 request.orchestration,
-                given_id(request, asked_by),
+                id,
                 window,
                 cx,
             )
@@ -345,8 +345,8 @@ fn begin(
     )
 }
 
-/// [`begin`], with `make` to start the session's folder and return its id. A test
-/// makes none.
+/// [`begin`], with `make` to start the session's folder and return its id, which
+/// is the one it is given, if any. A test makes none.
 fn begin_with(
     request: &CreateRequest,
     asked_by: Option<AskedBy>,
@@ -356,6 +356,7 @@ fn begin_with(
         &mut AppState,
         usize,
         String,
+        Option<String>,
         Option<String>,
         &mut gpui::Context<AppState>,
     ) -> Option<String>,
@@ -410,8 +411,9 @@ fn begin_with(
         Some(admit(request, state, cx)?)
     };
 
-    if let Some(id) = given_id(request, asked_by) {
-        check_id(&id, state, cx)?;
+    let given = given_id(request, asked_by);
+    if let Some(id) = &given {
+        check_id(id, state, cx)?;
     }
 
     // Validated *before* a workspace is provisioned, so a refused group does
@@ -444,7 +446,7 @@ fn begin_with(
     // undiscardable), and the submit retries below were typed into someone
     // else's terminal.
     let session_id =
-        make(state, project_idx, name.clone(), prompt.clone(), cx).ok_or_else(|| {
+        make(state, project_idx, name.clone(), prompt.clone(), given, cx).ok_or_else(|| {
             (
                 ErrorCode::CloneFailed,
                 "allele did not begin provisioning a session folder".to_string(),
@@ -1270,18 +1272,24 @@ mod tests {
         };
         fx.update(cx, |state, _window, cx| {
             let person = Some(AskedBy::Person);
-            let started = begin_with(&request, person, state, cx, |state, _, name, prompt, _| {
-                assert_eq!(prompt.as_deref(), Some("read the brief"));
-                state.projects[0]
-                    .loading_sessions
-                    .push(crate::project::LoadingSession {
-                        id: "new".into(),
-                        label: name,
-                        status: String::new(),
-                        archiving: false,
-                    });
-                Some("new".into())
-            });
+            let started = begin_with(
+                &request,
+                person,
+                state,
+                cx,
+                |state, _, name, prompt, _, _| {
+                    assert_eq!(prompt.as_deref(), Some("read the brief"));
+                    state.projects[0]
+                        .loading_sessions
+                        .push(crate::project::LoadingSession {
+                            id: "new".into(),
+                            label: name,
+                            status: String::new(),
+                            archiving: false,
+                        });
+                    Some("new".into())
+                },
+            );
             assert!(started.is_ok());
             assert_eq!(
                 state.pending_dispatch_origins.get("new"),
@@ -1326,7 +1334,7 @@ mod tests {
             name: "worker".into(),
             prompt: "read the brief".into(),
             orchestration: Default::default(),
-            caller_session_id: None,
+            caller_session_id: Some(uuid::Uuid::new_v4().to_string()),
             caller_reply_to: None,
             group: None,
             machine: None,
@@ -1335,17 +1343,25 @@ mod tests {
         let start = |asked_by, id: &'static str, cx: &mut TestAppContext| {
             fx.update(cx, |state, _window, cx| {
                 let mut told = String::new();
-                let started = begin_with(&request, asked_by, state, cx, |state, _, name, p, _| {
-                    told = p.unwrap_or_default();
-                    let loading = crate::project::LoadingSession {
-                        id: id.into(),
-                        label: name,
-                        status: String::new(),
-                        archiving: false,
-                    };
-                    state.projects[0].loading_sessions.push(loading);
-                    Some(id.into())
-                });
+                let started = begin_with(
+                    &request,
+                    asked_by,
+                    state,
+                    cx,
+                    |state, _, name, p, given, _| {
+                        let by_agent = asked_by == Some(AskedBy::Agent);
+                        assert_eq!(given, request.session_id.clone().filter(|_| by_agent));
+                        told = p.unwrap_or_default();
+                        let loading = crate::project::LoadingSession {
+                            id: id.into(),
+                            label: name,
+                            status: String::new(),
+                            archiving: false,
+                        };
+                        state.projects[0].loading_sessions.push(loading);
+                        Some(id.into())
+                    },
+                );
                 assert!(started.is_ok());
                 (told, state.pending_dispatch_origins[id].clone())
             })
