@@ -224,6 +224,5 @@ fn started(state: &AppState, now: SystemTime) -> usize {
         .sum()
 }
 
-#[cfg(test)]
 #[path = "app_tests.rs"]
 mod tests;
