@@ -108,9 +108,9 @@ impl Mac {
         let cores = vitals.and_then(|v| v.cores).filter(|cores| *cores > 0);
         let started = offer.map_or(0, |o| o.started_lately) + coming;
         Rank {
-            little_disk: !vitals
+            little_disk: vitals
                 .and_then(|v| v.free_disk)
-                .is_some_and(|free| free >= LITTLE_DISK),
+                .is_none_or(|free| free < LITTLE_DISK),
             unchecked: offer.is_none_or(|o| o.unchecked),
             unmeasured: busy.is_none() || cores.is_none(),
             // A session that has just started doesn't show in the measurement
@@ -211,11 +211,11 @@ impl Coming {
     /// and noting are one step.
     fn pick(&self, macs: &[Mac], asked: Instant) -> Option<Pick> {
         let mut tickets = self.lock();
-        tickets.retain(|t| !t.sent.is_some_and(|sent| sent.elapsed() > OFFERS_LAST));
+        tickets.retain(|t| t.sent.is_none_or(|sent| sent.elapsed() <= OFFERS_LAST));
         let coming: Vec<usize> = macs
             .iter()
             .map(|mac| {
-                let unseen = |t: &&Ticket| !t.sent.is_some_and(|sent| sent + ON_ITS_WAY < asked);
+                let unseen = |t: &&Ticket| t.sent.is_none_or(|sent| sent + ON_ITS_WAY >= asked);
                 let its = tickets.iter().filter(|t| t.mac == mac.id());
                 its.filter(unseen).count()
             })

@@ -518,7 +518,7 @@ pub(super) async fn survey(
 
 /// Why this Mac starts no session for `caller`, if other sessions started it.
 /// The offer doesn't know who asks, and depth counts on each Mac by itself.
-fn too_deep(caller: Option<&str>, cx: &App) -> Option<String> {
+fn too_deep(caller: Option<&str>, cx: &mut App) -> Option<String> {
     let windows = crate::open_windows::states(cx);
     windows.iter().filter_map(|w| w.upgrade()).find_map(|w| {
         let state = w.read(cx);
