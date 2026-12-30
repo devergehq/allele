@@ -879,17 +879,17 @@ async fn an_op_whose_caller_gave_up_is_not_sent() {
     let net = MemNet::new();
     let script = Arc::new(Script::default());
     let (desk, laptop) = scripted_desk_and_laptop(&net, Arc::clone(&script)).await;
-    let peer = desk.id;
-    // Gives up at once, while the op is still queued or not yet looked at.
-    for _ in 0..5 {
-        let given_up = laptop
-            .svc
-            .call_within(peer, create("too late"), Duration::ZERO);
-        assert_eq!(given_up.await, Err(CallError::TimedOut));
-    }
-    let answer = laptop.svc.call(peer, create("in time")).await;
+    let (reply, given_up) = tokio::sync::oneshot::channel();
+    drop(given_up);
+    let call = super::follow::OpCall {
+        op: Request::ProjectsList,
+        by: AskedBy::Agent,
+        reply,
+    };
+    laptop.svc.queue_for_test(desk.id, call);
+    let answer = laptop.svc.call(desk.id, Request::SessionsList).await;
     assert!(answer.is_ok(), "{answer:?}");
-    assert_eq!(*script.asked.lock().unwrap(), [create("in time")]);
+    assert_eq!(*script.asked.lock().unwrap(), [Request::SessionsList]);
 }
 
 /// DEV-2193: an agent here is an agent there. Its refusal is not the person's.

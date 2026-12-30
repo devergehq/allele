@@ -336,6 +336,55 @@ fn only_a_request_from_here_names_another_mac(cx: &mut gpui::TestAppContext) {
     assert_eq!(refusal, "Desk isn't connected right now");
 }
 
+/// The whole start: what the answer warns of, and what is written down.
+#[gpui::test]
+fn a_started_session_is_kept_with_its_mac(cx: &mut gpui::TestAppContext) {
+    use crate::runner::placed::Placed;
+    let remote = RemoteService::offline(&Default::default());
+    let dir = tempfile::tempdir().expect("a folder");
+    let file = dir.path().join("placed.json");
+    let mut services = AppServices::with_remote(remote.clone());
+    services.placed = std::sync::Arc::new(Placed::load(Some(file.clone())));
+    cx.update(|cx| cx.set_global(services));
+    let desk = peer("Desk");
+    let id = desk.id;
+    let order = Order {
+        remote,
+        peer: desk,
+        project: project(),
+        folder: Some(dir.path().join("not a repository")),
+        request: request(),
+    };
+    let (reply, answer) = std::sync::mpsc::channel();
+    cx.update(|cx| {
+        cx.spawn(async move |cx| {
+            let answers = RefCell::new(vec![created(), offer(Some("p"), None)]);
+            let ask = |_| ready(answers.borrow_mut().pop().expect("asked too often"));
+            let _ = reply.send(carry_out(order, ask, cx).await);
+        })
+        .detach();
+    });
+    let Response::Created { session } = soon(cx, || answer.try_recv().ok()) else {
+        panic!("not started");
+    };
+    assert!(session.missing_there.unwrap().contains("couldn't check"));
+    let rows = soon(cx, || {
+        Some(Placed::load(Some(file.clone())).rows()).filter(|r| !r.is_empty())
+    });
+    assert_eq!(rows.len(), 1);
+    assert_eq!((&*rows[0].session_id, &*rows[0].machine), ("new", "Desk"));
+    assert_eq!(rows[0].peer, id.to_string());
+}
+
+/// Or the agent hears "didn't answer in time" while the session starts.
+#[test]
+fn the_socket_waits_longer_than_a_start_elsewhere_can_take() {
+    let create = Request::SessionsCreate(request());
+    let there = crate::remote::service::call_deadline(&create);
+    let whole = crate::runner::ANSWER_LIMIT + there + GIT_LIMIT;
+    assert!(whole < crate::dispatch::server::REPLY_TIMEOUT);
+}
+
 /// The remote service answers from its own threads.
 fn soon<T>(cx: &mut gpui::TestAppContext, look: impl Fn() -> Option<T>) -> T {
     cx.executor().allow_parking();

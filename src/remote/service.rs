@@ -411,6 +411,13 @@ impl RemoteService {
         async move { task.await.unwrap_or(Err(CallError::Dropped)) }
     }
 
+    /// Put `call` where [`Self::call`] puts its own.
+    #[cfg(test)]
+    pub(crate) fn queue_for_test(&self, peer: PeerId, call: OpCall) {
+        let queue = lock(&self.inner.ops).get(&peer).cloned();
+        assert!(queue.expect("a queue").try_send(call).is_ok());
+    }
+
     /// This Mac's name as paired Macs are told it, once it is known.
     pub(crate) fn own_name(&self) -> Option<String> {
         self.inner.control.host_name.known()

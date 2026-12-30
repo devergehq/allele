@@ -67,7 +67,8 @@ pub(super) fn forward(
     };
     let reply = reply.clone();
     cx.spawn(async move |cx| {
-        let answer = carry_out(order, cx).await;
+        let (remote, id) = (order.remote.clone(), order.peer.id);
+        let answer = carry_out(order, |op| route::ask(&remote, id, op), cx).await;
         // A client that hung up is normal, not an error.
         let _ = reply.send(answer);
     })
@@ -75,13 +76,16 @@ pub(super) fn forward(
     true
 }
 
-async fn carry_out(order: Order, cx: &mut AsyncApp) -> Response {
+async fn carry_out<F>(order: Order, ask: impl Fn(Request) -> F, cx: &mut AsyncApp) -> Response
+where
+    F: Future<Output = Result<Response, CallError>>,
+{
     let Order {
-        remote,
         peer,
         project,
         folder,
         request,
+        ..
     } = order;
     let background = cx.background_executor().clone();
     let git = folder.map(|f| background.spawn(async move { crate::git::not_pushed(&f) }));
@@ -91,7 +95,6 @@ async fn carry_out(order: Order, cx: &mut AsyncApp) -> Response {
         "runner: {} starts a session on {machine}",
         who.join(" \u{203a} ")
     );
-    let ask = |op| route::ask(&remote, id, op);
     let mut answer = start(&machine, project, request, ask).await;
     if let Response::Created { session } = &mut answer {
         if let Some(git) = git {
