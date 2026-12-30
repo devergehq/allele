@@ -7,7 +7,8 @@ use gpui::*;
 
 use super::facts::{OpenMenu, PanelFacts};
 use super::made::{Item, Opens, Row, Tone};
-use super::{floor, now, WIDTH};
+use super::plan::{self, Draft, Stage};
+use super::{floor, now, plan_view, WIDTH};
 use crate::catch_up::facts::{clock_time, day_name, TerminalAsk, WantsNow};
 use crate::decisions::{ago, Decision};
 use crate::rich::agents::Talk;
@@ -18,6 +19,9 @@ use crate::rich::milestones::{Milestone, What};
 use crate::rich::RichView;
 use crate::text_input::TextInput;
 use crate::theme::{theme, FONT_UI};
+
+/// The widest the panel gets, for a plan: about as wide as its lines.
+const WIDE: f32 = 640.0;
 
 /// How many notices with nothing to do are listed before "Show more".
 const FEW: usize = 8;
@@ -32,6 +36,7 @@ const FEW_MILESTONES: usize = 40;
 pub(crate) enum View {
     #[default]
     Now,
+    Plan,
     Agents,
     Floor,
     Time,
@@ -63,11 +68,11 @@ pub(crate) struct Ui {
 }
 
 impl Ui {
-    /// The panel came on screen, or shows another session. Time is a view you
-    /// choose each time.
+    /// The panel came on screen, or shows another session. Time and Plan are
+    /// views you choose each time.
     pub(crate) fn opened(&mut self) {
         self.unfolded = Unfolded::default();
-        if self.view == View::Time {
+        if matches!(self.view, View::Time | View::Plan) {
             self.view = View::Now;
         }
     }
@@ -98,6 +103,11 @@ pub(crate) trait PanelHost: Sized + 'static {
     fn open_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>);
     fn open_made(&mut self, opens: &Opens, cx: &mut Context<Self>);
     fn purpose(&mut self, _edit: Edit, _window: &mut Window, _cx: &mut Context<Self>) {}
+    /// What the user is saying about the plan of the session on screen.
+    fn draft(&mut self) -> &mut Draft;
+    /// Send Claude a message about its plan. `was` is what is in it, to put
+    /// back if it doesn't arrive. False when it can't go at all.
+    fn tell(&mut self, text: String, was: Draft, cx: &mut Context<Self>) -> bool;
 }
 
 /// Everything one panel shows.
@@ -112,6 +122,9 @@ pub(crate) struct Shown<'a> {
     pub files: Option<Row>,
     /// The purpose being typed.
     pub typing: Option<Entity<TextInput>>,
+    pub draft: Draft,
+    /// How wide the panel may get for a plan.
+    pub widest: f32,
 }
 
 pub(crate) fn render_panel<V: PanelHost>(shown: Shown, cx: &mut Context<V>) -> AnyElement {
@@ -133,6 +146,19 @@ pub(crate) fn render_panel<V: PanelHost>(shown: Shown, cx: &mut Context<V>) -> A
 
     let made = facts.made.as_ref();
     let view = shown.conversation;
+    let plan = facts.plan.as_ref().map(|plan| {
+        let said = view.as_ref().map(|view| view.read(cx).milestones());
+        let stage = said.map_or(Stage::Left, |said| {
+            plan::stage(plan.written_at, &said, wants)
+        });
+        plan_view::Reading::new(plan, stage, &shown.draft, cannot, facts.ended, wants)
+    });
+    let on_plan = shown.ui.view == View::Plan && plan.is_some();
+    if let Some(plan) = plan.as_ref().filter(|_| !on_plan) {
+        if plan::waits(plan.stage, wants) {
+            asks.push(plan_view::render_ask(plan, cx));
+        }
+    }
     // Also while it works: a message from another agent answers nothing.
     let asked = view.as_ref().map(|view| view.read(cx).asks());
     let asked = asked.filter(|asked| !asked.open().is_empty());
@@ -144,6 +170,7 @@ pub(crate) fn render_panel<V: PanelHost>(shown: Shown, cx: &mut Context<V>) -> A
     let talks = view.as_ref().map(|view| view.read(cx).talks());
     let talks = talks.unwrap_or_default();
     let on = match shown.ui.view {
+        View::Plan if on_plan => View::Plan,
         View::Floor if on_floor => View::Floor,
         View::Time if view.is_some() => View::Time,
         View::Agents if !talks.is_empty() => View::Agents,
@@ -152,7 +179,21 @@ pub(crate) fn render_panel<V: PanelHost>(shown: Shown, cx: &mut Context<V>) -> A
     let has_floor = on_floor || line.is_some();
     let tabs = view
         .is_some()
-        .then(|| render_tabs(on, !talks.is_empty(), has_floor, cx));
+        .then(|| render_tabs(on, plan.is_some(), !talks.is_empty(), has_floor, cx));
+    if let Some(plan) = plan.as_ref().filter(|_| on_plan) {
+        // What else needs the user stays above, and leaves room to read.
+        let asks = (!asks.is_empty()).then(|| {
+            let above = div().id("plan-asks").flex_shrink_0().max_h(px(220.0));
+            above.overflow_y_scroll().children(asks)
+        });
+        return frame(shown.widest.clamp(WIDTH, WIDE))
+            .flex()
+            .flex_col()
+            .children(tabs)
+            .children(asks)
+            .children(plan_view::render(plan, cx))
+            .into_any_element();
+    }
     if let Some(view) = view.as_ref().filter(|_| on == View::Time) {
         let milestones = view.read(cx).milestones();
         return panel()
@@ -194,7 +235,8 @@ pub(crate) fn render_panel<V: PanelHost>(shown: Shown, cx: &mut Context<V>) -> A
 
     let mut rows: Vec<Row> = made.map(|made| made.rows.clone()).unwrap_or_default();
     super::made::add_files(&mut rows, shown.files);
-    let note = match (made, rows.is_empty()) {
+    let plan = plan.map(|plan| plan_view::render_row(&plan, wants, cx));
+    let note = match (made, rows.is_empty() && plan.is_none()) {
         (None, _) => Some("Checking…"),
         (Some(_), true) => Some("Nothing yet."),
         (Some(_), false) => None,
@@ -208,6 +250,7 @@ pub(crate) fn render_panel<V: PanelHost>(shown: Shown, cx: &mut Context<V>) -> A
         .child(
             section()
                 .child(heading("Made so far", theme().text_secondary))
+                .children(plan)
                 .children(rows.into_iter().enumerate().map(|(ix, row)| {
                     let open = shown.ui.unfolded.made.as_ref() == Some(&row.label);
                     render_row(ix, row, open, cx)
@@ -221,12 +264,16 @@ pub(crate) fn render_panel<V: PanelHost>(shown: Shown, cx: &mut Context<V>) -> A
 // ── Pieces ───────────────────────────────────────────────────────
 
 fn panel() -> Stateful<Div> {
+    frame(WIDTH).overflow_y_scroll()
+}
+
+fn frame(width: f32) -> Stateful<Div> {
     div()
         .id("session-panel")
-        .w(px(WIDTH))
+        .debug_selector(|| "session-panel".into())
+        .w(px(width))
         .h_full()
         .flex_shrink_0()
-        .overflow_y_scroll()
         .bg(theme().bg_surface)
         .border_l_1()
         .border_color(theme().border_subtle)
@@ -236,6 +283,7 @@ fn panel() -> Stateful<Div> {
 
 fn render_tabs<V: PanelHost>(
     on: View,
+    plan: bool,
     agents: bool,
     floor: bool,
     cx: &mut Context<V>,
@@ -263,6 +311,7 @@ fn render_tabs<V: PanelHost>(
         .border_b_1()
         .border_color(theme().border_subtle)
         .child(tab("panel-tab-now", "Now", View::Now, cx))
+        .children(plan.then(|| tab("panel-tab-plan", "Plan", View::Plan, cx)))
         .children(agents.then(|| tab("panel-tab-agents", "Agents", View::Agents, cx)))
         .children(floor.then(|| tab("panel-tab-floor", "Floor", View::Floor, cx)))
         .child(tab("panel-tab-time", "Time", View::Time, cx))
@@ -661,7 +710,7 @@ fn section() -> Div {
         .border_color(theme().border_subtle)
 }
 
-fn heading(text: impl Into<SharedString>, colour: Hsla) -> Div {
+pub(super) fn heading(text: impl Into<SharedString>, colour: Hsla) -> Div {
     div()
         .text_size(px(11.0))
         .font_weight(FontWeight::SEMIBOLD)
@@ -679,7 +728,7 @@ fn heading_row(text: impl Into<SharedString>, end: impl IntoElement) -> Div {
         .child(div().text_size(px(11.0)).child(end))
 }
 
-fn link<V: 'static>(
+pub(super) fn link<V: 'static>(
     id: impl Into<ElementId>,
     label: impl IntoElement,
     cx: &mut Context<V>,
@@ -702,7 +751,7 @@ fn link<V: 'static>(
         )
 }
 
-fn wrapped(text: String, colour: Hsla) -> Div {
+pub(super) fn wrapped(text: String, colour: Hsla) -> Div {
     div().w_full().min_w_0().text_color(colour).child(text)
 }
 
@@ -799,7 +848,7 @@ fn render_now(now: now::Now) -> AnyElement {
         .into_any_element()
 }
 
-fn needs_you(waiting: Option<String>) -> Div {
+pub(super) fn needs_you(waiting: Option<String>) -> Div {
     let head = div()
         .flex()
         .flex_row()
@@ -814,7 +863,7 @@ fn needs_you(waiting: Option<String>) -> Div {
     section().bg(theme().bg_attention).child(head)
 }
 
-fn asked_for(text: String) -> Div {
+pub(super) fn asked_for(text: String) -> Div {
     div()
         .w_full()
         .min_w_0()
@@ -824,7 +873,7 @@ fn asked_for(text: String) -> Div {
         .child(text)
 }
 
-fn button(id: impl Into<ElementId>, label: String, main: bool) -> Stateful<Div> {
+pub(super) fn button(id: impl Into<ElementId>, label: String, main: bool) -> Stateful<Div> {
     let (bg, fg) = if main {
         (theme().accent, theme().text_on_accent)
     } else {
@@ -1258,8 +1307,8 @@ mod tests {
     use super::super::facts::{Made, PanelFacts};
     use super::super::floor::Posts;
     use super::{
-        milestone_text, render_panel, ComposeBar, Item, Opens, PanelHost, RichView, Row, Shown,
-        Tone, Ui, View, What,
+        milestone_text, render_panel, ComposeBar, Draft, Item, Opens, PanelHost, RichView, Row,
+        Shown, Tone, Ui, View, What,
     };
     use crate::rich::Conversation;
     use crate::settings::AgentKind;
@@ -1271,6 +1320,9 @@ mod tests {
         cannot: Option<String>,
         facts: PanelFacts,
         opened: Vec<Opens>,
+        draft: Draft,
+        told: Vec<String>,
+        wants: crate::catch_up::facts::WantsNow,
     }
 
     impl PanelHost for Host {
@@ -1292,18 +1344,27 @@ mod tests {
         fn open_made(&mut self, opens: &Opens, _: &mut Context<Self>) {
             self.opened.push(opens.clone());
         }
+        fn draft(&mut self) -> &mut Draft {
+            &mut self.draft
+        }
+        fn tell(&mut self, text: String, _: Draft, _: &mut Context<Self>) -> bool {
+            self.told.push(text);
+            true
+        }
     }
 
     impl Render for Host {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let shown = Shown {
                 facts: &self.facts,
-                wants: &Default::default(),
+                wants: &self.wants,
                 conversation: Some(self.rich.clone()),
                 ui: self.ui.clone(),
                 cannot: self.cannot.clone(),
                 files: None,
                 typing: None,
+                draft: self.draft.clone(),
+                widest: 700.0,
             };
             render_panel(shown, cx)
         }
@@ -1323,6 +1384,9 @@ mod tests {
             cannot,
             facts: PanelFacts::default(),
             opened: Vec::new(),
+            draft: Draft::default(),
+            told: Vec::new(),
+            wants: Default::default(),
         });
         let mut c = Conversation::new(Default::default());
         c.push_user_prompt("bake".into());
@@ -1526,5 +1590,176 @@ mod tests {
         let notice = "[From the Floor]\n#7 bread: \"The oven is hot\"";
         let notice = What::Floor(notice.into());
         assert_eq!(said(notice), "From the Floor: The oven is hot");
+    }
+
+    fn plan(text: &str, written_at: u64) -> crate::session_panel::plan::Plan {
+        crate::session_panel::plan::Plan {
+            path: "/plans/bread.md".into(),
+            written_at,
+            text: text.into(),
+            problem: None,
+        }
+    }
+
+    /// A panel with a plan of three lines: a title and two steps.
+    fn with_plan<'a>(
+        cannot: Option<&str>,
+        cx: &'a mut TestAppContext,
+    ) -> (Entity<Host>, &'a mut VisualTestContext) {
+        let (host, cx) = host(&[], cannot, cx);
+        host.update(cx, |host, cx| {
+            host.facts.plan = Some(plan("# Bread\n1. Mix\n2. Bake", 100));
+            cx.notify();
+        });
+        cx.simulate_resize(size(px(800.0), px(900.0)));
+        cx.run_until_parked();
+        (host, cx)
+    }
+
+    fn told(host: &Entity<Host>, cx: &VisualTestContext) -> Vec<String> {
+        cx.read(|cx| host.read(cx).told.clone())
+    }
+
+    fn comment(line: &'static str, text: &str, cx: &mut VisualTestContext) {
+        click(line, cx);
+        cx.simulate_input(text);
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn a_plan_has_its_own_wider_tab_and_waits_under_needs_you(cx: &mut TestAppContext) {
+        let (host, cx) = with_plan(None, cx);
+        let width =
+            |cx: &mut VisualTestContext| cx.debug_bounds("session-panel").unwrap().size.width;
+        assert_eq!(width(cx), px(320.0));
+        click("plan-read", cx);
+        assert_eq!(width(cx), px(640.0));
+        click("panel-tab-now", cx);
+        click("plan-row", cx);
+        assert!(cx.debug_bounds("plan-line-2").is_some());
+
+        host.update(cx, |host, cx| {
+            host.facts.plan = None;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(width(cx), px(320.0), "back on Now");
+    }
+
+    #[gpui::test]
+    fn a_plan_is_started_from_now_with_one_click(cx: &mut TestAppContext) {
+        let (host, cx) = with_plan(None, cx);
+        click("plan-start-now", cx);
+        assert_eq!(told(&host, cx), ["Start the plan"]);
+        // `debug_bounds` keeps what is gone, so click where it was.
+        click("plan-start-now", cx);
+        assert_eq!(told(&host, cx).len(), 1, "not twice");
+        host.update(cx, |host, cx| {
+            host.rich.update(cx, |view, cx| {
+                let mut start = crate::stream::Prompt::from("Start the plan");
+                start.at = Some(110);
+                view.add(crate::transcript::TranscriptEvent::At(Some(110)), cx);
+                view.push_user_prompt(start, cx);
+            });
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(60));
+        click("plan-start-now", cx);
+        assert_eq!(told(&host, cx).len(), 1, "needs you no more");
+        click("plan-row", cx);
+        assert!(cx.debug_bounds("plan-line-2").is_some(), "still in reach");
+        assert!(cx.debug_bounds("plan-start").is_none());
+    }
+
+    #[gpui::test]
+    fn comments_are_written_on_lines_and_sent_together(cx: &mut TestAppContext) {
+        let enter = gpui::KeyBinding::new(
+            "enter",
+            crate::text_input::Submit,
+            Some(crate::text_input::KEY_CONTEXT),
+        );
+        cx.update(|cx| cx.bind_keys([enter]));
+        let (host, cx) = with_plan(None, cx);
+        click("panel-tab-plan", cx);
+        comment("plan-line-2", "Longer", cx);
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        let draft = cx.read(|cx| host.read(cx).draft.clone());
+        assert_eq!(draft, Draft::default(), "cancelled");
+
+        comment("plan-line-2", "Longer", cx);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        // Clicking another line keeps what was being typed, and so does Send.
+        comment("plan-line-1", "Sift", cx);
+        comment("plan-line-0", "Rye", cx);
+        click("plan-edit-0", cx);
+        cx.simulate_input(" still");
+        click("plan-add", cx);
+        click("plan-remove-2", cx);
+        assert!(told(&host, cx).is_empty());
+        click("plan-send", cx);
+        let sent = told(&host, cx).remove(0);
+        let quoted = "> Mix\nSift\n\n> Bake\nLonger still\n\n";
+        assert!(sent.contains(quoted), "{sent}");
+        assert!(!sent.contains("Rye") && sent.ends_with("Don't start the plan yet."));
+    }
+
+    #[gpui::test]
+    fn what_changed_after_your_comments_is_marked(cx: &mut TestAppContext) {
+        let (host, cx) = with_plan(None, cx);
+        click("panel-tab-plan", cx);
+        comment("plan-line-2", "Longer", cx);
+        click("plan-send", cx);
+        assert!(cx.debug_bounds("plan-changed-2").is_none());
+        host.update(cx, |host, cx| {
+            host.facts.plan = Some(plan("# Bread\n1. Mix\n2. Bake for an hour", 120));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("plan-changed-2").is_some());
+        assert!(cx.debug_bounds("plan-changed-1").is_none());
+    }
+
+    #[gpui::test]
+    fn a_plan_is_not_answered_into_something_else(cx: &mut TestAppContext) {
+        let (host, cx) = with_plan(None, cx);
+        let permission = crate::catch_up::facts::WantsNow::Permission {
+            tool: "Bash".into(),
+            purpose: "run it".into(),
+            target: None,
+        };
+        for ended in [false, true] {
+            host.update(cx, |host, cx| {
+                host.facts.ended = ended;
+                host.wants = match ended {
+                    true => Default::default(),
+                    false => permission.clone(),
+                };
+                host.ui.view = View::Now;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            click("plan-start-now", cx);
+            assert!(told(&host, cx).is_empty(), "{ended}");
+            click("panel-tab-plan", cx);
+            assert!(cx.debug_bounds("plan-start").is_none(), "{ended}");
+        }
+        // A comment can be written meanwhile.
+        comment("plan-line-1", "Sift", cx);
+        assert!(cx.debug_bounds("plan-add").is_some());
+        assert!(cx.debug_bounds("plan-send").is_none());
+    }
+
+    #[gpui::test]
+    fn who_may_only_look_can_read_the_plan(cx: &mut TestAppContext) {
+        let (_host, cx) = with_plan(Some("View only."), cx);
+        assert!(cx.debug_bounds("plan-start-now").is_none());
+        click("plan-read", cx);
+        click("plan-line-1", cx);
+        assert!(cx.debug_bounds("plan-add").is_none());
+        assert!(cx.debug_bounds("plan-start").is_none());
     }
 }

@@ -215,11 +215,17 @@ impl RemoteSessionView {
     }
 
     /// Whether the side panel belongs on screen, and what its button says.
-    pub fn show_panel(&mut self, shown: bool, label: &'static str, cx: &mut Context<Self>) {
+    pub fn show_panel(
+        &mut self,
+        shown: bool,
+        widest: f32,
+        label: &'static str,
+        cx: &mut Context<Self>,
+    ) {
         self.panel_label = label;
         let shown = shown && self.showing == Showing::Conversation;
         self.conversation
-            .update(cx, |pane, cx| pane.show_panel(shown, cx));
+            .update(cx, |pane, cx| pane.show_panel(shown, widest, cx));
     }
 
     /// Re-read the link's path; redraw only if what it says changed.

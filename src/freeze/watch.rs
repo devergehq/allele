@@ -130,7 +130,7 @@ pub(crate) fn render_banner(cx: &mut Context<AppState>) -> Option<Div> {
                     .text_size(px(13.0))
                     .text_color(theme().text_primary)
                     .child(format!(
-                        "{}. {} Sessions that start by themselves wait until then.",
+                        "{}. {} Until it is over, sessions that start by themselves wait.",
                         alert.title(),
                         alert.body()
                     )),

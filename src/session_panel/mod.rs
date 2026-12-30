@@ -9,6 +9,8 @@ pub(crate) mod facts;
 mod floor;
 pub(crate) mod made;
 mod now;
+pub(crate) mod plan;
+mod plan_view;
 pub(crate) mod watched;
 
 use std::time::{Duration, Instant};
@@ -30,6 +32,7 @@ use crate::theme::theme;
 use draw::{Edit, PanelHost, Shown, Ui};
 use facts::{Made, OpenMenu, PanelFacts};
 use made::{Asked, Opens};
+use plan::{Draft, OnDisk, Plan};
 
 const WIDTH: f32 = 320.0;
 
@@ -78,6 +81,11 @@ pub(crate) struct SessionPanelState {
     ui_of: String,
     /// The purpose being typed, and the session it is for.
     typing: Option<(String, Entity<TextInput>)>,
+    /// The plan of each session that was looked at, by the session's id.
+    plans: std::collections::HashMap<String, OnDisk>,
+    /// What the user is saying about each plan. It waits while they look at
+    /// another session.
+    drafts: std::collections::HashMap<String, Draft>,
 }
 
 /// Whether to ask now.
@@ -91,19 +99,25 @@ fn due(last: Option<&(Asked, Instant)>, waiting: bool, asking: &Asked, now: Inst
 /// Whether `width` holds the panel and still leaves the conversation enough
 /// room to read.
 pub(crate) fn fits(width: f32, font_size: f32) -> bool {
+    widest(width, font_size) >= WIDTH
+}
+
+/// What `width` leaves for the panel.
+pub(crate) fn widest(width: f32, font_size: f32) -> f32 {
     let conversation = f32::from(crate::rich::column::terminal_room(font_size));
-    width - WIDTH >= conversation + 24.0
+    width - conversation - 24.0
 }
 
 /// Ask again now and then while a panel is on screen, also when nothing else
 /// redraws the window.
 pub(crate) fn spawn_poller(cx: &mut Context<AppState>) {
     cx.spawn(async move |this, cx| loop {
-        cx.background_executor().timer(Duration::from_secs(5)).await;
+        cx.background_executor().timer(plan::LOOK_AGAIN).await;
         let polled = this.update(cx, |state: &mut AppState, cx| {
             // Nobody is looking while another app is in front.
             if cx.active_window().is_some() {
                 state.ensure_session_panel_fresh(cx);
+                state.look_for_plan(cx);
             }
         });
         if polled.is_err() {
@@ -168,6 +182,41 @@ impl AppState {
         .detach();
     }
 
+    /// The plan of the active session, also while the panel is hidden: the
+    /// conversation points to it.
+    pub(crate) fn look_for_plan(&mut self, cx: &mut Context<Self>) -> Option<Plan> {
+        if self.main_tab != MainTab::Session {
+            return None;
+        }
+        let session = self.active_session()?;
+        let id = session.id.clone();
+        let claude = session.claude_session_id().to_string();
+        self.plan_of(&id, &claude, cx)
+    }
+
+    /// The plan the active session waits with, as last read.
+    pub(crate) fn plan_card(&self, cx: &App) -> Option<crate::rich::PlanCard> {
+        let session = self.active_session()?;
+        let plan = self.session_panel.plans.get(&session.id)?.plan();
+        let said = self.rich_view_at(self.active?)?.read(cx).milestones();
+        let wants = crate::catch_up::gather::wants_from_session(session);
+        plan::card(plan, &said, &wants)
+    }
+
+    /// Show the plan of the active session in the panel.
+    pub(crate) fn open_plan(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.active_session().map(|s| s.id.clone()) else {
+            return;
+        };
+        if !self.user_settings.session_panel_visible {
+            self.toggle_session_panel();
+        }
+        // Or the panel would take it for a session it hasn't shown yet.
+        self.session_panel.ui_of = id;
+        self.session_panel.ui.view = draw::View::Plan;
+        cx.notify();
+    }
+
     /// What a session has asked and nobody has answered. The same record the
     /// decisions list shows, so an answer given in either place clears both.
     fn questions_from(&self, session_id: &str) -> Vec<Decision> {
@@ -179,7 +228,7 @@ impl AppState {
     }
 
     /// What only this Mac knows of a session's panel.
-    fn panel_facts(&self, session: &Session, made: Option<Made>) -> PanelFacts {
+    fn panel_facts(&self, session: &Session, made: Option<Made>, plan: Option<Plan>) -> PanelFacts {
         let context = session.attention_context.as_ref();
         PanelFacts {
             purpose: session.purpose.clone(),
@@ -196,6 +245,7 @@ impl AppState {
             }),
             questions: self.questions_from(&session.id),
             made,
+            plan,
         }
     }
 
@@ -243,11 +293,12 @@ impl AppState {
             return None;
         }
         self.ensure_session_panel_fresh(cx);
+        let plan = self.look_for_plan(cx);
         let session = self.active_session()?;
         let id = session.id.clone();
         let made = self.session_panel.answers.made.as_ref();
         let made = made.filter(|(of, _)| *of == id).map(|(_, made)| made);
-        let facts = self.panel_facts(session, made.cloned());
+        let facts = self.panel_facts(session, made.cloned(), plan);
         let wants = crate::catch_up::gather::wants_from_session(session);
         let changes = &self.changes;
         let files = (changes.repo_dir == session.clone_path)
@@ -262,6 +313,7 @@ impl AppState {
             panel.ui_of = id;
             panel.ui.opened();
         }
+        let draft = panel.drafts.get(&panel.ui_of);
         let shown = Shown {
             facts: &facts,
             wants: &wants,
@@ -270,6 +322,8 @@ impl AppState {
             cannot: None,
             files,
             typing,
+            draft: draft.cloned().unwrap_or_default(),
+            widest: widest(width, self.user_settings.font_size),
         };
         Some(draw::render_panel(shown, cx))
     }
@@ -331,7 +385,8 @@ impl AppState {
         let shown = self.user_settings.session_panel_visible;
         let fits = fits(width, self.user_settings.font_size);
         let view = self.active.and_then(|at| self.rich_view_at(at));
-        let asks = view.is_some_and(|view| !view.read(cx).asks().open().is_empty());
+        let asks = view.is_some_and(|view| !view.read(cx).asks().open().is_empty())
+            || self.plan_card(cx).is_some();
         let label = self.session_panel_label(width, asks);
         let usable = fits || !shown;
         Some(
@@ -427,6 +482,27 @@ impl PanelHost for AppState {
             }
         }
         cx.notify();
+    }
+
+    fn draft(&mut self) -> &mut Draft {
+        let panel = &mut self.session_panel;
+        panel.drafts.entry(panel.ui_of.clone()).or_default()
+    }
+
+    fn tell(&mut self, text: String, _was: Draft, cx: &mut Context<Self>) -> bool {
+        // What is on screen, and with a Claude that can hear it.
+        let hears = self.active_session().is_some_and(|session| {
+            session.id == self.session_panel.ui_of
+                && session.terminal_view.is_some()
+                && !matches!(
+                    session.status,
+                    SessionStatus::Suspended | SessionStatus::Done | SessionStatus::AwaitingInput
+                )
+        });
+        if hears {
+            self.scratch_pad_send(text, Vec::new(), cx);
+        }
+        hears
     }
 
     fn purpose(&mut self, edit: Edit, window: &mut Window, cx: &mut Context<Self>) {
@@ -703,6 +779,97 @@ mod tests {
             state.rich.shows = None;
             unsent(state, FIRST, cx);
             assert_eq!(state.rich.message_boxes.len(), 1);
+        });
+    }
+
+    /// Write a plan as Claude does with Bash: nothing but the file says so.
+    fn write_plan(home: &std::path::Path, conversation: &str, text: &str) {
+        let folder = home.join(format!(".claude/plans/{conversation}-drafts"));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("plan-for-review.md"), text).unwrap();
+    }
+
+    #[gpui::test]
+    fn a_plan_file_shows_in_its_own_conversation(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let home = tempfile::tempdir().unwrap();
+        crate::transcript::HOME.set(Some(home.path().into()));
+        write_plan(home.path(), "a", "# Bread\n1. Mix");
+        let fx = two_sessions(cx);
+        let look = |fx: &Fixture, cx: &mut TestAppContext, at: usize| {
+            fx.update(cx, |state, _w, cx| {
+                state.active = Some(SessionCursor {
+                    project_idx: 0,
+                    session_idx: at,
+                });
+                state.main_tab = MainTab::Session;
+                // As if the last look was a while ago.
+                state.session_panel.plans.clear();
+                state.look_for_plan(cx);
+            });
+            cx.run_until_parked();
+            fx.update(cx, |state, _w, cx| {
+                state.look_for_plan(cx).map(|plan| plan.text)
+            })
+        };
+        assert_eq!(look(&fx, cx, 0).as_deref(), Some("# Bread\n1. Mix"));
+        assert_eq!(look(&fx, cx, 1), None);
+        write_plan(home.path(), "a", "# Cake");
+        assert_eq!(look(&fx, cx, 0).as_deref(), Some("# Cake"));
+
+        // Another Mac that looks at the session gets it too.
+        fx.update(cx, |state, _w, cx| {
+            let shown = state.watched_panel("a", cx).unwrap();
+            assert_eq!(shown.plan.unwrap().text, "# Cake");
+        });
+        // A new conversation has no plan yet.
+        fx.update(cx, |state, _w, cx| {
+            state.projects[0].sessions[0].claude_session_id = Some("later".into());
+            assert_eq!(state.look_for_plan(cx), None);
+        });
+        crate::transcript::HOME.set(None);
+    }
+
+    #[gpui::test]
+    fn the_card_opens_a_hidden_panel_on_the_plan(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let fx = two_sessions(cx);
+        fx.update(cx, |state, _w, cx| {
+            state.active = Some(FIRST);
+            state.main_tab = MainTab::Session;
+            state.user_settings.session_panel_visible = false;
+            state.open_plan(cx);
+            assert!(state.user_settings.session_panel_visible);
+            // Drawing it for the first time doesn't put it back on Now.
+            assert!(state.render_session_panel(1500.0, cx).is_some());
+            assert_eq!(state.session_panel.ui.view, super::draw::View::Plan);
+        });
+    }
+
+    #[gpui::test]
+    fn comments_wait_in_their_own_session_and_need_a_claude_that_hears(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let fx = two_sessions(cx);
+        fx.update(cx, |state, _w, cx| {
+            state.active = Some(FIRST);
+            state.main_tab = MainTab::Session;
+            state.render_session_panel(1500.0, cx);
+            let input =
+                gpui::AppContext::new(cx, |cx| crate::text_input::TextInput::new(cx, "", ""));
+            state.draft().type_on(1, "Mix", None, input);
+            state.draft().keep("Sift");
+            let mine = state.draft().clone();
+            state.active = Some(SessionCursor {
+                project_idx: 0,
+                session_idx: 1,
+            });
+            state.render_session_panel(1500.0, cx);
+            assert_eq!(*state.draft(), super::Draft::default());
+            state.active = Some(FIRST);
+            state.render_session_panel(1500.0, cx);
+            assert_eq!(*state.draft(), mine);
+            // Suspended: nothing would arrive, so nothing is taken.
+            assert!(!state.tell("Start the plan".into(), mine, cx));
         });
     }
 }
