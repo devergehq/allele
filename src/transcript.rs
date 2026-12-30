@@ -66,16 +66,22 @@ thread_local! {
     pub(crate) static HOME: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
 }
 
+/// The home folder Claude Code keeps its files under.
+pub(crate) fn home() -> Option<PathBuf> {
+    #[cfg(test)]
+    if let Some(home) = HOME.with_borrow(Clone::clone) {
+        return Some(home);
+    }
+    dirs::home_dir()
+}
+
 /// Return the path where Claude Code WILL write (or is writing) this
 /// session's JSONL, whether or not the file exists yet. The caller can
 /// construct a `TranscriptTailer` from this path immediately — the
 /// tailer silently no-ops on a missing file and picks up content from
 /// byte 0 the moment `claude` creates it on its first turn.
 pub fn expected_session_jsonl(cwd: &Path, session_id: &str) -> Option<PathBuf> {
-    #[cfg(test)]
-    let home = HOME.with_borrow(Clone::clone).or_else(dirs::home_dir)?;
-    #[cfg(not(test))]
-    let home = dirs::home_dir()?;
+    let home = home()?;
     let dashed = dash_cwd(cwd);
     Some(
         home.join(".claude")
