@@ -9,8 +9,11 @@
 //! there, it says why that Mac would refuse, and an Allele that doesn't know the
 //! question is too old to tell an agent from a person.
 //!
-//! **A start that fails never moves to another Mac**, and a create that got no
-//! answer isn't sent again: the session may be there.
+//! **A start that fails never moves to another Mac**, and a create is sent once.
+//!
+//! **From the moment it is sent, the session may be there**, unless that Mac
+//! clearly says that it isn't ([`is_there`]). So this Mac chooses the session's
+//! id and writes it down first. Whatever comes back, the agent can ask for it.
 //!
 //! [`super::auto`] comes through here too, once it has chosen a Mac.
 
@@ -22,6 +25,7 @@ use std::time::Duration;
 use gpui::{App, AsyncApp};
 
 use super::auto::{self, Mac};
+use super::placed::Row;
 use super::{app, route, Offer};
 use crate::app_services::AppServices;
 use crate::dispatch::create::find_session;
@@ -112,20 +116,49 @@ where
         "runner: {} starts a session on {machine}",
         who.join(" \u{203a} ")
     );
-    let mut answer = start(&machine, project, request, ask).await;
+    let project = match offered(&machine, project, &ask).await {
+        Ok(project) => project,
+        Err(refusal) => return refusal,
+    };
+    let placed = cx.update(|cx| cx.try_global::<AppServices>().map(|s| s.placed.clone()));
+    let save = || {
+        let placed = placed.clone();
+        background.spawn(async move { placed.iter().for_each(|placed| placed.save()) })
+    };
+    let new = uuid::Uuid::new_v4().to_string();
+    if let Some(placed) = &placed {
+        placed.keep(Row {
+            session_id: new.clone(),
+            name: request.name.clone(),
+            project: request.project.clone(),
+            peer: id.to_string(),
+            machine: machine.clone(),
+            why: why.clone().unwrap_or_default(),
+            unsure: true,
+            ..Row::default()
+        });
+        save().await;
+    }
+    let (mut answer, there) = create(&machine, project, &new, request, ask).await;
     if let Response::Created { session } = &mut answer {
         session.chosen_because = why;
+    }
+    if let Some(placed) = &placed {
+        match (&answer, there) {
+            (Response::Created { session }, _) => {
+                placed.forget(&new);
+                placed.note(id, session);
+            }
+            (_, Some(true)) => placed.confirm(&new),
+            (_, Some(false)) => placed.forget(&new),
+            (_, None) => {}
+        }
+        save().detach();
+    }
+    if let Response::Created { session } = &mut answer {
         if let Some(git) = git {
             let known = app::within(git, background.timer(GIT_LIMIT)).await;
             session.missing_there = missing_there(&machine, known.flatten());
-        }
-        let placed = cx.update(|cx| {
-            let services = cx.try_global::<AppServices>()?;
-            services.placed.note(id, session);
-            Some(services.placed.clone())
-        });
-        if let Some(placed) = placed {
-            background.spawn(async move { placed.save() }).detach();
         }
     }
     answer
@@ -263,62 +296,106 @@ fn error(code: ErrorCode, message: String) -> Response {
     Response::Error { code, message }
 }
 
-/// Ask `machine` whether it would, and then once to do it.
-async fn start<F>(
+/// Ask `machine` whether it would. The project's id there, or the refusal.
+async fn offered<F>(
     machine: &str,
     project: ProjectIdentity,
-    mut request: CreateRequest,
-    ask: impl Fn(Request) -> F,
-) -> Response
+    ask: &impl Fn(Request) -> F,
+) -> Result<String, Response>
 where
     F: Future<Output = Result<Response, CallError>>,
 {
     let wanted = project.name.clone();
     let offer = match ask(Request::RunnerOffer { project }).await {
         Ok(Response::RunnerOffer { offer }) => offer,
-        other => return no_offer(machine, other),
+        other => return Err(no_offer(machine, other)),
     };
     let Offer {
         project, refusal, ..
     } = *offer;
     let Some(project) = project else {
         let why = refusal.unwrap_or_else(|| "doesn't have this project".into());
-        return error(
+        return Err(error(
             ErrorCode::ProjectNotRegistered,
             format!("{machine} {why} (\u{201c}{wanted}\u{201d}). Nothing was started"),
-        );
+        ));
     };
     if let Some(refusal) = refusal {
-        return error(
+        return Err(error(
             ErrorCode::MachineRefused,
             format!("{machine} {refusal}. Nothing was started"),
-        );
+        ));
     }
+    Ok(project)
+}
 
+/// Whether the session is on the other Mac, by its error to the create. `None`
+/// when that isn't clear, which is every error not known to come before the
+/// start.
+fn is_there(code: ErrorCode) -> Option<bool> {
+    match code {
+        ErrorCode::PromptDeliveryUnconfirmed => Some(true),
+        ErrorCode::ProjectNotRegistered
+        | ErrorCode::SourcePathMissing
+        | ErrorCode::WorktreeDirty
+        | ErrorCode::CloneFailed
+        | ErrorCode::BranchResolutionFailed
+        | ErrorCode::AgentNotConfigured
+        | ErrorCode::CapacityExceeded
+        | ErrorCode::DepthLimitExceeded
+        | ErrorCode::PermissionDenied
+        | ErrorCode::BadRequest => Some(false),
+        _ => None,
+    }
+}
+
+/// Ask `machine` once to start the session with the id `new`. The answer, and
+/// whether the session is there, if that is clear.
+async fn create<F>(
+    machine: &str,
+    project: String,
+    new: &str,
+    mut request: CreateRequest,
+    ask: impl Fn(Request) -> F,
+) -> (Response, Option<bool>)
+where
+    F: Future<Output = Result<Response, CallError>>,
+{
     let name = request.name.clone();
     request.project = project;
     request.machine = None;
+    request.session_id = Some(new.to_string());
     // They mean something on this Mac only.
     request.caller_session_id = None;
     request.caller_reply_to = None;
-    match ask(Request::SessionsCreate(request)).await {
+    let unclear = match ask(Request::SessionsCreate(request)).await {
         Ok(Response::Created { mut session }) => {
             session.machine = Some(machine.to_string());
             session.reply_to = None;
             session.missing_there = None;
             session.chosen_because = None;
-            Response::Created { session }
+            return (Response::Created { session }, Some(true));
         }
-        Err(e @ (CallError::Dropped | CallError::TimedOut)) => error(
-            ErrorCode::MachineUnreachable,
-            format!(
-                "{machine} {e}. The session may have started there, as \u{201c}{name}\u{201d} or \
-                 with a number after it. Look for it in allele_sessions_list first, and don't \
-                 create it again before you have"
-            ),
-        ),
-        other => route::answer_of(machine, other),
-    }
+        Ok(Response::Error { code, message }) => match is_there(code) {
+            None => format!("gave no clear answer ({message})"),
+            there => {
+                let answer = Ok(Response::Error { code, message });
+                return (route::answer_of(machine, answer), there);
+            }
+        },
+        Ok(_) => "gave an answer to another question".to_string(),
+        Err(e @ (CallError::Dropped | CallError::TimedOut)) => e.to_string(),
+        Err(e @ (CallError::Busy | CallError::Unreachable)) => {
+            return (route::answer_of(machine, Err(e)), Some(false));
+        }
+    };
+    let message = format!(
+        "{machine} {unclear}. The session may have started there, as \u{201c}{name}\u{201d} or \
+         with a number after it. Its id is {new}: once {machine} is connected, \
+         allele_sessions_status says whether it is there. Ask that first, and don't create it \
+         again before you know"
+    );
+    (error(ErrorCode::MachineUnreachable, message), None)
 }
 
 /// The answer when no offer came. Nothing was started, whatever the reason.

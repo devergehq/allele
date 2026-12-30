@@ -3,7 +3,8 @@
 //! The status feed says where a session is, but only once its Mac has connected
 //! since this Allele started, and a moment late for a new one. An id that
 //! isn't known reads as `session_not_found`, and a dispatcher starts a second
-//! worker on that answer. So each start is written down.
+//! worker on that answer. So each start is written down, and that before the
+//! other Mac is asked: Allele can quit while it waits for the answer.
 
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -35,6 +36,9 @@ pub(crate) struct Row {
     pub(crate) why: String,
     /// In Unix seconds.
     pub(crate) at: u64,
+    /// Its Mac was asked to start it and hasn't clearly said that it did.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) unsure: bool,
 }
 
 impl Row {
@@ -44,7 +48,8 @@ impl Row {
             .is_some_and(|age| age < FRESH)
     }
 
-    /// What is known of it: that it was started.
+    /// What is known of it: that it was started, or without a time in
+    /// `started_at`, that it may have been.
     pub(crate) fn entry(&self) -> SessionEntry {
         SessionEntry {
             session_id: self.session_id.clone(),
@@ -55,7 +60,7 @@ impl Row {
             dispatched: true,
             depth: 1,
             machine: Some(self.machine.clone()),
-            started_at: self.at,
+            started_at: if self.unsure { 0 } else { self.at },
             ..SessionEntry::default()
         }
     }
@@ -103,20 +108,39 @@ impl Placed {
 
     /// Known from now on; [`save`](Self::save) keeps it after a restart.
     pub(crate) fn note(&self, peer: PeerId, session: &crate::dispatch::protocol::CreatedSession) {
-        let at = SystemTime::now().duration_since(UNIX_EPOCH);
-        let mut rows = lock(&self.rows);
-        rows.retain(|r| r.session_id != session.session_id);
-        rows.push(Row {
+        self.keep(Row {
             session_id: session.session_id.clone(),
             name: session.name.clone(),
             project: session.project.clone(),
             peer: peer.to_string(),
             machine: session.machine.clone().unwrap_or_default(),
             why: session.chosen_because.clone().unwrap_or_default(),
-            at: at.map_or(0, |d| d.as_secs()),
+            ..Row::default()
         });
+    }
+
+    /// Known from now on, as of now.
+    pub(crate) fn keep(&self, mut row: Row) {
+        let at = SystemTime::now().duration_since(UNIX_EPOCH);
+        row.at = at.map_or(0, |d| d.as_secs());
+        let mut rows = lock(&self.rows);
+        rows.retain(|r| r.session_id != row.session_id);
+        rows.push(row);
         let over = rows.len().saturating_sub(KEPT);
         rows.drain(..over);
+    }
+
+    /// Its Mac has it after all.
+    pub(crate) fn confirm(&self, session_id: &str) {
+        let mut rows = lock(&self.rows);
+        if let Some(row) = rows.iter_mut().find(|r| r.session_id == session_id) {
+            row.unsure = false;
+        }
+    }
+
+    /// It was never started.
+    pub(crate) fn forget(&self, session_id: &str) {
+        lock(&self.rows).retain(|r| r.session_id != session_id);
     }
 
     #[cfg(test)]

@@ -285,6 +285,7 @@ fn auto_goes_the_way_of_a_session_here(cx: &mut gpui::TestAppContext) {
             group: Some("x".repeat(10_000)),
             machine: Some("Auto".into()),
             chain: Vec::new(),
+            session_id: None,
         });
         let (reply, answer) = std::sync::mpsc::channel();
         let mut app = cx.to_async();

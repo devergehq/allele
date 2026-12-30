@@ -193,6 +193,7 @@ impl AppState {
                     agent_id,
                     initial_prompt,
                     orchestration,
+                    None,
                     window,
                     cx,
                 );

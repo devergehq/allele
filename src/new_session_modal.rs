@@ -569,6 +569,7 @@ impl NewSessionModal {
                 group,
                 machine: None,
                 chain: Vec::new(),
+                session_id: None,
             };
             let project = match selected {
                 HostProject::There(at) => list.get(*at),

@@ -218,7 +218,7 @@ async fn confirmed(
                 };
             }
             Ok(Some(_)) => continue,
-            Err(e) => return error(ErrorCode::Internal, e.to_string()),
+            Err(e) => return lost_sight(&started, &e),
         }
     }
 
@@ -277,7 +277,7 @@ async fn opened(started: Started, this: &WeakEntity<AppState>, cx: &mut AsyncApp
                     format!("\u{201c}{}\u{201d} was not started{reason}", started.name),
                 );
             }
-            Err(e) => return error(ErrorCode::Internal, e.to_string()),
+            Err(e) => return lost_sight(&started, &e),
         }
     }
     error(
@@ -285,6 +285,20 @@ async fn opened(started: Started, this: &WeakEntity<AppState>, cx: &mut AsyncApp
         format!(
             "\u{201c}{}\u{201d} is still being set up. It shows in the sidebar when it is ready.",
             started.name
+        ),
+    )
+}
+
+/// Its window went while its caller waited. The session may well go on.
+fn lost_sight(started: &Started, why: &crate::errors::AlleleError) -> Response {
+    let Started {
+        session_id, name, ..
+    } = started;
+    error(
+        ErrorCode::Internal,
+        format!(
+            "\u{201c}{name}\u{201d} was started, with the id {session_id}, but then Allele lost \
+             sight of it: {why}. Ask allele_sessions_status for it before you create it again"
         ),
     )
 }
@@ -331,7 +345,7 @@ fn begin(
         asked_by,
         state,
         cx,
-        |state, project, name, prompt, cx| {
+        |state, project, name, prompt, id, cx| {
             state.add_session_to_project_with_details(
                 project,
                 name,
@@ -339,6 +353,7 @@ fn begin(
                 None,
                 prompt,
                 request.orchestration,
+                id,
                 window,
                 cx,
             )
@@ -346,8 +361,8 @@ fn begin(
     )
 }
 
-/// [`begin`], with `make` to start the session's folder and return its id. A test
-/// makes none.
+/// [`begin`], with `make` to start the session's folder and return its id, which
+/// is the one it is given, if any. A test makes none.
 fn begin_with(
     request: &CreateRequest,
     asked_by: Option<AskedBy>,
@@ -357,6 +372,7 @@ fn begin_with(
         &mut AppState,
         usize,
         String,
+        Option<String>,
         Option<String>,
         &mut gpui::Context<AppState>,
     ) -> Option<String>,
@@ -411,6 +427,11 @@ fn begin_with(
         Some(admit(request, state, cx)?)
     };
 
+    let given = given_id(request, asked_by);
+    if let Some(id) = &given {
+        check_id(id, state, cx)?;
+    }
+
     // Validated *before* a workspace is provisioned, so a refused group does
     // not leave a clone and a branch behind for a request that failed. Interned
     // in the same step, which is what makes `Review` join an existing `review`
@@ -441,7 +462,7 @@ fn begin_with(
     // undiscardable), and the submit retries below were typed into someone
     // else's terminal.
     let session_id =
-        make(state, project_idx, name.clone(), prompt.clone(), cx).ok_or_else(|| {
+        make(state, project_idx, name.clone(), prompt.clone(), given, cx).ok_or_else(|| {
             (
                 ErrorCode::CloneFailed,
                 "allele did not begin provisioning a session folder".to_string(),
@@ -492,6 +513,34 @@ fn begin_with(
         project: state.projects[project_idx].name.clone(),
         claimed_status,
     })
+}
+
+/// The id that a paired Mac's agent gives its new session (DEV-2199).
+fn given_id(request: &CreateRequest, asked_by: Option<AskedBy>) -> Option<String> {
+    let given = request.session_id.clone();
+    given.filter(|_| asked_by == Some(AskedBy::Agent))
+}
+
+/// Files and folders are named by it, so it has to look like one of ours, and
+/// it may not be another session's.
+fn check_id(
+    id: &str,
+    state: &AppState,
+    cx: &mut gpui::Context<AppState>,
+) -> Result<(), (ErrorCode, String)> {
+    let ours = uuid::Uuid::parse_str(id).is_ok_and(|uuid| uuid.to_string() == id);
+    let has = |state: &AppState| {
+        let mut starting = state.projects.iter().flat_map(|p| &p.loading_sessions);
+        find_session(state, id).is_some() || starting.any(|s| s.id == id)
+    };
+    let others = crate::open_windows::others(cx);
+    if ours && !has(state) && !others.iter().any(|o| has(o.read(cx))) {
+        return Ok(());
+    }
+    Err((
+        ErrorCode::BadRequest,
+        "the new session's id is not a free one".to_string(),
+    ))
 }
 
 /// Whether an agent would start for a project. Its `allele.json` can choose
@@ -986,6 +1035,7 @@ mod tests {
             group: None,
             machine: None,
             chain: Vec::new(),
+            session_id: None,
         };
         cx.update(|cx| crate::freeze::watch::set_for_test(true, cx));
         let answer = std::rc::Rc::new(std::cell::Cell::new(None));
@@ -1171,6 +1221,70 @@ mod tests {
         assert!(message.ends_with("was not started."), "{message}");
     }
 
+    /// Its caller would create a second one, reading only that a window is gone.
+    #[test]
+    fn a_session_whose_window_went_is_not_reported_as_never_started() {
+        let started = Started {
+            session_id: "s1".into(),
+            name: "Worker".into(),
+            project: "app".into(),
+            claimed_status: SessionStatus::Suspended,
+        };
+        let why = crate::errors::AlleleError::Dispatch("main window is gone".into());
+        let Response::Error { code, message } = lost_sight(&started, &why) else {
+            panic!("not an error");
+        };
+        assert_eq!(
+            code,
+            ErrorCode::Internal,
+            "a paired Mac reads it as unclear"
+        );
+        for says in [
+            "was started",
+            "s1",
+            "main window is gone",
+            "before you create",
+        ] {
+            assert!(message.contains(says), "{message}");
+        }
+    }
+
+    /// It names files and folders here, so not everything goes.
+    #[gpui::test]
+    fn only_a_paired_macs_agent_chooses_the_id_and_only_a_free_one(cx: &mut TestAppContext) {
+        let mut project = crate::project::Project::new("app".into(), "/src/app".into());
+        let (taken, free) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4().to_string());
+        project
+            .loading_sessions
+            .push(crate::project::LoadingSession {
+                id: taken.to_string(),
+                label: String::new(),
+                status: String::new(),
+                archiving: false,
+            });
+        let mac = crate::app_state::fixture::Fixture::with_projects(vec![project], cx);
+        let check = |id: &str, cx: &mut TestAppContext| {
+            let checked = mac
+                .window
+                .update(cx, |state, _, cx| check_id(id, state, cx));
+            checked.unwrap().map_err(|(code, _)| code)
+        };
+        assert_eq!(check(&free, cx), Ok(()));
+        let shouted = free.to_uppercase();
+        for bad in [&*taken.to_string(), "", "../../x", &*shouted] {
+            assert_eq!(check(bad, cx), Err(ErrorCode::BadRequest), "{bad}");
+        }
+
+        let request: CreateRequest = serde_json::from_value(serde_json::json!({
+            "project": "app", "name": "Worker", "prompt": "go", "session_id": free,
+        }))
+        .unwrap();
+        assert_eq!(given_id(&request, Some(AskedBy::Agent)), Some(free));
+        for other in [Some(AskedBy::Person), None] {
+            assert_eq!(given_id(&request, other), None);
+        }
+    }
+
     /// The person is at the other Mac, so nothing moves at this one: neither the
     /// keyboard nor the selection.
     #[gpui::test]
@@ -1198,21 +1312,28 @@ mod tests {
             group: None,
             machine: None,
             chain: Vec::new(),
+            session_id: None,
         };
         fx.update(cx, |state, _window, cx| {
             let person = Some(AskedBy::Person);
-            let started = begin_with(&request, person, state, cx, |state, _, name, prompt, _| {
-                assert_eq!(prompt.as_deref(), Some("read the brief"));
-                state.projects[0]
-                    .loading_sessions
-                    .push(crate::project::LoadingSession {
-                        id: "new".into(),
-                        label: name,
-                        status: String::new(),
-                        archiving: false,
-                    });
-                Some("new".into())
-            });
+            let started = begin_with(
+                &request,
+                person,
+                state,
+                cx,
+                |state, _, name, prompt, _, _| {
+                    assert_eq!(prompt.as_deref(), Some("read the brief"));
+                    state.projects[0]
+                        .loading_sessions
+                        .push(crate::project::LoadingSession {
+                            id: "new".into(),
+                            label: name,
+                            status: String::new(),
+                            archiving: false,
+                        });
+                    Some("new".into())
+                },
+            );
             assert!(started.is_ok());
             assert_eq!(
                 state.pending_dispatch_origins.get("new"),
@@ -1252,6 +1373,7 @@ mod tests {
         };
         let chain: Vec<Ancestor> = (0..9).map(link).collect();
         let request = CreateRequest {
+            session_id: Some(uuid::Uuid::new_v4().to_string()),
             project: "alpha".into(),
             name: "worker".into(),
             prompt: "read the brief".into(),
@@ -1265,17 +1387,25 @@ mod tests {
         let start = |asked_by, id: &'static str, cx: &mut TestAppContext| {
             fx.update(cx, |state, _window, cx| {
                 let mut told = String::new();
-                let started = begin_with(&request, asked_by, state, cx, |state, _, name, p, _| {
-                    told = p.unwrap_or_default();
-                    let loading = crate::project::LoadingSession {
-                        id: id.into(),
-                        label: name,
-                        status: String::new(),
-                        archiving: false,
-                    };
-                    state.projects[0].loading_sessions.push(loading);
-                    Some(id.into())
-                });
+                let started = begin_with(
+                    &request,
+                    asked_by,
+                    state,
+                    cx,
+                    |state, _, name, p, given, _| {
+                        let by_agent = asked_by == Some(AskedBy::Agent);
+                        assert_eq!(given, request.session_id.clone().filter(|_| by_agent));
+                        told = p.unwrap_or_default();
+                        let loading = crate::project::LoadingSession {
+                            id: id.into(),
+                            label: name,
+                            status: String::new(),
+                            archiving: false,
+                        };
+                        state.projects[0].loading_sessions.push(loading);
+                        Some(id.into())
+                    },
+                );
                 assert!(started.is_ok());
                 (told, state.pending_dispatch_origins[id].clone())
             })
@@ -1345,6 +1475,7 @@ mod tests {
             group: Some("g".repeat(200)),
             machine: None,
             chain: Vec::new(),
+            session_id: None,
         };
         let mut refused = |by| {
             fx.update(cx, |state, window, cx| {

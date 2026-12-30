@@ -21,6 +21,7 @@ fn request() -> CreateRequest {
         caller_reply_to: Some("uds:/x.sock".into()),
         group: Some("review".into()),
         machine: Some("Desk".into()),
+        session_id: None,
         chain: vec![Ancestor {
             session_id: "lead".into(),
             name: "Lead".into(),
@@ -72,7 +73,10 @@ async fn started(answers: Vec<Answer>) -> (Response, Vec<Request>) {
         asked.borrow_mut().push(op);
         ready(answers.borrow_mut().next().expect("asked too often"))
     };
-    let answer = start("Desk", project(), request(), ask).await;
+    let answer = match offered("Desk", project(), &ask).await {
+        Ok(project) => create("Desk", project, "id-of-new", request(), ask).await.0,
+        Err(refusal) => refusal,
+    };
     drop(answers);
     (answer, asked.into_inner())
 }
@@ -101,6 +105,7 @@ async fn the_mac_is_asked_first_and_then_starts_the_session() {
     };
     assert_eq!(wanted, &project());
     assert_eq!(sent.project, "id-there", "as it is called there");
+    assert_eq!(sent.session_id.as_deref(), Some("id-of-new"));
     let here_only = (
         &sent.machine,
         &sent.caller_session_id,
@@ -171,14 +176,29 @@ async fn a_mac_that_would_not_gets_no_create() {
 /// [`started`] panics when the Mac is asked a third time.
 #[tokio::test]
 async fn a_create_without_an_answer_may_have_started_and_is_not_sent_again() {
-    for lost in [CallError::Dropped, CallError::TimedOut] {
-        let (answer, asked) = started(vec![offer(Some("p"), None), Err(lost)]).await;
+    let unclear = |message: &str| {
+        Ok(Response::Error {
+            code: ErrorCode::Internal,
+            message: message.into(),
+        })
+    };
+    for lost in [
+        Err(CallError::Dropped),
+        Err(CallError::TimedOut),
+        // Its Allele quit, or its window went, in the middle of the create.
+        unclear("Allele did not answer in time"),
+        unclear("main window is gone"),
+        offer(None, None),
+    ] {
+        let (answer, asked) = started(vec![offer(Some("p"), None), lost]).await;
         let (code, text) = code_and_text(answer);
         assert_eq!(code, ErrorCode::MachineUnreachable);
         for says in [
             "may have started",
             "\u{201c}Worker\u{201d}",
             "don't create it again",
+            "id-of-new",
+            "once Desk is connected",
         ] {
             assert!(text.contains(says), "{text}");
         }
@@ -390,6 +410,83 @@ fn a_started_session_is_kept_with_its_mac(cx: &mut gpui::TestAppContext) {
     assert_eq!(kept.as_deref(), Some(why), "for the sidebar");
 }
 
+/// Every answer but a clear "not started" leaves a trace, and it is there
+/// before that Mac is asked.
+#[gpui::test]
+fn what_may_have_started_is_known_after_a_restart(cx: &mut gpui::TestAppContext) {
+    use crate::runner::placed::Placed;
+    let failed = |code| {
+        Err::<Response, _>(()).or(Ok(Response::Error {
+            code,
+            message: "why".into(),
+        }))
+    };
+    for (answer, kept, says) in [
+        (
+            failed(ErrorCode::PromptDeliveryUnconfirmed),
+            true,
+            "was started there",
+        ),
+        (failed(ErrorCode::Internal), true, "may have started"),
+        (Err(CallError::Dropped), true, "may have started"),
+        (failed(ErrorCode::CloneFailed), false, ""),
+        (Err(CallError::Unreachable), false, ""),
+    ] {
+        let (remote, _) = pair(cx, "Desk");
+        let dir = tempfile::tempdir().expect("a folder");
+        let file = dir.path().join("placed.json");
+        let mut services = AppServices::with_remote(remote.clone());
+        services.placed = std::sync::Arc::new(Placed::load(Some(file.clone())));
+        cx.update(|cx| cx.set_global(services));
+        let order = Order {
+            peer: remote.paired().remove(0),
+            job: Job {
+                project: project(),
+                folder: None,
+                request: request(),
+            },
+            why: Some("Allele chose Desk".into()),
+        };
+        let (reply, told) = std::sync::mpsc::channel();
+        let written = file.clone();
+        cx.update(|cx| {
+            cx.spawn(async move |cx| {
+                let answers = RefCell::new(vec![answer, offer(Some("p"), None)]);
+                let id = RefCell::new(String::new());
+                let ask = |op| {
+                    if let Request::SessionsCreate(create) = op {
+                        let new = create.session_id.expect("an id");
+                        let rows = Placed::load(Some(written.clone())).rows();
+                        assert!(rows.iter().any(|r| r.session_id == new && r.unsure));
+                        *id.borrow_mut() = new;
+                    }
+                    ready(answers.borrow_mut().pop().expect("asked too often"))
+                };
+                let answer = carry_out(order, ask, cx).await;
+                let _ = reply.send((answer, id.into_inner()));
+            })
+            .detach();
+        });
+        let (_, id) = soon(cx, || told.try_recv().ok());
+        cx.run_until_parked();
+
+        let mut services = AppServices::with_remote(remote);
+        services.placed = std::sync::Arc::new(Placed::load(Some(file)));
+        cx.update(|cx| cx.set_global(services));
+        let (listed, unlisted) = cx.update(|cx| route::sessions(cx));
+        assert!(listed.is_empty());
+        let found = unlisted.iter().find(|s| s.session_id == id);
+        assert_eq!(found.is_some(), kept, "{says}");
+        if let Some(session) = found {
+            let why = cx.update(|cx| crate::app_services::get(cx).placed.why(&id));
+            assert_eq!(why.as_deref(), Some("Allele chose Desk"));
+            let (code, text) = code_and_text(crate::dispatch::ext::unlisted(session));
+            assert_eq!(code, ErrorCode::MachineUnreachable);
+            assert!(text.contains(says), "{text}");
+        }
+    }
+}
+
 /// Or the agent hears "didn't answer in time" while the session starts.
 #[test]
 fn the_socket_waits_longer_than_a_start_elsewhere_can_take() {
@@ -398,6 +495,41 @@ fn the_socket_waits_longer_than_a_start_elsewhere_can_take() {
     let named = crate::runner::ANSWER_LIMIT + there + GIT_LIMIT;
     let chosen = crate::runner::ANSWER_LIMIT + auto::CHECKS_LIMIT + named;
     assert!(chosen < crate::dispatch::server::REPLY_TIMEOUT);
+}
+
+/// Its Mac is connected and lists it, or doesn't.
+#[gpui::test]
+fn an_unclear_start_is_settled_by_its_macs_list(cx: &mut gpui::TestAppContext) {
+    use crate::runner::placed::Row;
+    use crate::status_feed::model::{SessionEntry, StatusSnapshot};
+    let (remote, desk) = pair(cx, "Desk");
+    let placed = cx.update(|cx| crate::app_services::get(cx).placed.clone());
+    placed.keep(Row {
+        session_id: "new".into(),
+        name: "Worker".into(),
+        peer: desk.to_string(),
+        machine: "Desk".into(),
+        unsure: true,
+        ..Row::default()
+    });
+    let list = |seq, sessions| StatusSnapshot { seq, sessions };
+    remote.hosts().snapshot(desk, list(1, Vec::new()));
+    let (listed, unlisted) = cx.update(|cx| route::sessions(cx));
+    assert!(listed.is_empty(), "nobody knows that it runs");
+    let (code, text) = code_and_text(crate::dispatch::ext::unlisted(&unlisted[0]));
+    assert_eq!(code, ErrorCode::SessionNotListed);
+    assert!(text.contains("no clear answer"), "{text}");
+
+    let there = serde_json::from_value::<SessionEntry>(serde_json::json!({
+        "id": "new", "label": "Worker", "project_id": "p", "project_name": "app", "status": "running",
+        "last_activity_ms": 1, "dispatched": true,
+    }));
+    remote
+        .hosts()
+        .snapshot(desk, list(2, vec![there.expect("an entry")]));
+    let (listed, unlisted) = cx.update(|cx| route::sessions(cx));
+    assert_eq!((listed.len(), unlisted.len()), (1, 0));
+    assert!(!placed.rows()[0].unsure);
 }
 
 /// The remote service answers from its own threads.
