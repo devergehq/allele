@@ -141,6 +141,9 @@ pub struct PersistedSession {
     /// written before dispatch existed was started by a human.
     #[serde(default)]
     pub origin: crate::session::SessionOrigin,
+    /// Handed over from or to another session (DEV-2171).
+    #[serde(default, skip_serializing_if = "crate::session::Handover::is_empty")]
+    pub handover: crate::session::Handover,
     /// When you last looked at this session, on this Mac (DEV-1353).
     /// Absent in files written before it existed, which reads as "never
     /// looked": the catch-up strip then stays folded rather than guessing.
@@ -257,6 +260,7 @@ impl PersistedSession {
             skip_orchestration: !session.orchestration.runs_startup(),
             orchestration: Some(session.orchestration),
             origin: session.origin.clone(),
+            handover: session.handover.clone(),
             last_viewed_at: session.viewed.at,
             viewed_tree: session.viewed.tree.clone(),
         }
@@ -282,6 +286,9 @@ pub struct ArchivedSession {
     /// ref — see [`ArchivedSession::orchestration`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub orchestration: Option<crate::session::Orchestration>,
+    /// Kept so that a restored session can't hand over again (DEV-2171).
+    #[serde(default, skip_serializing_if = "crate::session::Handover::is_empty")]
+    pub handover: crate::session::Handover,
 }
 
 impl ArchivedSession {

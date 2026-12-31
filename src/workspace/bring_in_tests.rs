@@ -46,6 +46,7 @@ fn archive(id: &str, project_id: &str) -> ArchivedSession {
         label: format!("archive {id}"),
         archived_at: 1,
         orchestration: None,
+        handover: Default::default(),
     }
 }
 

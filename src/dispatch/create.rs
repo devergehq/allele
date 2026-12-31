@@ -41,6 +41,7 @@ use gpui::{AsyncApp, WeakEntity};
 use crate::app_state::AppState;
 use crate::dispatch::address;
 use crate::dispatch::admission;
+use crate::dispatch::handover::handed_over;
 use crate::dispatch::protocol::{
     AskedBy, CreateRequest, CreatedSession, ErrorCode, Response, SessionState,
 };
@@ -105,17 +106,33 @@ const HOLD_LIMIT: Duration = Duration::from_secs(150);
 /// right to ask was checked before this and may be gone after a wait, and a
 /// waiting request holds up the person's own from that Mac.
 async fn may_start(request: &CreateRequest, asked_by: Option<AskedBy>, cx: &mut AsyncApp) -> bool {
-    let remote_agent = asked_by == Some(AskedBy::Agent);
-    let agents = request.caller_session_id.is_some() || remote_agent;
+    if asked_by == Some(AskedBy::Agent) {
+        return !cx.update(|cx| crate::freeze::watch::holds(cx));
+    }
+    request.caller_session_id.is_none() || wait_for_macos(cx).await
+}
+
+/// The wait of [`may_start`], for an agent on this Mac.
+pub(super) async fn wait_for_macos(cx: &mut AsyncApp) -> bool {
     let mut waited = Duration::ZERO;
-    while agents && cx.update(|cx| crate::freeze::watch::holds(cx)) {
-        if remote_agent || waited >= HOLD_LIMIT {
+    while cx.update(|cx| crate::freeze::watch::holds(cx)) {
+        if waited >= HOLD_LIMIT {
             return false;
         }
         cx.background_executor().timer(POLL_INTERVAL).await;
         waited += POLL_INTERVAL;
     }
     true
+}
+
+pub(super) fn stands_still() -> Response {
+    error(
+        ErrorCode::CapacityExceeded,
+        "macOS on this Mac stands still, probably over an unanswered permission \
+         question, so Allele starts no sessions by itself. Nothing was started. \
+         The user has been told; try again in a few minutes"
+            .to_string(),
+    )
 }
 
 pub(super) async fn run(
@@ -126,13 +143,7 @@ pub(super) async fn run(
 ) -> Response {
     let asked_by = origin.asked_by();
     if !may_start(&request, asked_by, cx).await {
-        return error(
-            ErrorCode::CapacityExceeded,
-            "macOS on this Mac stands still, probably over an unanswered permission \
-             question, so Allele starts no sessions by itself. Nothing was started. \
-             The user has been told; try again in a few minutes"
-                .to_string(),
-        );
+        return stands_still();
     }
     let started = match update_in_main_window(this, cx, |state, window, cx| {
         begin(&request, asked_by, state, window, cx)
@@ -149,7 +160,7 @@ pub(super) async fn run(
 }
 
 /// Wait for what whoever asked is told about the session that was started.
-async fn confirmed(
+pub(super) async fn confirmed(
     started: Started,
     origin: Origin,
     this: &WeakEntity<AppState>,
@@ -261,12 +272,15 @@ fn last_words(origin: Origin, read: impl FnOnce() -> Vec<String>) -> Vec<String>
     }
 }
 
+/// Where a session is whose agent ended at once. Not after a handover.
+pub(super) const STILL_THERE: &str = "The session is still in the sidebar, as done. Nothing runs \
+     in it, so discard it before you create another";
+
 /// The agent's process ended before it was seen to take its prompt (DEV-2211).
 fn ended(started: &Started, origin: Origin, shown: &[String]) -> Response {
     let mut message = format!(
         "session {} started as \u{201c}{}\u{201d}, but its agent ended before Allele saw it take \
-         its prompt. The session is still in the sidebar, as done. Nothing runs in it, so discard \
-         it before you create another",
+         its prompt. {STILL_THERE}",
         started.session_id, started.name
     );
     if !shown.is_empty() {
@@ -350,9 +364,9 @@ fn lost_sight(started: &Started, why: &crate::errors::AlleleError) -> Response {
     )
 }
 
-struct Started {
-    session_id: String,
-    name: String,
+pub(super) struct Started {
+    pub(super) session_id: String,
+    pub(super) name: String,
     project: String,
     /// The session's status at the moment its id was claimed.
     ///
@@ -410,11 +424,41 @@ fn begin(
 
 /// [`begin`], with `make` to start the session's folder and return its id, which
 /// is the one it is given, if any. A test makes none.
-fn begin_with(
+pub(super) fn begin_with(
     request: &CreateRequest,
     asked_by: Option<AskedBy>,
     state: &mut AppState,
     cx: &mut gpui::Context<AppState>,
+    make: impl FnOnce(
+        &mut AppState,
+        usize,
+        String,
+        Option<String>,
+        Option<String>,
+        &mut gpui::Context<AppState>,
+    ) -> Option<String>,
+) -> Result<Started, (ErrorCode, String)> {
+    let start = |state: &AppState, cx: &mut gpui::Context<AppState>| {
+        // A person's own session is neither counted nor limited, as one started
+        // in this Mac's window isn't.
+        if asked_by == Some(AskedBy::Person) {
+            return Ok(own_session(&request.prompt));
+        }
+        let depth = admit(request, state, cx)?;
+        Ok(dispatched(request, asked_by, depth, state))
+    };
+    let given = given_id(request, asked_by);
+    begin_as(request, given, state, cx, start, make)
+}
+
+/// The part that a create and a [handover](super::handover) share. `start` says
+/// whether the caller may, and what the new session is recorded as and told.
+pub(super) fn begin_as(
+    request: &CreateRequest,
+    given: Option<String>,
+    state: &mut AppState,
+    cx: &mut gpui::Context<AppState>,
+    start: impl FnOnce(&AppState, &mut gpui::Context<AppState>) -> Result<Start, (ErrorCode, String)>,
     make: impl FnOnce(
         &mut AppState,
         usize,
@@ -465,16 +509,8 @@ fn begin_with(
         ));
     }
 
-    // A person's own session is neither counted nor limited, as one started in
-    // this Mac's window isn't.
-    let by_person = asked_by == Some(AskedBy::Person);
-    let depth = if by_person {
-        None
-    } else {
-        Some(admit(request, state, cx)?)
-    };
+    let (origin, prompt, sender) = start(state, cx)?;
 
-    let given = given_id(request, asked_by);
     if let Some(id) = &given {
         check_id(id, state, cx)?;
     }
@@ -491,10 +527,6 @@ fn begin_with(
     };
 
     let name = unique_name(state, request.name.trim());
-    let (origin, prompt, sender) = match depth {
-        None => own_session(&request.prompt),
-        Some(depth) => dispatched(request, asked_by, depth, state),
-    };
 
     // The id comes back from the call that minted it (DEV-601).
     //
@@ -642,6 +674,12 @@ fn admit(
     // The caller may sit in another workspace window, and the cap counts every
     // window's dispatched sessions: one process, one cap (DEV-1506).
     let others = crate::open_windows::others(cx);
+    let mut states = vec![state];
+    states.extend(others.iter().map(|o| o.read(cx)));
+    let (caller, reply_to) = (&request.caller_session_id, &request.caller_reply_to);
+    if let Some(message) = handed_over(&states, caller.as_deref(), reply_to.as_deref(), cx) {
+        return Err((ErrorCode::AlreadyHandedOver, message));
+    }
     let caller_origin = request
         .caller_session_id
         .as_deref()
@@ -691,7 +729,7 @@ fn admit(
 
 /// What a new session is recorded as, what it is told, and who told it when
 /// that was not the user.
-type Start = (SessionOrigin, Option<String>, Option<crate::stream::Sender>);
+pub(super) type Start = (SessionOrigin, Option<String>, Option<crate::stream::Sender>);
 
 /// A person's own session: their prompt as they wrote it, or none.
 fn own_session(prompt: &str) -> Start {
@@ -866,7 +904,7 @@ fn error(code: ErrorCode, message: String) -> Response {
 /// setting: the reader is an orchestrator running the very rule the limit
 /// exists to stop, and telling it where the limit lives invites it to edit
 /// the owner's settings rather than do the work itself.
-fn depth_limit_message(caller_depth: u8, limits: &admission::DispatchLimits) -> String {
+pub(super) fn depth_limit_message(caller_depth: u8, limits: &admission::DispatchLimits) -> String {
     if limits.max_depth == 0 {
         return "dispatch is turned off on this machine (depth limit 0)".to_string();
     }
@@ -1391,6 +1429,7 @@ mod tests {
             label: String::new(),
             archived_at: 0,
             orchestration: None,
+            handover: Default::default(),
         });
         project
             .loading_sessions

@@ -749,6 +749,7 @@ impl AppState {
                 let label = entry.label.clone();
                 let archived_at = entry.archived_at;
                 let orchestration = entry.orchestration();
+                let handover = entry.handover.clone();
                 let source_path = project.source_path.clone();
                 let project_name = project.name.clone();
                 let cleanup_paths = project
@@ -822,7 +823,7 @@ impl AppState {
                         //    entry and its ref now the work lives in the clone.
                         //    Found by id: the lists may have moved meanwhile.
                         let now = std::time::SystemTime::now();
-                        let session = session_from_archive(
+                        let mut session = session_from_archive(
                             session_id.clone(),
                             label,
                             archived_at,
@@ -832,6 +833,7 @@ impl AppState {
                         )
                         .with_agent_id(agent_id)
                         .with_branch_name(Some(branch));
+                        session.handover = handover;
 
                         if let Some(project) = this
                             .projects
@@ -1829,6 +1831,7 @@ mod tests {
             label: id.into(),
             archived_at: 0,
             orchestration: None,
+            handover: Default::default(),
         }
     }
 

@@ -66,6 +66,9 @@ pub enum Request {
     SessionsStatus { session_id: String },
     /// Provision a workspace and start a session in it.
     SessionsCreate(CreateRequest),
+    /// Pass the calling session's work on to a new session at the top level
+    /// (DEV-2171). [`super::handover`] answers, with `Created`.
+    SessionsHandOver(HandOverRequest),
     /// Remove a dispatched session, archiving its work.
     SessionsDiscard { session_id: String },
     /// Stop whatever a dispatched session is currently doing.
@@ -190,6 +193,30 @@ pub struct CreateRequest {
     /// whatever the answer is, and also without one. Ignored from anyone else.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
+}
+
+/// Parameters for `sessions.hand_over`, which mean what they do in
+/// [`CreateRequest`].
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct HandOverRequest {
+    pub project: String,
+    pub name: String,
+    pub prompt: String,
+    /// Absent: as much of the project's setup as the calling session runs,
+    /// since the new one takes its place.
+    #[serde(default)]
+    pub orchestration: Option<Orchestration>,
+    /// Unlike in a create, a caller that Allele doesn't know is refused.
+    #[serde(default)]
+    pub caller_session_id: Option<String>,
+    /// Only to find the caller by its process. The new session isn't told.
+    #[serde(default)]
+    pub caller_reply_to: Option<String>,
+    #[serde(default)]
+    pub group: Option<String>,
+    /// Read only to refuse it: a handover stays on this Mac.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
 }
 
 /// Dispatched sessions start bare unless they ask for more (DEV-441).
@@ -545,6 +572,12 @@ pub enum ErrorCode {
     /// before it was seen to take its prompt (DEV-2211). The session is there,
     /// as done.
     AgentExited,
+    /// `sessions_hand_over` and `sessions_create`: the calling session has
+    /// handed its work over, and starts no more sessions (DEV-2171).
+    AlreadyHandedOver,
+    /// `sessions_hand_over`: Allele can't tell which of its sessions is asking
+    /// (DEV-2171).
+    CallerNotKnown,
 }
 
 /// The answer to any op naming a session Allele has no record of.

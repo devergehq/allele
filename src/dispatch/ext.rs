@@ -203,6 +203,7 @@ pub(crate) fn handle(
         Request::ProjectsAdd(_)
         | Request::ProjectsCheck { .. }
         | Request::SessionsCreate(_)
+        | Request::SessionsHandOver(_)
         | Request::SessionsDiscard { .. }
         | Request::SessionsInterrupt { .. } => Capability::Dispatch,
         Request::SessionsPrompt { .. } => Capability::Prompt,
@@ -554,6 +555,8 @@ pub(crate) fn entry(
             .iter()
             .map(ToString::to_string)
             .collect(),
+        handed_over_from: session.handover.from.as_ref().map(|s| s.session_id.clone()),
+        handed_over_to: session.handover.to.as_ref().map(|s| s.session_id.clone()),
         reply_to: super::address::for_session(session, cx),
         started_at: super::hub::unix_secs(session.started_at),
         machine: None,
@@ -956,6 +959,8 @@ mod tests {
             Legacy::SessionNotListed,
             Legacy::MachineRefused,
             Legacy::AgentExited,
+            Legacy::AlreadyHandedOver,
+            Legacy::CallerNotKnown,
         ] {
             let wire = serde_json::to_value(code).expect("encodes");
             let parsed: contract::ErrorCode = serde_json::from_value(wire).expect("parses");

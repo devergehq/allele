@@ -44,7 +44,7 @@ pub const BUILTIN_MCP_CLIENT_ID: &str = "allele-mcp";
 ///
 /// Only the ops this contract adds are modelled here. After `hello`, the
 /// legacy ops (`projects_list`, `sessions_list`, `sessions_status`,
-/// `sessions_create`, `sessions_discard`, `sessions_interrupt`) keep their
+/// `sessions_create`, `sessions_hand_over`, `sessions_discard`, `sessions_interrupt`) keep their
 /// legacy request shapes, gated by capability.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -140,7 +140,8 @@ pub enum Capability {
     Decisions,
     /// Desk presence. Not served yet.
     Presence,
-    /// `sessions_create`, `sessions_discard`, `sessions_interrupt`. Granted
+    /// `sessions_create`, `sessions_hand_over`, `sessions_discard`,
+    /// `sessions_interrupt`. Granted
     /// only to [`BUILTIN_MCP_CLIENT_ID`] until manifests exist.
     Dispatch,
     /// `sessions_prompt` (DEV-1382). Granted to any client that asks: the
@@ -327,6 +328,12 @@ pub enum ErrorCode {
     /// `sessions_create`: the session started, but its agent's process ended
     /// before it was seen to take its prompt. The session is there, as done.
     AgentExited,
+    /// `sessions_hand_over` and `sessions_create`: the calling session has
+    /// handed its work over, and starts no more sessions. The message names the
+    /// one that has the work.
+    AlreadyHandedOver,
+    /// `sessions_hand_over`: Allele can't tell which of its sessions is asking.
+    CallerNotKnown,
     #[serde(other)]
     Unknown,
 }
@@ -367,6 +374,13 @@ pub struct SessionEntry {
     /// `depth` and the limits count on this Mac only.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub chain: Vec<String>,
+    /// The session that handed its work over to this one. Not its `parent`:
+    /// this one is the user's own, at depth 0, and reports to nobody.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub handed_over_from: Option<String>,
+    /// The session this one handed its work over to. It starts no more.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub handed_over_to: Option<String>,
     /// The session's messaging address (`uds:<path>`), when Allele can find
     /// one bound.
     pub reply_to: Option<String>,
