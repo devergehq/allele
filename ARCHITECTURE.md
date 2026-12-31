@@ -513,6 +513,14 @@ nothing on `control.sock` can claim to be a person.
   does is `session_not_listed`: archived or moved there, or in a window that was closed.
   Neither is ever `session_not_found`, or a dispatcher would start a second worker. What
   was listed is remembered until this Allele restarts.
+- **An agent may name the Mac for a new session** (`machine`, DEV-2199, `runner::start`).
+  That Mac is asked for an offer first, for the project's id there and its refusal, and then
+  once to start it. A create without an answer may have worked, so it is never sent again, and
+  a failed one never moves to another Mac. What was started where is kept in `placed.json`,
+  so that such a session isn't `session_not_found` after a restart either.
+- **A create carries who started whom** (`SessionOrigin::Dispatched::chain`). The receiving
+  Mac writes its own name for the sender's Mac into it (`session::chain_from`). It is shown
+  and logged; the limits count on each Mac by itself.
 - An agent there can't add a project, whatever the grant (§7.9).
 - A person's session is parked in `pending_dispatch_origins` as `Human`. That
   keeps the keyboard and the selection of whoever is at this Mac where they are.

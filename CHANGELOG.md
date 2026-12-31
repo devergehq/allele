@@ -31,6 +31,12 @@ Changes on `master` awaiting the next tagged release.
   must give this one control and let its agents in. A prompt from there says which Mac it
   came from.
 
+- **An agent can name the Mac for a new session** (DEV-2199). `allele_sessions_create` takes
+  `machine`, and the new `allele_machines_list` shows each Mac: whether it would take the
+  project, and how busy it is. The project is found there by its repository. The answer names
+  the Mac and warns about commits and files that aren't pushed, because the new session
+  doesn't have them. If that Mac can't take it, nothing starts, there or elsewhere.
+
 ### Changed
 - **A session on another Mac has a Discard button on its row** (DEV-2204), as one on this Mac
   has. It asks under the row, and says that the session folder goes. It said "workspace",

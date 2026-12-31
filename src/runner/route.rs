@@ -9,12 +9,15 @@
 //! about who asked: its session is here or nowhere. The third Mac trusts this
 //! one, not the one that asked.
 
+use std::collections::HashSet;
+use std::future::Future;
 use std::sync::mpsc::Sender;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use allele_contract::SessionEntry;
 use gpui::{App, AsyncApp};
 
+use super::start;
 use crate::app_services::AppServices;
 use crate::dispatch::protocol::{ErrorCode, Request, Response, SessionSummary};
 use crate::dispatch::server::Origin;
@@ -33,6 +36,25 @@ pub(crate) fn forward(
     reply: &Sender<Response>,
     cx: &mut AsyncApp,
 ) -> bool {
+    if origin != Origin::ThisMac {
+        return false;
+    }
+    match request {
+        Request::SessionsCreate(create) => return start::forward(create, reply, cx),
+        Request::MachinesList {
+            project,
+            caller_session_id,
+        } => {
+            start::list(
+                project.clone(),
+                caller_session_id.clone(),
+                reply.clone(),
+                cx,
+            );
+            return true;
+        }
+        _ => {}
+    }
     let (Request::SessionsStatus { session_id }
     | Request::SessionsPrompt { session_id, .. }
     | Request::SessionsInterrupt { session_id }
@@ -40,20 +62,17 @@ pub(crate) fn forward(
     else {
         return false;
     };
-    if origin != Origin::ThisMac {
-        return false;
-    }
     let found = cx.update(|cx| {
         if crate::open_windows::owner(cx, session_id).is_some() {
             return None;
         }
-        let remote = cx.try_global::<AppServices>()?.remote.clone();
-        let listed = find(session_id, on_macs(&remote, RemoteHostState::sessions));
-        if let Some((peer, session)) = listed {
-            return Some(Ok((remote, peer, session)));
+        let services = cx.try_global::<AppServices>()?;
+        let (listed, unlisted) = known(services);
+        if let Some((peer, session)) = find(session_id, listed) {
+            return Some(Ok((services.remote.clone(), peer, session)));
         }
-        let (_, session) = find(session_id, on_macs(&remote, RemoteHostState::unlisted))?;
-        Some(Err(ext::unlisted(&session)))
+        let session = unlisted.iter().find(|s| &s.session_id == session_id)?;
+        Some(Err(ext::unlisted(session)))
     });
     let (remote, peer, session) = match found {
         None => return false,
@@ -84,7 +103,7 @@ pub(crate) fn forward(
             return true;
         }
     }
-    let answer = remote.call_for_agent(peer, request.clone());
+    let answer = ask(&remote, peer, request.clone());
     let machine = session.machine.unwrap_or_default();
     cx.background_executor()
         .spawn(async move {
@@ -95,17 +114,59 @@ pub(crate) fn forward(
     true
 }
 
+/// Ask a paired Mac for an agent here. The one place that does.
+pub(super) fn ask(
+    remote: &RemoteService,
+    peer: PeerId,
+    op: Request,
+) -> impl Future<Output = Result<Response, CallError>> + Send + 'static {
+    remote.call_for_agent(peer, op)
+}
+
 /// The sessions that paired Macs list, as last heard, and those they no longer
 /// do. Asks no Mac, so it is quick.
 pub(crate) fn sessions(cx: &App) -> (Vec<SessionEntry>, Vec<SessionEntry>) {
     let Some(services) = cx.try_global::<AppServices>() else {
         return Default::default();
     };
-    let of = |which: Which| {
-        let sessions = on_macs(&services.remote, which);
-        sessions.into_iter().map(|(_, s)| s).collect()
-    };
-    (of(RemoteHostState::sessions), of(RemoteHostState::unlisted))
+    let (listed, unlisted) = known(services);
+    (listed.into_iter().map(|(_, s)| s).collect(), unlisted)
+}
+
+/// Every session that is or was on a paired Mac, as far as this one knows: what
+/// their feeds say, and then what agents here started there.
+fn known(services: &AppServices) -> (Vec<(PeerId, SessionEntry)>, Vec<SessionEntry>) {
+    let remote = &services.remote;
+    let mut listed = on_macs(remote, RemoteHostState::sessions);
+    let unlisted = on_macs(remote, RemoteHostState::unlisted);
+    let mut unlisted: Vec<SessionEntry> = unlisted.into_iter().map(|(_, s)| s).collect();
+    let feeds = listed.iter().map(|(_, s)| s).chain(&unlisted);
+    let seen: HashSet<String> = feeds.map(|s| s.session_id.clone()).collect();
+    let (peers, now) = (remote.paired(), SystemTime::now());
+    for row in services.placed.rows() {
+        if seen.contains(&row.session_id) {
+            if row.unsure {
+                services.placed.confirm(&row.session_id);
+            }
+            continue;
+        }
+        let mut entry = row.entry();
+        let peer = peers.iter().find(|p| p.id.to_string() == row.peer);
+        let host = peer.and_then(|p| remote.hosts().get(p.id));
+        let connected = host.is_some_and(|h| h.reachability() == Reachability::Connected);
+        match peer {
+            // Its Mac's list is a moment behind.
+            Some(peer) if connected && row.is_fresh(now) && !row.unsure => {
+                entry.state = allele_contract::State::Running;
+                listed.push((peer.id, entry));
+            }
+            _ => {
+                entry.unreachable = peer.is_some() && !connected;
+                unlisted.push(entry);
+            }
+        }
+    }
+    (listed, unlisted)
 }
 
 /// Which of a paired Mac's sessions to look at.
@@ -195,7 +256,7 @@ fn summary(session: SessionEntry) -> SessionSummary {
 /// What the agent is told. `machine_unreachable`, and never
 /// `session_not_found`, when that Mac didn't answer: a dispatcher starts a
 /// second worker when it reads that the first is gone.
-fn answer_of(machine: &str, result: Result<Response, CallError>) -> Response {
+pub(super) fn answer_of(machine: &str, result: Result<Response, CallError>) -> Response {
     let error = |code, message| Response::Error { code, message };
     match result {
         Ok(Response::Error { code, message }) => error(code, format!("{machine}: {message}")),

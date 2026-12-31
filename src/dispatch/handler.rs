@@ -48,6 +48,7 @@ pub fn handle(
         // directly rather than blocking the drain. See `dispatch::create`
         // and `dispatch::manage`.
         Request::RunnerOffer { .. }
+        | Request::MachinesList { .. }
         | Request::SessionsCreate(_)
         | Request::SessionsInterrupt { .. }
         | Request::SessionsPrompt { .. } => Response::Error {

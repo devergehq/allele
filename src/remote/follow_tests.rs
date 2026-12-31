@@ -686,13 +686,15 @@ impl RemoteDispatch for Script {
                 }],
             },
             Request::SessionsCreate(req) => Response::Created {
-                session: CreatedSession {
+                session: Box::new(CreatedSession {
                     session_id: "s-new".into(),
                     name: req.name,
                     project: req.project,
                     state: SessionState::Running,
                     reply_to: None,
-                },
+                    machine: None,
+                    missing_there: None,
+                }),
             },
             _ => Response::Error {
                 code: ErrorCode::BadRequest,
@@ -723,6 +725,9 @@ fn create(name: &str) -> Request {
         caller_session_id: None,
         caller_reply_to: None,
         group: None,
+        machine: None,
+        chain: Vec::new(),
+        session_id: None,
     })
 }
 
@@ -922,6 +927,25 @@ async fn an_op_the_host_never_answers_times_out() {
         .call_within(desk.id, Request::ProjectsList, Duration::from_millis(200))
         .await;
     assert_eq!(answer, Err(CallError::TimedOut));
+}
+
+/// DEV-2199: a create must not land after its caller was told it timed out.
+#[tokio::test]
+async fn an_op_whose_caller_gave_up_is_not_sent() {
+    let net = MemNet::new();
+    let script = Arc::new(Script::default());
+    let (desk, laptop) = scripted_desk_and_laptop(&net, Arc::clone(&script)).await;
+    let (reply, given_up) = tokio::sync::oneshot::channel();
+    drop(given_up);
+    let call = super::follow::OpCall {
+        op: Request::ProjectsList,
+        by: AskedBy::Agent,
+        reply,
+    };
+    laptop.svc.queue_for_test(desk.id, call);
+    let answer = laptop.svc.call(desk.id, Request::SessionsList).await;
+    assert!(answer.is_ok(), "{answer:?}");
+    assert_eq!(*script.asked.lock().unwrap(), [Request::SessionsList]);
 }
 
 /// DEV-2193: an agent here is an agent there. Its refusal is not the person's.

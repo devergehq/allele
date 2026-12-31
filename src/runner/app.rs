@@ -81,7 +81,11 @@ struct Look {
     started_lately: usize,
 }
 
-async fn offer(wanted: &ProjectIdentity, asked_by: Option<AskedBy>, cx: &mut AsyncApp) -> Offer {
+pub(super) async fn offer(
+    wanted: &ProjectIdentity,
+    asked_by: Option<AskedBy>,
+    cx: &mut AsyncApp,
+) -> Offer {
     let (look, meter, found) = cx.update(|cx| {
         let look = look(wanted, asked_by, SystemTime::now(), cx);
         let found = look.source_path.clone().map(|path| {
@@ -167,7 +171,10 @@ async fn in_time<A, B>(
 }
 
 /// What `work` gives, or `None` if `limit` ends first.
-async fn within<T>(work: impl Future<Output = T>, limit: impl Future<Output = ()>) -> Option<T> {
+pub(super) async fn within<T>(
+    work: impl Future<Output = T>,
+    limit: impl Future<Output = ()>,
+) -> Option<T> {
     let (mut work, mut limit) = (pin!(work), pin!(limit));
     poll_fn(|cx| match work.as_mut().poll(cx) {
         Poll::Ready(done) => Poll::Ready(Some(done)),

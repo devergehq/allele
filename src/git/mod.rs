@@ -20,6 +20,7 @@
 //!   after `archive_retention_days` (see `crate::archive_retention`).
 //!
 
+pub use pushed::{not_pushed, NotPushed};
 use std::path::Path;
 use std::process::Command;
 use tracing::warn;
@@ -30,6 +31,7 @@ mod archive_check;
 pub mod clone;
 pub use archive_check::{archive_covers_worktree, archive_session_complete, paths_held_by_git};
 
+mod pushed;
 pub mod snapshot;
 
 /// Build a `git` command with the standard Allele environment — inline

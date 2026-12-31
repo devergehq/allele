@@ -53,6 +53,13 @@ pub enum Request {
     RunnerOffer {
         project: crate::sync::meta::ProjectIdentity,
     },
+    /// This Mac and each paired one: would it take a session for `project`,
+    /// and how busy is it (DEV-2199)? Refused from a paired Mac.
+    MachinesList {
+        project: String,
+        #[serde(default)]
+        caller_session_id: Option<String>,
+    },
     /// Every session this allele knows about, dispatched or not.
     SessionsList,
     /// One session, by its stable allele id.
@@ -169,6 +176,20 @@ pub struct CreateRequest {
     /// instead of scattered through 56 sessions.
     #[serde(default)]
     pub group: Option<String>,
+    /// The Mac to start on, by the name it is paired under or by its id
+    /// (DEV-2199). Absent, or this Mac's own name: here. Read only on the Mac
+    /// where the caller is; it never goes on to another.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
+    /// Who started whom up to the caller, when the caller is on a paired Mac.
+    /// Allele there fills it in; from `control.sock` it is ignored.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chain: Vec<crate::session::Ancestor>,
+    /// The new session's id, chosen by the paired Mac that asks (DEV-2199). It
+    /// writes the id down before it asks, so that it can find the session
+    /// whatever the answer is, and also without one. Ignored from anyone else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
 }
 
 /// Dispatched sessions start bare unless they ask for more (DEV-441).
@@ -201,6 +222,10 @@ pub enum Response {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         readiness: Option<crate::ready::Readiness>,
     },
+    /// The answer to `machines_list`, this Mac first.
+    Machines {
+        machines: Vec<Machine>,
+    },
     /// `runner_offer`.
     RunnerOffer {
         offer: Box<crate::runner::Offer>,
@@ -216,7 +241,7 @@ pub enum Response {
         session: Box<SessionSummary>,
     },
     Created {
-        session: CreatedSession,
+        session: Box<CreatedSession>,
     },
     Discarded {
         session: DiscardedSession,
@@ -298,6 +323,31 @@ pub struct CreatedSession {
     /// reported honestly rather than guessed, because a plausible-looking
     /// wrong address is worse than an absent one.
     pub reply_to: Option<String>,
+    /// The paired Mac it was started on (DEV-2199). Absent for this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
+    /// Work in the caller's own folder that the session on the other Mac can't
+    /// have, because it was never pushed: commits, and files not committed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub missing_there: Option<String>,
+}
+
+/// One Mac in the answer to `machines_list`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Machine {
+    /// What to give as `machine` in a create.
+    pub name: String,
+    /// The same, for when two are called alike. Absent for this Mac.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    pub this_mac: bool,
+    /// Why it would take no session now. Absent when it would.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refusal: Option<String>,
+    /// What it measured, if it answered.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub offer: Option<Box<crate::runner::Offer>>,
 }
 
 /// What `sessions.discard` returns.
@@ -485,6 +535,9 @@ pub enum ErrorCode {
     /// A paired Mac listed the session and no longer does (DEV-2193): archived
     /// or moved there, or its window is closed. Its work may still be there.
     SessionNotListed,
+    /// `sessions_create`: the named Mac answered that it takes no session now
+    /// (DEV-2199). Nothing was started, there or on another Mac.
+    MachineRefused,
 }
 
 /// The answer to any op naming a session Allele has no record of.
@@ -520,6 +573,9 @@ mod tests {
                 caller_session_id: Some("caller".into()),
                 caller_reply_to: Some("uds:/tmp/cc-socks/65452.sock".into()),
                 group: Some("review".into()),
+                machine: None,
+                chain: Vec::new(),
+                session_id: None,
             }),
         ];
         for r in reqs {

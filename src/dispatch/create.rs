@@ -185,7 +185,7 @@ async fn confirmed(
                     && observed.status != started.claimed_status =>
             {
                 return Response::Created {
-                    session: CreatedSession {
+                    session: Box::new(CreatedSession {
                         session_id: started.session_id,
                         name: started.name,
                         project: started.project,
@@ -194,7 +194,9 @@ async fn confirmed(
                         // not exist until the agent has booted, and by now
                         // allele has watched it consume a prompt, so it has.
                         reply_to: observed.reply_to,
-                    },
+                        machine: None,
+                        missing_there: None,
+                    }),
                 };
             }
             // The session vanished — closed by a human mid-create, most
@@ -255,13 +257,15 @@ async fn opened(started: Started, this: &WeakEntity<AppState>, cx: &mut AsyncApp
             Ok(Ok(observed)) if observed.loading => {}
             Ok(Ok(observed)) => {
                 return Response::Created {
-                    session: CreatedSession {
+                    session: Box::new(CreatedSession {
                         session_id: started.session_id,
                         name: started.name,
                         project: started.project,
                         state: SessionState::from(observed.status),
                         reply_to: observed.reply_to,
-                    },
+                        machine: None,
+                        missing_there: None,
+                    }),
                 }
             }
             Ok(Err(reason)) => {
@@ -325,7 +329,7 @@ fn begin(
         asked_by,
         state,
         cx,
-        |state, project, name, prompt, cx| {
+        |state, project, name, prompt, id, cx| {
             state.add_session_to_project_with_details(
                 project,
                 name,
@@ -333,6 +337,7 @@ fn begin(
                 None,
                 prompt,
                 request.orchestration,
+                id,
                 window,
                 cx,
             )
@@ -340,8 +345,8 @@ fn begin(
     )
 }
 
-/// [`begin`], with `make` to start the session's folder and return its id. A test
-/// makes none.
+/// [`begin`], with `make` to start the session's folder and return its id, which
+/// is the one it is given, if any. A test makes none.
 fn begin_with(
     request: &CreateRequest,
     asked_by: Option<AskedBy>,
@@ -351,6 +356,7 @@ fn begin_with(
         &mut AppState,
         usize,
         String,
+        Option<String>,
         Option<String>,
         &mut gpui::Context<AppState>,
     ) -> Option<String>,
@@ -405,6 +411,11 @@ fn begin_with(
         Some(admit(request, state, cx)?)
     };
 
+    let given = given_id(request, asked_by);
+    if let Some(id) = &given {
+        check_id(id, state, cx)?;
+    }
+
     // Validated *before* a workspace is provisioned, so a refused group does
     // not leave a clone and a branch behind for a request that failed. Interned
     // in the same step, which is what makes `Review` join an existing `review`
@@ -419,7 +430,7 @@ fn begin_with(
     let name = unique_name(state, request.name.trim());
     let (origin, prompt, sender) = match depth {
         None => own_session(&request.prompt),
-        Some(depth) => dispatched(request, depth, state),
+        Some(depth) => dispatched(request, asked_by, depth, state),
     };
 
     // The id comes back from the call that minted it (DEV-601).
@@ -435,7 +446,7 @@ fn begin_with(
     // undiscardable), and the submit retries below were typed into someone
     // else's terminal.
     let session_id =
-        make(state, project_idx, name.clone(), prompt.clone(), cx).ok_or_else(|| {
+        make(state, project_idx, name.clone(), prompt.clone(), given, cx).ok_or_else(|| {
             (
                 ErrorCode::CloneFailed,
                 "allele did not begin provisioning a session folder".to_string(),
@@ -486,6 +497,34 @@ fn begin_with(
         project: state.projects[project_idx].name.clone(),
         claimed_status,
     })
+}
+
+/// The id that a paired Mac's agent gives its new session (DEV-2199).
+fn given_id(request: &CreateRequest, asked_by: Option<AskedBy>) -> Option<String> {
+    let given = request.session_id.clone();
+    given.filter(|_| asked_by == Some(AskedBy::Agent))
+}
+
+/// Files and folders are named by it, so it has to look like one of ours, and
+/// it may not be another session's.
+fn check_id(
+    id: &str,
+    state: &AppState,
+    cx: &mut gpui::Context<AppState>,
+) -> Result<(), (ErrorCode, String)> {
+    let ours = uuid::Uuid::parse_str(id).is_ok_and(|uuid| uuid.to_string() == id);
+    let has = |state: &AppState| {
+        let mut starting = state.projects.iter().flat_map(|p| &p.loading_sessions);
+        find_session(state, id).is_some() || starting.any(|s| s.id == id)
+    };
+    let others = crate::open_windows::others(cx);
+    if ours && !has(state) && !others.iter().any(|o| has(o.read(cx))) {
+        return Ok(());
+    }
+    Err((
+        ErrorCode::BadRequest,
+        "the new session's id is not a free one".to_string(),
+    ))
 }
 
 /// Whether an agent would start for a project. Its `allele.json` can choose
@@ -594,7 +633,30 @@ fn own_session(prompt: &str) -> Start {
 }
 
 /// A session an agent asked for, at `depth`.
-fn dispatched(request: &CreateRequest, depth: u8, state: &AppState) -> Start {
+fn dispatched(
+    request: &CreateRequest,
+    asked_by: Option<AskedBy>,
+    depth: u8,
+    state: &AppState,
+) -> Start {
+    // From `control.sock` a chain is only a claim. `remote::control` has gone
+    // through a paired Mac's.
+    if let (Some(AskedBy::Agent), Some(from)) = (asked_by, request.chain.last()) {
+        let origin = SessionOrigin::Dispatched {
+            by_session_id: from.session_id.clone(),
+            by_label: from.to_string(),
+            depth,
+            chain: request.chain.clone(),
+        };
+        let who: Vec<String> = request.chain.iter().map(ToString::to_string).collect();
+        tracing::info!(
+            "dispatch: a session is started by {}",
+            who.join(" \u{203a} ")
+        );
+        let prompt = address::compose_from_paired_mac(from, &request.prompt);
+        let sender = crate::stream::Sender::Session(Some(from.to_string()));
+        return (origin, Some(prompt), Some(sender));
+    }
     let caller = request
         .caller_session_id
         .as_deref()
@@ -606,6 +668,7 @@ fn dispatched(request: &CreateRequest, depth: u8, state: &AppState) -> Start {
         by_session_id: by_session_id(caller, request.caller_session_id.as_deref()),
         by_label: by_label.clone(),
         depth,
+        chain: caller.map_or_else(Vec::new, |s| s.origin.chain_through(&s.id, &s.label)),
     };
 
     // The reply address goes into the prompt rather than being left to the
@@ -659,7 +722,10 @@ fn unique_name_among(taken: &std::collections::HashSet<String>, requested: &str)
 /// The live session a caller id names. The MCP server sends the caller's
 /// Claude conversation id, which equals its Allele id only until the
 /// conversation rotates, so either is accepted.
-fn find_session<'a>(state: &'a AppState, session_id: &str) -> Option<&'a crate::session::Session> {
+pub(crate) fn find_session<'a>(
+    state: &'a AppState,
+    session_id: &str,
+) -> Option<&'a crate::session::Session> {
     state
         .projects
         .iter()
@@ -951,6 +1017,9 @@ mod tests {
             caller_session_id: caller.map(str::to_string),
             caller_reply_to: None,
             group: None,
+            machine: None,
+            chain: Vec::new(),
+            session_id: None,
         };
         cx.update(|cx| crate::freeze::watch::set_for_test(true, cx));
         let answer = std::rc::Rc::new(std::cell::Cell::new(None));
@@ -1136,6 +1205,42 @@ mod tests {
         assert!(message.ends_with("was not started."), "{message}");
     }
 
+    /// It names files and folders here, so not everything goes.
+    #[gpui::test]
+    fn only_a_paired_macs_agent_chooses_the_id_and_only_a_free_one(cx: &mut TestAppContext) {
+        let mut project = crate::project::Project::new("app".into(), "/src/app".into());
+        let (taken, free) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4().to_string());
+        project
+            .loading_sessions
+            .push(crate::project::LoadingSession {
+                id: taken.to_string(),
+                label: String::new(),
+                status: String::new(),
+                archiving: false,
+            });
+        let mac = crate::app_state::fixture::Fixture::with_projects(vec![project], cx);
+        let check = |id: &str, cx: &mut TestAppContext| {
+            let checked = mac
+                .window
+                .update(cx, |state, _, cx| check_id(id, state, cx));
+            checked.unwrap().map_err(|(code, _)| code)
+        };
+        assert_eq!(check(&free, cx), Ok(()));
+        let shouted = free.to_uppercase();
+        for bad in [&*taken.to_string(), "", "../../x", &*shouted] {
+            assert_eq!(check(bad, cx), Err(ErrorCode::BadRequest), "{bad}");
+        }
+
+        let request: CreateRequest = serde_json::from_value(serde_json::json!({
+            "project": "app", "name": "Worker", "prompt": "go", "session_id": free,
+        }))
+        .unwrap();
+        assert_eq!(given_id(&request, Some(AskedBy::Agent)), Some(free));
+        for other in [Some(AskedBy::Person), None] {
+            assert_eq!(given_id(&request, other), None);
+        }
+    }
+
     /// The person is at the other Mac, so nothing moves at this one: neither the
     /// keyboard nor the selection.
     #[gpui::test]
@@ -1161,21 +1266,30 @@ mod tests {
             caller_session_id: None,
             caller_reply_to: None,
             group: None,
+            machine: None,
+            chain: Vec::new(),
+            session_id: None,
         };
         fx.update(cx, |state, _window, cx| {
             let person = Some(AskedBy::Person);
-            let started = begin_with(&request, person, state, cx, |state, _, name, prompt, _| {
-                assert_eq!(prompt.as_deref(), Some("read the brief"));
-                state.projects[0]
-                    .loading_sessions
-                    .push(crate::project::LoadingSession {
-                        id: "new".into(),
-                        label: name,
-                        status: String::new(),
-                        archiving: false,
-                    });
-                Some("new".into())
-            });
+            let started = begin_with(
+                &request,
+                person,
+                state,
+                cx,
+                |state, _, name, prompt, _, _| {
+                    assert_eq!(prompt.as_deref(), Some("read the brief"));
+                    state.projects[0]
+                        .loading_sessions
+                        .push(crate::project::LoadingSession {
+                            id: "new".into(),
+                            label: name,
+                            status: String::new(),
+                            archiving: false,
+                        });
+                    Some("new".into())
+                },
+            );
             assert!(started.is_ok());
             assert_eq!(
                 state.pending_dispatch_origins.get("new"),
@@ -1190,6 +1304,78 @@ mod tests {
                 crate::terminal::InitialFocus::Take
             );
         });
+    }
+
+    /// DEV-2199: what this Mac keeps and says of a session that an agent on a
+    /// paired Mac starts. The limits count here only, however long the chain.
+    #[gpui::test]
+    fn a_paired_macs_agent_is_named_with_its_mac(cx: &mut TestAppContext) {
+        use crate::session::Ancestor;
+        let dir = tempfile::tempdir().expect("a folder");
+        let settings = crate::settings::Settings {
+            agents: vec![stand_in()],
+            ..Default::default()
+        };
+        let spec = crate::app_state::fixture::FixtureSpec {
+            projects: vec![Project::new("alpha".into(), dir.path().into())],
+            settings,
+            ..Default::default()
+        };
+        let fx = Fixture::build(spec, cx);
+        let link = |n: usize| Ancestor {
+            session_id: format!("s{n}"),
+            name: format!("Lead {n}"),
+            machine: Some("Desk".into()),
+        };
+        let chain: Vec<Ancestor> = (0..9).map(link).collect();
+        let request = CreateRequest {
+            session_id: Some(uuid::Uuid::new_v4().to_string()),
+            project: "alpha".into(),
+            name: "worker".into(),
+            prompt: "read the brief".into(),
+            orchestration: Default::default(),
+            caller_session_id: None,
+            caller_reply_to: None,
+            group: None,
+            machine: None,
+            chain: chain.clone(),
+        };
+        let start = |asked_by, id: &'static str, cx: &mut TestAppContext| {
+            fx.update(cx, |state, _window, cx| {
+                let mut told = String::new();
+                let started = begin_with(
+                    &request,
+                    asked_by,
+                    state,
+                    cx,
+                    |state, _, name, p, given, _| {
+                        let by_agent = asked_by == Some(AskedBy::Agent);
+                        assert_eq!(given, request.session_id.clone().filter(|_| by_agent));
+                        told = p.unwrap_or_default();
+                        let loading = crate::project::LoadingSession {
+                            id: id.into(),
+                            label: name,
+                            status: String::new(),
+                            archiving: false,
+                        };
+                        state.projects[0].loading_sessions.push(loading);
+                        Some(id.into())
+                    },
+                );
+                assert!(started.is_ok());
+                (told, state.pending_dispatch_origins[id].clone())
+            })
+        };
+        let (told, origin) = start(Some(AskedBy::Agent), "from-desk", cx);
+        assert!(told.contains("\"Lead 8\" (session_id \"s8\") on the paired Mac \"Desk\""));
+        assert!(told.ends_with("read the brief"), "{told}");
+        assert_eq!(origin.dispatched_by(), Some("Lead 8 (Desk)"));
+        assert_eq!((origin.depth(), origin.chain()), (1, &chain[..]));
+
+        // On this Mac's own socket a chain is only a claim.
+        let (told, origin) = start(None, "from-here", cx);
+        assert!(!told.contains("Desk"), "{told}");
+        assert!(origin.is_dispatched() && origin.chain().is_empty());
     }
 
     /// An agent that is there on every Mac.
@@ -1243,6 +1429,9 @@ mod tests {
             caller_session_id: None,
             caller_reply_to: None,
             group: Some("g".repeat(200)),
+            machine: None,
+            chain: Vec::new(),
+            session_id: None,
         };
         let mut refused = |by| {
             fx.update(cx, |state, window, cx| {

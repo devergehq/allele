@@ -459,6 +459,7 @@ mod tests {
             by_session_id: "a".into(),
             by_label: "a".into(),
             depth: 1,
+            chain: Vec::new(),
         };
         let said: Vec<bool> = entries_from_projects(&projects)
             .iter()

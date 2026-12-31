@@ -50,6 +50,7 @@ use crate::dispatch::protocol::{AskedBy, ErrorCode, Request, Response};
 use crate::dispatch::server::{forward, ControlRequest, Origin};
 use crate::project_adds::{AddUpdate, Asked, ProjectAdds};
 use crate::ready::ReadyChecks;
+use crate::session::{chain_from, Ancestor};
 use crate::status_feed::StatusFeed;
 
 /// Requests one connection may have in flight. The others wait, but not in the
@@ -114,6 +115,8 @@ pub fn need(op: &Request, by: Option<AskedBy>) -> Need {
         // A paired machine has no session here to ask as; `localise` strips
         // the caller, so these are refused whatever the grant (DEV-1267).
         Request::DecisionsList { .. } => Need::View,
+        // It would ask every Mac that is paired with this one.
+        Request::MachinesList { .. } => Need::Person,
         Request::DecisionsPost(_) | Request::DecisionsWithdraw { .. } => Need::Control,
     };
     match (need, by) {
@@ -141,6 +144,7 @@ pub fn op_name(op: &Request) -> &'static str {
         Request::ProjectsAdd(_) => "projects_add",
         Request::ProjectsCheck { .. } => "projects_check",
         Request::RunnerOffer { .. } => "runner_offer",
+        Request::MachinesList { .. } => "machines_list",
         Request::SessionsList => "sessions_list",
         Request::SessionsStatus { .. } => "sessions_status",
         Request::SessionsCreate(_) => "sessions_create",
@@ -164,6 +168,8 @@ fn localise(op: Request) -> Request {
         Request::SessionsCreate(mut req) => {
             req.caller_session_id = None;
             req.caller_reply_to = None;
+            // Starting on a third Mac is for the Mac that wants it to ask.
+            req.machine = None;
             Request::SessionsCreate(req)
         }
         Request::DecisionsPost(mut req) => {
@@ -181,19 +187,34 @@ fn localise(op: Request) -> Request {
     }
 }
 
-/// A prompt from a paired Mac's agent, with that Mac in its first line.
+/// A prompt from a paired Mac's agent, with that Mac in its first line, and a
+/// create with that Mac in its chain. Nobody else's create has a chain.
 fn signed(
     op: Request,
     by: Option<AskedBy>,
     peer: impl FnOnce() -> Option<crate::remote::peers::TrustedPeer>,
 ) -> Request {
+    let mac = || peer().map_or_else(String::new, |p| p.machine_name);
     match (op, by) {
         (Request::SessionsPrompt { session_id, prompt }, Some(AskedBy::Agent)) => {
-            let mac = peer().map_or_else(String::new, |p| p.machine_name);
             Request::SessionsPrompt {
                 session_id,
-                prompt: crate::stream::on_paired_mac(&prompt, &mac),
+                prompt: crate::stream::on_paired_mac(&prompt, &mac()),
             }
+        }
+        (Request::SessionsCreate(mut req), by) => {
+            if by != Some(AskedBy::Agent) {
+                req.chain.clear();
+            } else if req.chain.is_empty() {
+                req.chain.push(Ancestor {
+                    name: "an agent".into(),
+                    ..Ancestor::default()
+                });
+            }
+            if !req.chain.is_empty() {
+                req.chain = chain_from(&mac(), req.chain);
+            }
+            Request::SessionsCreate(req)
         }
         (op, _) => op,
     }
@@ -273,6 +294,16 @@ impl HostName {
 
     pub fn set(&self, setting: Option<String>) {
         *self.setting.lock().unwrap_or_else(|p| p.into_inner()) = setting;
+    }
+
+    /// The name, if it is known without looking it up: a setting, or the
+    /// computer's name once a control stream has opened.
+    pub fn known(&self) -> Option<String> {
+        let setting = self.setting.lock().unwrap_or_else(|p| p.into_inner());
+        let computer = self.computer.get().cloned().flatten();
+        let named = setting.as_deref().is_some_and(|s| !s.trim().is_empty());
+        (named || computer.is_some())
+            .then(|| super::identity::resolve_machine_name(setting.as_deref(), computer))
     }
 
     pub async fn get(self: &Arc<Self>) -> String {
@@ -1011,6 +1042,9 @@ mod tests {
                 caller_session_id: None,
                 caller_reply_to: None,
                 group: None,
+                machine: None,
+                chain: Vec::new(),
+                session_id: None,
             }),
         ];
         for op in &view {
@@ -1118,13 +1152,86 @@ mod tests {
             caller_session_id: Some("a-local-session".into()),
             caller_reply_to: Some("uds:/tmp/cc-socks/1.sock".into()),
             group: Some("g".into()),
+            machine: Some("Studio".into()),
+            chain: Vec::new(),
+            session_id: None,
         });
         let Request::SessionsCreate(req) = localise(op) else {
             panic!("still a create");
         };
         assert_eq!(req.caller_session_id, None);
         assert_eq!(req.caller_reply_to, None);
+        assert_eq!(req.machine, None, "a third Mac is not this one's to ask");
         assert_eq!(req.group.as_deref(), Some("g"), "everything else kept");
+    }
+
+    /// It would ask every Mac that is paired with this one.
+    #[test]
+    fn no_paired_mac_gets_the_list_of_macs() {
+        let list = Request::MachinesList {
+            project: "p".into(),
+            caller_session_id: None,
+        };
+        for by in [Some(AskedBy::Agent), Some(AskedBy::Person), None] {
+            assert_eq!(need(&list, by), Need::Person, "{by:?}");
+        }
+    }
+
+    /// DEV-2199: the last link is on the Mac that sent it, whatever it says.
+    #[test]
+    fn a_creates_chain_ends_at_the_mac_that_sent_it() {
+        let link = |name: &str, machine: Option<&str>| Ancestor {
+            session_id: format!("id-{name}"),
+            name: name.into(),
+            machine: machine.map(str::to_string),
+        };
+        let through = |by, chain| {
+            let mut op = Request::SessionsCreate(create_with_chain(chain));
+            op = signed(op, by, || {
+                let id = crate::remote::LocalIdentity::ephemeral().id();
+                Some(crate::remote::peers::TrustedPeer::newly_paired(id, "Desk"))
+            });
+            match op {
+                Request::SessionsCreate(req) => req.chain,
+                other => panic!("{other:?}"),
+            }
+        };
+        let sent = vec![
+            link("Lead", None),
+            link("Tests", Some("Studio")),
+            link("Review\n", Some("Some other Mac")),
+        ];
+        let shown =
+            |chain: &[Ancestor]| -> Vec<String> { chain.iter().map(ToString::to_string).collect() };
+        let agent = Some(AskedBy::Agent);
+        let kept = through(agent, sent.clone());
+        assert_eq!(
+            shown(&kept),
+            ["Lead (Desk)", "Tests (Studio)", "Review (Desk)"]
+        );
+        assert_eq!(kept[2].session_id, "id-Review");
+        assert_eq!(shown(&through(agent, Vec::new())), ["an agent (Desk)"]);
+        for by in [Some(AskedBy::Person), None] {
+            assert!(through(by, sent.clone()).is_empty(), "{by:?}");
+        }
+        let long = (0..40).map(|n| link(&n.to_string(), None)).collect();
+        let long = through(agent, long);
+        assert_eq!((long.len(), long[15].name.as_str()), (16, "39"));
+    }
+
+    fn create_with_chain(chain: Vec<Ancestor>) -> crate::dispatch::protocol::CreateRequest {
+        crate::dispatch::protocol::CreateRequest {
+            session_id: None,
+            project: "p".into(),
+            name: "n".into(),
+            prompt: "x".into(),
+            orchestration: crate::session::Orchestration::Nothing,
+            caller_session_id: None,
+            caller_reply_to: None,
+            group: None,
+            machine: None,
+            chain,
+        }
     }
 
     #[test]

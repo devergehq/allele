@@ -814,6 +814,7 @@ mod tests {
             by_session_id: "parent".into(),
             by_label: "Dispatcher".into(),
             depth: 1,
+            chain: Vec::new(),
         };
         s
     }
@@ -1660,6 +1661,9 @@ mod prompt_tests {
                 caller_session_id: None,
                 caller_reply_to: None,
                 group: Some("g".repeat(200)),
+                machine: None,
+                chain: Vec::new(),
+                session_id: None,
             })
         };
         let refused = |answer| match answer {

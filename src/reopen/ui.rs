@@ -1773,6 +1773,7 @@ mod tests {
                 by_session_id: "boss".into(),
                 by_label: "boss".into(),
                 depth: 1,
+                chain: Vec::new(),
             };
         });
         assert!(fx.update(cx, |state, _w, _cx| {

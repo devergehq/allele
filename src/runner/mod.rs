@@ -15,7 +15,9 @@
 //! is how another Mac knows that it is too old.
 
 pub(crate) mod app;
+pub(crate) mod placed;
 pub(crate) mod route;
+mod start;
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, PoisonError};

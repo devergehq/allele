@@ -196,6 +196,7 @@ pub(crate) fn handle(
     let needs = match request {
         Request::ProjectsList
         | Request::RunnerOffer { .. }
+        | Request::MachinesList { .. }
         | Request::SessionsList
         | Request::SessionsStatus { .. } => Capability::Observe,
         // Refused by the handler, whatever the connection was granted.
@@ -269,20 +270,42 @@ fn status_of(view: &View, session_id: &str) -> String {
 pub(crate) fn unreachable(session: &SessionEntry) -> Response {
     let machine = session.machine.as_deref().unwrap_or("the other Mac");
     let state = serde_json::to_value(session.state).unwrap_or_default();
+    let name = &session.name;
+    let known = match state.as_str() {
+        Some(state) if session.state != contract::State::Unknown => {
+            format!("When last seen, \u{201c}{name}\u{201d} there was {state}")
+        }
+        _ if session.started_at == 0 => {
+            format!("\u{201c}{name}\u{201d} was asked for there and may have started")
+        }
+        _ => format!("\u{201c}{name}\u{201d} was started there"),
+    };
     Response::Error {
         code: ErrorCode::MachineUnreachable,
-        message: format!(
-            "{machine} isn't connected right now. When last seen, \u{201c}{}\u{201d} there was {}",
-            session.name,
-            state.as_str().unwrap_or("in an unknown state")
-        ),
+        message: format!("{machine} isn't connected right now. {known}"),
     }
 }
 
 /// The answer about a session that a paired Mac listed and no longer does. Its
 /// feed doesn't say why, so this doesn't either.
 pub(crate) fn unlisted(session: &SessionEntry) -> Response {
+    // Started from here, and its Mac hasn't connected since.
+    if session.unreachable {
+        return unreachable(session);
+    }
     let machine = session.machine.as_deref().unwrap_or("a paired Mac");
+    // See `runner::placed::Row::unsure`.
+    if session.state == contract::State::Unknown && session.started_at == 0 {
+        return Response::Error {
+            code: ErrorCode::SessionNotListed,
+            message: format!(
+                "\u{201c}{}\u{201d} was asked for on {machine}, which gave no clear answer and \
+                 doesn't list it now. It can still be starting: ask again in a few minutes, and \
+                 look there before you start another",
+                session.name
+            ),
+        };
+    }
     Response::Error {
         code: ErrorCode::SessionNotListed,
         message: format!(
@@ -516,6 +539,12 @@ pub(crate) fn entry(
         depth: session.origin.depth(),
         parent,
         dispatched_by,
+        chain: session
+            .origin
+            .chain()
+            .iter()
+            .map(ToString::to_string)
+            .collect(),
         reply_to: super::address::for_session(session, cx),
         started_at: super::hub::unix_secs(session.started_at),
         machine: None,
@@ -916,6 +945,7 @@ mod tests {
             Legacy::SessionNotLive,
             Legacy::MachineUnreachable,
             Legacy::SessionNotListed,
+            Legacy::MachineRefused,
         ] {
             let wire = serde_json::to_value(code).expect("encodes");
             let parsed: contract::ErrorCode = serde_json::from_value(wire).expect("parses");
@@ -1036,6 +1066,7 @@ mod tests {
             by_session_id: "lead".into(),
             by_label: "Lead".into(),
             depth: 1,
+            chain: Vec::new(),
         };
         let started = p.sessions[1].started_at;
         let fx = Fixture::with_projects(vec![p], cx);
@@ -1054,6 +1085,7 @@ mod tests {
             by_session_id: id.into(),
             by_label: "Lead".into(),
             depth: 1,
+            chain: Vec::new(),
         }
     }
 

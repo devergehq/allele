@@ -495,6 +495,7 @@ pub(crate) fn render(paths: &GuidePaths) -> String {
         ("trash/", "Discarded session folders; each is deleted with its archive after `archive_retention_days`."),
         ("peers.json", "Paired machines."),
         ("agents-off.json", "Paired machines whose agents are not let in."),
+        ("placed.json", "Which sessions agents here started on a paired Mac."),
         ("decisions.json", "Questions sessions posted for the developer, and the answers. Use the `allele_decisions_*` tools below, not this file."),
         ("sync-ledger.json", "Session-sync bookkeeping."),
         ("hooks.json", "Claude Code hook settings; rewritten on every launch."),

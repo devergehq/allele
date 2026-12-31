@@ -49,7 +49,7 @@ use crate::settings::AgentKind;
 /// Generous, because a legitimate `sessions.create` clones a workspace and
 /// resolves a branch. The timeout exists so a wedged or shutting-down app
 /// produces an error rather than a socket that never replies.
-pub(crate) const REPLY_TIMEOUT: Duration = Duration::from_secs(300);
+pub(crate) const REPLY_TIMEOUT: Duration = Duration::from_secs(420);
 
 /// A request for the foreground drain, with the channel its answer goes back
 /// on. The socket and the remote listener (DEV-1161) both produce these, so
@@ -368,6 +368,10 @@ fn serve(stream: UnixStream, tx: Sender<ControlRequest>, hub: &'static Hub) {
     }
 }
 
+/// What a create without an answer adds, or its caller creates a second one.
+pub(super) const MAY_HAVE_STARTED: &str = ". The session may have started: look for it in \
+     allele_sessions_list before you create it again";
+
 /// Hand a request to the foreground thread and block for its answer.
 pub(crate) fn forward(
     request: Request,
@@ -376,6 +380,7 @@ pub(crate) fn forward(
     tx: &Sender<ControlRequest>,
 ) -> Response {
     let (reply_tx, reply_rx) = channel::<Response>();
+    let create = matches!(request, Request::SessionsCreate(_));
     if tx
         .send(ControlRequest {
             request,
@@ -389,10 +394,11 @@ pub(crate) fn forward(
     }
     match reply_rx.recv_timeout(REPLY_TIMEOUT) {
         Ok(response) => response,
-        Err(_) => err(
-            ErrorCode::Internal,
-            "Allele did not answer in time".to_string(),
-        ),
+        Err(_) => {
+            let after = if create { MAY_HAVE_STARTED } else { "" };
+            let message = format!("Allele did not answer in time{after}");
+            err(ErrorCode::Internal, message)
+        }
     }
 }
 
@@ -410,6 +416,28 @@ pub fn cleanup() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Allele quits, or its window goes, while a caller waits.
+    #[test]
+    fn a_create_that_got_no_answer_may_have_started() {
+        let told = |request: serde_json::Value| {
+            let (tx, rx) = channel::<ControlRequest>();
+            let quits = std::thread::spawn(move || drop(rx.recv()));
+            let request = serde_json::from_value(request).unwrap();
+            let answer = forward(request, None, Origin::ThisMac, &tx);
+            quits.join().unwrap();
+            match answer {
+                Response::Error { message, .. } => message,
+                other => panic!("{other:?}"),
+            }
+        };
+        let create = serde_json::json!({
+            "op": "sessions_create", "project": "p", "name": "n", "prompt": "x",
+        });
+        assert!(told(create).contains("may have started"));
+        let list = told(serde_json::json!({ "op": "sessions_list" }));
+        assert_eq!(list, "Allele did not answer in time");
+    }
     use std::io::BufWriter;
 
     /// Bind a listener on a temp path and answer requests with `responder`.
@@ -515,7 +543,7 @@ mod tests {
             ),
             (
                 r#"{"op":"subscribe","topics":["sessions"]}"#,
-                "{\"result\":\"error\",\"code\":\"bad_request\",\"message\":\"could not parse request: unknown variant `subscribe`, expected one of `projects_list`, `projects_add`, `projects_check`, `runner_offer`, `sessions_list`, `sessions_status`, `sessions_create`, `sessions_discard`, `sessions_interrupt`, `sessions_prompt`, `decisions_post`, `decisions_list`, `decisions_withdraw` at line 1 column 17\"}\n",
+                "{\"result\":\"error\",\"code\":\"bad_request\",\"message\":\"could not parse request: unknown variant `subscribe`, expected one of `projects_list`, `projects_add`, `projects_check`, `runner_offer`, `machines_list`, `sessions_list`, `sessions_status`, `sessions_create`, `sessions_discard`, `sessions_interrupt`, `sessions_prompt`, `decisions_post`, `decisions_list`, `decisions_withdraw` at line 1 column 17\"}\n",
             ),
             (
                 "{not json",
