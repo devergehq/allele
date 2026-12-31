@@ -40,8 +40,13 @@ Changes on `master` awaiting the next tagged release.
   more than ten minutes, save your work and restart the Mac.
 
 ### Fixed
+- **The lines that stand for folded work can be selected and copied** (DEV-2197), such as
+  "12 reads, 3 searches" and "Worked 12m · 3 calls". A drag over them no longer opens them.
 - **Clicking away closes the right-click menu of a session on another Mac** (DEV-2203), as it
   does for a session on this one. The file menu in the Reader tab closes the same way.
+- **A file path with spaces in it can be clicked in the Session tab** (DEV-2196), when it
+  stands in quotes, or starts with `/` or `~/` and is set as code. In plain words nothing
+  says where such a path ends.
 - **A first prompt that starts with a dash reaches Claude** (DEV-1194), such as a list. It
   could be read as an option of the command.
 
