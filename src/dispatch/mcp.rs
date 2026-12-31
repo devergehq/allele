@@ -1006,6 +1006,7 @@ mod tests {
             let sent = sent.borrow();
             assert!(!sent.to_string().contains("forged"), "{sent}");
             assert_eq!(sent["prompt"], "go");
+            assert_eq!(sent["op"], name.trim_start_matches("allele_"));
         }
     }
 }
