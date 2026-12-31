@@ -13,6 +13,8 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+## [0.32.0] - 2026-12-31
+
 ### Added
 - **A session can hand its work over** (DEV-2171), with the new agent tool
   `allele_sessions_hand_over`. The new session starts at the top level, as if you had started
@@ -1202,7 +1204,8 @@ merge batch. Core proof-of-concept complete and runnable.
   browser with merge/delete actions.
 - Per-session drawer terminal panel and auto-naming of sessions from the first prompt.
 
-[Unreleased]: https://github.com/devergehq/allele/compare/v0.31.0...HEAD
+[Unreleased]: https://github.com/devergehq/allele/compare/v0.32.0...HEAD
+[0.32.0]: https://github.com/devergehq/allele/compare/v0.31.0...v0.32.0
 [0.31.0]: https://github.com/devergehq/allele/compare/v0.30.0...v0.31.0
 [0.30.0]: https://github.com/devergehq/allele/compare/v0.29.0...v0.30.0
 [0.29.0]: https://github.com/devergehq/allele/compare/v0.28.0...v0.29.0
