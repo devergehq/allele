@@ -10,6 +10,8 @@
 //! The strip shows while any question is open, or while history is shown —
 //! `allele.toggle_decision_history` opens it with nothing open.
 
+use std::collections::HashSet;
+
 use gpui::*;
 
 use crate::app_state::AppState;
@@ -81,7 +83,7 @@ impl AppState {
                 rows = rows.child(dim_line("No answered questions yet."));
             }
             for (idx, d) in history.into_iter().enumerate() {
-                rows = rows.child(self.render_history_row(idx, d));
+                rows = rows.child(self.render_history_row(idx, d, &decisions.held_by_box));
             }
         } else {
             let note = shared.borrow().note.clone();
@@ -262,16 +264,13 @@ impl AppState {
             .child(options)
     }
 
-    fn render_history_row(&self, idx: usize, d: &Decision) -> Div {
+    fn render_history_row(&self, idx: usize, d: &Decision, held_by_box: &HashSet<String>) -> Div {
         let assumed = d.options.get(d.assumed).cloned().unwrap_or_default();
         let outcome = match (&d.state, &d.answer) {
             (DecisionState::Answered, Some(a)) => {
                 let chosen = d.options.get(a.choice).cloned().unwrap_or_default();
-                let delivery = match a.delivery {
-                    Delivery::Waiting => "waiting for the session to be idle",
-                    Delivery::Sent { .. } => "sent",
-                    Delivery::SessionGone => "session gone, not sent",
-                };
+                let held_by_box = held_by_box.contains(&d.session_id);
+                let delivery = delivery_text(a.delivery, held_by_box);
                 let mut s = format!("Chose: {chosen} · assumed: {assumed} · {delivery}");
                 if let Some(note) = &a.note {
                     s.push_str(&format!(" · note: {note}"));
@@ -333,5 +332,29 @@ fn capitalise(s: &str) -> String {
     match c.next() {
         Some(first) => first.to_uppercase().chain(c).collect(),
         None => String::new(),
+    }
+}
+
+/// What became of an answer. `held_by_box`: the session is idle, and only its
+/// input box is in the way.
+fn delivery_text(delivery: Delivery, held_by_box: bool) -> &'static str {
+    match delivery {
+        Delivery::Waiting if held_by_box => "waiting for an empty input box",
+        Delivery::Waiting => "waiting for the session to be idle",
+        Delivery::Sent { .. } => "sent",
+        Delivery::SessionGone => "session gone, not sent",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{delivery_text, Delivery};
+
+    #[test]
+    fn a_held_answer_says_what_it_waits_for() {
+        let says = |held| delivery_text(Delivery::Waiting, held);
+        assert_eq!(says(false), "waiting for the session to be idle");
+        assert_eq!(says(true), "waiting for an empty input box");
+        assert_eq!(delivery_text(Delivery::Sent { at: 1 }, true), "sent");
     }
 }

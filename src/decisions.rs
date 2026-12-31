@@ -638,6 +638,12 @@ pub(crate) struct Decisions {
     /// neither pastes on top of the other's unsent text. In memory only: after
     /// a restart every session is past its last send.
     pub last_sent: HashMap<String, Sent>,
+    /// Idle sessions whose answers wait only for an empty input box, as the
+    /// last sweep found them. The panel says so.
+    pub held_by_box: HashSet<String>,
+    /// Since when each session had been at rest when the log last said that
+    /// its input box can't be found.
+    pub missing_box_logged: HashMap<String, SystemTime>,
 }
 
 impl Decisions {
@@ -848,15 +854,23 @@ impl AppState {
                 }
             });
             let last_sent = self.decisions.borrow().last_sent.get(&session_id).copied();
-            let target = match target(view, last_sent) {
-                Target::Deliver
-                    if !session
-                        .is_some_and(|s| crate::dispatch::manage::box_is_free(self, s, cx)) =>
-                {
-                    Target::Hold
+            let mut target = target(view, last_sent);
+            let held_by_box = target == Target::Deliver
+                && !session.is_some_and(|s| crate::dispatch::manage::box_is_free(self, s, cx));
+            if held_by_box {
+                target = Target::Hold;
+            }
+            {
+                let mut decisions = self.decisions.borrow_mut();
+                let is_news = if held_by_box {
+                    decisions.held_by_box.insert(session_id.clone())
+                } else {
+                    decisions.held_by_box.remove(&session_id)
+                };
+                if is_news {
+                    cx.notify();
                 }
-                target => target,
-            };
+            }
             match target {
                 Target::Hold => {}
                 Target::Gone => {

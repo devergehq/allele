@@ -650,7 +650,8 @@ golden JSON fixtures that must round-trip (DEV-1254). `state.json` and
 - **What Allele types by itself waits for an empty box too (DEV-1851).** A held
   answer and Away's command go in once a session is idle, and ask
   `dispatch::manage::box_is_free` first, the check that `sessions_prompt` uses.
-  Behind a draft their Enter would send both.
+  Behind a draft their Enter would send both. Another agent's box can't be
+  read, so there they don't wait for it.
 - **The paste and its Enter are one write for Claude Code (DEV-1805).** A key or
   a dialog cannot come between them. Other agents keep the gap in
   `pty::deliver`, because one write was not tested with them.

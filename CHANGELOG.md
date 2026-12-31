@@ -29,7 +29,7 @@ Changes on `master` awaiting the next tagged release.
   counts as unsent text, so no agent types over it.
 - **Allele no longer adds its own text to a draft of yours** (DEV-1851). Your answer to an
   agent's question, and Away's command, were typed as soon as a session was idle, also behind
-  unsent text, and sent together with it. They now wait until the input box is empty.
+  unsent text, and sent together with it. They now wait until Claude's input box is empty, and Allele says so.
 
 ## [0.31.0] - 2026-12-31
 

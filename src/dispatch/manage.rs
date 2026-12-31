@@ -275,9 +275,26 @@ impl Terminal {
 /// its keyboard. For what Allele types by itself once a session is idle: a held
 /// answer, Away's command. It waits for the same as `sessions_prompt` does,
 /// because behind a draft its Enter would send both (DEV-1851).
+///
+/// Another agent's box is never recognised, and there it does not wait: any
+/// key, such as Enter to allow a tool, would hold the text back for good, and
+/// nobody is told, as the sender of a refused `sessions_prompt` is.
 pub(crate) fn box_is_free(state: &AppState, session: &Session, cx: &Context<AppState>) -> bool {
     let terminal = Terminal::of(state, session, cx);
-    terminal.live && unsent_or_menu(session, terminal, SystemTime::now()).is_ok()
+    if let Some(line) = newly_missing_box(state, session, terminal) {
+        tracing::warn!("{line}");
+    }
+    let unreadable = !terminal.claude && terminal.input == InputBox::NotFound;
+    terminal.live && (unreadable || unsent_or_menu(session, terminal, SystemTime::now()).is_ok())
+}
+
+/// [`missing_box`], once for each time the session comes to rest:
+/// [`box_is_free`] is asked every second and more.
+fn newly_missing_box(state: &AppState, session: &Session, terminal: Terminal) -> Option<String> {
+    let line = missing_box(session, terminal)?;
+    let logged = &mut state.decisions.borrow_mut().missing_box_logged;
+    let before = logged.insert(session.id.clone(), session.status_since);
+    (before != Some(session.status_since)).then_some(line)
 }
 
 /// Whether Allele may type into `session` now. Decided before anything is
@@ -515,9 +532,8 @@ fn missing_box(session: &Session, terminal: Terminal) -> Option<String> {
         && terminal.input == InputBox::NotFound)
         .then(|| {
             format!(
-                "sessions_prompt: session {} is between turns, but Allele finds no Claude Code \
-                 input box on its screen, so it refuses the prompt. If the box is there, this \
-                 Claude Code draws it differently: terminal::input_box needs updating",
+                "session {} is between turns, but Allele finds no Claude Code input box on its \
+                 screen, so it types nothing there. If the box is there, this Claude Code draws it differently: terminal::input_box needs updating",
                 session.id
             )
         })
@@ -1327,7 +1343,7 @@ mod tests {
 #[cfg(test)]
 mod prompt_tests {
     // Named imports, not `super::*`: gpui's glob shadows `#[test]`.
-    use super::{claim, interrupt, prompt_session};
+    use super::{claim, interrupt, newly_missing_box, prompt_session, Terminal};
     use crate::app_state::fixture::Fixture;
     use crate::dispatch::hub::{Hub, View};
     use crate::dispatch::protocol::{AskedBy, ErrorCode, Response};
@@ -2223,11 +2239,8 @@ mod prompt_tests {
         assert_eq!(rig.got(), "\x1b", "typed behind the prompt");
     }
 
-    /// The stopped session is `response_ready`, which is when a held answer
-    /// goes in. Behind the prompt it would start the stopped work again.
-    #[gpui::test]
-    fn a_held_answer_waits_for_the_prompt_put_back(cx: &mut TestAppContext) {
-        let rig = at_work("put-back-answer", SessionOrigin::Human, cx);
+    /// Answer a question of the session's while it works.
+    fn hold_an_answer(rig: &Rig, cx: &mut TestAppContext) {
         rig.fx.update(cx, |state, _w, cx| {
             let asked = crate::decisions::validate(&crate::decisions::PostRequest {
                 question: "Which one?".into(),
@@ -2245,6 +2258,14 @@ mod prompt_tests {
             drop(decisions);
             state.answer_decision(&id, 1, cx);
         });
+    }
+
+    /// The stopped session is `response_ready`, which is when a held answer
+    /// goes in. Behind the prompt it would start the stopped work again.
+    #[gpui::test]
+    fn a_held_answer_waits_for_the_prompt_put_back(cx: &mut TestAppContext) {
+        let rig = at_work("put-back-answer", SessionOrigin::Human, cx);
+        hold_an_answer(&rig, cx);
         put_back_with_nothing_else_typed(&rig, cx);
         let sweep = |cx: &mut TestAppContext| {
             rig.fx.update(cx, |state, _w, cx| state.sweep_decisions(cx));
@@ -2290,7 +2311,8 @@ mod prompt_tests {
         rig.fx.update(cx, |state, _w, cx| {
             state.projects[0].sessions[0].remote_control.queued = false;
             let summary = state.go_away(cx);
-            assert_eq!((summary.sent, summary.queued), (0, 1));
+            assert_eq!((summary.sent, summary.queued, summary.held), (0, 0, 1));
+            assert!(state.away_pending());
         });
 
         rig.draw(&with_box(EMPTY, 2), cx);
@@ -2337,6 +2359,64 @@ mod prompt_tests {
         rig.pass(Duration::from_millis(1_800), cx);
         rig.press(b"\x1b", cx);
         rig.has_stopped(cx);
+    }
+
+    /// Allele can't read another agent's box. A key pressed there, such as
+    /// Enter to allow a tool, must not hold the answer back for good.
+    #[gpui::test]
+    fn another_agent_gets_its_answer_after_a_key(cx: &mut TestAppContext) {
+        let rig = at_work("held-other", SessionOrigin::Human, cx);
+        rig.fx.update(cx, |state, _w, _cx| {
+            state.user_settings.agents = vec![crate::settings::AgentConfig {
+                id: "oc".into(),
+                kind: crate::settings::AgentKind::Opencode,
+                display_name: "opencode".into(),
+                path: None,
+                extra_args: Vec::new(),
+                enabled: true,
+            }];
+            state.projects[0].sessions[0].agent_id = Some("oc".into());
+        });
+        hold_an_answer(&rig, cx);
+        rig.draw("\x1b[2J\x1b[H┃ Ask anything", cx);
+        rig.press(b"\r", cx);
+        rig.pass(Duration::from_millis(500), cx);
+        assert_eq!(rig.got(), "\r", "it still works");
+        rig.status(SessionStatus::ResponseReady, cx);
+        rig.fx.update(cx, |state, _w, cx| state.sweep_decisions(cx));
+        rig.pass(Duration::from_millis(500), cx);
+        assert!(rig.got().contains("→ A: B"), "{:?}", rig.got());
+    }
+
+    /// The panel says what an answer waits for, and the log says it once when
+    /// Claude's box is nowhere to be seen.
+    #[gpui::test]
+    fn an_answer_held_by_the_box_says_so(cx: &mut TestAppContext) {
+        let rig = at_work("held-why", SessionOrigin::Human, cx);
+        hold_an_answer(&rig, cx);
+        let held = |cx: &mut TestAppContext| {
+            rig.fx.update(cx, |state, _w, cx| {
+                state.sweep_decisions(cx);
+                let decisions = state.decisions.borrow();
+                (
+                    decisions.held_by_box.contains("by-hand"),
+                    decisions.missing_box_logged.contains_key("by-hand"),
+                )
+            })
+        };
+        assert_eq!(held(cx), (false, false), "it works");
+        rig.draw(PUT_BACK, cx);
+        rig.status(SessionStatus::ResponseReady, cx);
+        assert_eq!(held(cx), (true, false), "a draft");
+        rig.draw("\x1b[2J\x1b[H", cx);
+        assert_eq!(held(cx), (true, true), "no box");
+        rig.fx.update(cx, |state, _w, cx| {
+            let session = &state.projects[0].sessions[0];
+            let terminal = Terminal::of(state, session, cx);
+            assert_eq!(newly_missing_box(state, session, terminal), None, "again");
+        });
+        rig.status(SessionStatus::Running, cx);
+        assert!(!held(cx).0, "it works again");
     }
 
     /// The rule is about Claude Code's screen, and says nothing of another's.
