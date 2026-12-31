@@ -70,6 +70,14 @@ Changes on `master` awaiting the next tagged release.
   until something else happened in its workspace. The Mac it runs on needs this version.
 - **A first prompt that starts with a dash reaches Claude** (DEV-1194), such as a list. It
   could be read as an option of the command.
+- **Two sessions that start at the same moment no longer spoil each other** (DEV-2211). One
+  could lose the note that Claude may trust its folder, and end at once. Allele now also
+  waits its turn with Claude Code when it changes `~/.claude.json`, so neither wipes what the
+  other has just saved there.
+- **An agent hears at once when the session it started has ended** (DEV-2211). It waited two
+  minutes and was told that the session was alive.
+- **A session that has ended on a paired Mac says so** (DEV-2211), with a link to its screen.
+  One that ended before its first answer was an empty page.
 
 ## [0.30.0] - 2026-12-30
 

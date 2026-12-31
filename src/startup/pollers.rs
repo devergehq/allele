@@ -164,6 +164,8 @@ fn spawn_hook_events(cx: &mut App) {
 /// Start one window's pollers. Called as each workspace window is built.
 pub(crate) fn spawn_window(cx: &mut Context<AppState>) {
     spawn_viewers_redraw(cx);
+    // Sessions whose process has ended, also while nothing is drawn (DEV-2211).
+    super::ended::spawn(cx);
     // Local tab-usage counters: sample and periodically persist (DEV-1265).
     crate::usage::spawn_poller(cx);
     // The Session tab's side panel, while it is on screen (DEV-1914).

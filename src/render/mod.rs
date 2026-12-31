@@ -16,7 +16,6 @@
 
 use gpui::prelude::FluentBuilder;
 use gpui::*;
-use tracing::warn;
 
 use crate::actions::{BrowserAction, ProjectAction, SessionAction, SidebarAction};
 use crate::app_state::{
@@ -27,9 +26,7 @@ use crate::project::{self};
 use crate::session::SessionStatus;
 use crate::sidebar::groups;
 use crate::theme::{theme, with_alpha};
-use crate::{
-    browser, debug_capture, git, naming, new_session_modal, transcript, HeaderAction, SimpleTooltip,
-};
+use crate::{browser, debug_capture, git, naming, new_session_modal, HeaderAction, SimpleTooltip};
 
 impl AppState {
     fn render_session_summary_header(
@@ -1363,89 +1360,6 @@ impl Render for AppState {
         // Tab-usage counters (DEV-1265): a state change renders, so sampling
         // here credits the time up to a tab switch to the tab it left.
         self.sample_usage();
-
-        // Update session statuses from PTY state.
-        // Any attached session (Running, Idle, AwaitingInput, ResponseReady)
-        // can transition to Done when its PTY actually exits. Done and
-        // Suspended sessions are already terminal/attached-less and are
-        // skipped.
-        let mut pty_state_dirty = false;
-        let mut newly_done: Vec<(String, Option<std::path::PathBuf>)> = Vec::new();
-        let now = std::time::Instant::now();
-        for project in &mut self.projects {
-            for session in &mut project.sessions {
-                if matches!(
-                    session.status,
-                    SessionStatus::Done | SessionStatus::Suspended
-                ) {
-                    continue;
-                }
-                let Some(tv) = session.terminal_view.as_ref() else {
-                    continue;
-                };
-                if tv.read(cx).has_exited() {
-                    // If we're still inside the resume grace window, treat
-                    // this as a resume failure — revert to Suspended and
-                    // drop the PTY so the user can try again or the UI can
-                    // prompt them — rather than silently locking them into
-                    // the "Session ended" overlay.
-                    let resume_failed = session
-                        .resuming_until
-                        .map(|deadline| now < deadline)
-                        .unwrap_or(false);
-                    if resume_failed {
-                        warn!(
-                            "Resume failed for session {} — PTY exited inside grace window",
-                            session.id
-                        );
-                        session.terminal_view = None;
-                        session.set_status(SessionStatus::Suspended);
-                    } else {
-                        warn!(
-                            "PTY exited for session {} ({}) — marking Done",
-                            session.id, session.label
-                        );
-                        session.set_status(SessionStatus::Done);
-                        // Refreshed just below rather than at the next 15s
-                        // tick: the "Session ended" bar needs its Resume
-                        // affordance now, and answering it costs filesystem
-                        // work that must not happen here. See DEV-602.
-                        newly_done.push((session.id.clone(), session.clone_path.clone()));
-                    }
-                    session.last_active = std::time::SystemTime::now();
-                    session.resuming_until = None;
-                    pty_state_dirty = true;
-                } else if let Some(deadline) = session.resuming_until {
-                    if now >= deadline {
-                        session.resuming_until = None;
-                    }
-                }
-            }
-        }
-        if pty_state_dirty {
-            self.mark_state_dirty();
-        }
-
-        // One session just ended, at most a few ever at once — so this is a
-        // one-shot per exit, not a poll, and the filesystem work happens off
-        // the foreground thread.
-        for (id, clone_path) in newly_done {
-            cx.spawn(async move |this, cx| {
-                let resumable = cx
-                    .background_executor()
-                    .spawn({
-                        let id = id.clone();
-                        async move { transcript::session_is_resumable(clone_path.as_deref(), &id) }
-                    })
-                    .await;
-                let _ = this.update(cx, |this: &mut AppState, cx| {
-                    if this.record_resumable(&id, resumable) {
-                        cx.notify();
-                    }
-                });
-            })
-            .detach();
-        }
 
         // Active-only view mode (DEV-295) — what the filter is holding back.
         // Computed with the same predicates the sidebar renders with, so the

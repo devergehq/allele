@@ -427,6 +427,7 @@ fn what_may_have_started_is_known_after_a_restart(cx: &mut gpui::TestAppContext)
             true,
             "was started there",
         ),
+        (failed(ErrorCode::AgentExited), true, "was started there"),
         (failed(ErrorCode::Internal), true, "may have started"),
         (Err(CallError::Dropped), true, "may have started"),
         (failed(ErrorCode::CloneFailed), false, ""),

@@ -955,6 +955,7 @@ mod tests {
             Legacy::MachineUnreachable,
             Legacy::SessionNotListed,
             Legacy::MachineRefused,
+            Legacy::AgentExited,
         ] {
             let wire = serde_json::to_value(code).expect("encodes");
             let parsed: contract::ErrorCode = serde_json::from_value(wire).expect("parses");

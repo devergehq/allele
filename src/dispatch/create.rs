@@ -44,6 +44,7 @@ use crate::dispatch::admission;
 use crate::dispatch::protocol::{
     AskedBy, CreateRequest, CreatedSession, ErrorCode, Response, SessionState,
 };
+use crate::dispatch::server::Origin;
 use crate::dispatch::update_in_main_window;
 use crate::session::{SessionOrigin, SessionStatus};
 use crate::{agents, git};
@@ -79,13 +80,13 @@ const SUBMIT_RETRIES_MS: [u128; 7] = [1_000, 2_500, 5_000, 10_000, 20_000, 40_00
 /// Run a create request to completion and answer on `reply`.
 pub(crate) fn spawn(
     request: CreateRequest,
-    asked_by: Option<AskedBy>,
+    origin: Origin,
     reply: Sender<Response>,
     this: WeakEntity<AppState>,
     cx: &mut AsyncApp,
 ) {
     cx.spawn(async move |cx| {
-        let response = run(request, asked_by, &this, cx).await;
+        let response = run(request, origin, &this, cx).await;
         // A client that hung up is normal, not an error.
         let _ = reply.send(response);
     })
@@ -119,10 +120,11 @@ async fn may_start(request: &CreateRequest, asked_by: Option<AskedBy>, cx: &mut 
 
 pub(super) async fn run(
     request: CreateRequest,
-    asked_by: Option<AskedBy>,
+    origin: Origin,
     this: &WeakEntity<AppState>,
     cx: &mut AsyncApp,
 ) -> Response {
+    let asked_by = origin.asked_by();
     if !may_start(&request, asked_by, cx).await {
         return error(
             ErrorCode::CapacityExceeded,
@@ -143,17 +145,17 @@ pub(super) async fn run(
         Ok(s) => s,
         Err((code, message)) => return error(code, message),
     };
-    confirmed(started, asked_by, this, cx).await
+    confirmed(started, origin, this, cx).await
 }
 
-/// Wait for what `asked_by` is told about the session that was started.
+/// Wait for what whoever asked is told about the session that was started.
 async fn confirmed(
     started: Started,
-    asked_by: Option<AskedBy>,
+    origin: Origin,
     this: &WeakEntity<AppState>,
     cx: &mut AsyncApp,
 ) -> Response {
-    if asked_by == Some(AskedBy::Person) {
+    if origin.asked_by() == Some(AskedBy::Person) {
         return opened(started, this, cx).await;
     }
 
@@ -200,6 +202,14 @@ async fn confirmed(
                     }),
                 };
             }
+            Ok(Some(observed)) if observed.status == SessionStatus::Done => {
+                let shown = update_in_main_window(this, cx, |state, _window, cx| {
+                    last_words(origin, || {
+                        crate::dispatch::pty::last_lines(state, &started.session_id, LAST_LINES, cx)
+                    })
+                });
+                return ended(&started, origin, &shown.unwrap_or_default());
+            }
             // The session vanished — closed by a human mid-create, most
             // likely. Report rather than spin to the deadline.
             Ok(None) => {
@@ -235,6 +245,41 @@ async fn confirmed(
             SUBMIT_RETRIES_MS.len() + 1,
         ),
     )
+}
+
+/// How many lines of the terminal say why an agent ended.
+const LAST_LINES: usize = 5;
+
+/// What the terminal showed, for an agent on this Mac. One on a paired Mac isn't
+/// given it: what stands there can be private, and it need not see this Mac's
+/// screens to know that the session ended.
+fn last_words(origin: Origin, read: impl FnOnce() -> Vec<String>) -> Vec<String> {
+    if origin == Origin::ThisMac {
+        read()
+    } else {
+        Vec::new()
+    }
+}
+
+/// The agent's process ended before it was seen to take its prompt (DEV-2211).
+fn ended(started: &Started, origin: Origin, shown: &[String]) -> Response {
+    let mut message = format!(
+        "session {} started as \u{201c}{}\u{201d}, but its agent ended before Allele saw it take \
+         its prompt. The session is still in the sidebar, as done. Nothing runs in it, so discard \
+         it before you create another",
+        started.session_id, started.name
+    );
+    if !shown.is_empty() {
+        message += &format!(". Its terminal last showed:\n{}", shown.join("\n"));
+    }
+    // An Allele that doesn't say who asks is older than `agent_exited`. It drops
+    // the whole connection over a code it doesn't know.
+    let code = if origin == Origin::PairedMac(None) {
+        ErrorCode::PromptDeliveryUnconfirmed
+    } else {
+        ErrorCode::AgentExited
+    };
+    error(code, message)
 }
 
 /// How long a person's create waits for its session. A pull and a clone can be
@@ -1112,7 +1157,7 @@ mod tests {
     /// Ask what a person hears about `new`, whose folder is being made. `then`
     /// is what becomes of it a second later.
     fn heard_about(
-        by: AskedBy,
+        origin: Origin,
         then: impl FnOnce(&mut AppState),
         cx: &mut TestAppContext,
     ) -> (Response, Duration) {
@@ -1140,7 +1185,7 @@ mod tests {
                     project: "alpha".into(),
                     claimed_status: SessionStatus::Suspended,
                 };
-                *slot.borrow_mut() = Some(confirmed(started, Some(by), &this, cx).await);
+                *slot.borrow_mut() = Some(confirmed(started, origin, &this, cx).await);
             })
             .detach();
         });
@@ -1165,7 +1210,7 @@ mod tests {
     #[gpui::test]
     fn a_persons_create_is_answered_once_the_session_exists(cx: &mut TestAppContext) {
         let (answer, _) = heard_about(
-            AskedBy::Person,
+            Origin::PairedMac(Some(AskedBy::Person)),
             |state| {
                 let now = std::time::SystemTime::now();
                 let project = &mut state.projects[0];
@@ -1188,12 +1233,80 @@ mod tests {
         );
     }
 
+    /// It said that the session was alive, after two minutes (DEV-2211).
+    #[gpui::test]
+    fn an_agent_that_ended_is_reported_at_once(cx: &mut TestAppContext) {
+        for (origin, says) in [
+            (Origin::ThisMac, ErrorCode::AgentExited),
+            (
+                Origin::PairedMac(Some(AskedBy::Agent)),
+                ErrorCode::AgentExited,
+            ),
+            // 0.30.0 can't read the new code, and would drop the connection.
+            (
+                Origin::PairedMac(None),
+                ErrorCode::PromptDeliveryUnconfirmed,
+            ),
+        ] {
+            let (answer, waited) = heard_about(
+                origin,
+                |state| {
+                    let now = std::time::SystemTime::now();
+                    let project = &mut state.projects[0];
+                    project.loading_sessions.clear();
+                    let mut session = Session::suspended_from_persisted(
+                        "new".into(),
+                        "Fix it".into(),
+                        now,
+                        now,
+                        Duration::ZERO,
+                        None,
+                        crate::session::Orchestration::Full,
+                    );
+                    session.status = SessionStatus::Done;
+                    project.sessions.push(session);
+                },
+                cx,
+            );
+            assert!(waited <= Duration::from_secs(2), "{waited:?}");
+            let Response::Error { code, message } = answer else {
+                panic!("{answer:?}");
+            };
+            assert_eq!(code, says, "{origin:?}");
+            assert!(message.contains("session new started as"), "{message}");
+            assert!(message.contains("its agent ended"), "{message}");
+        }
+    }
+
+    #[test]
+    fn only_an_agent_on_this_mac_reads_the_terminal() {
+        let read = || vec!["No, exit".to_string()];
+        assert_eq!(last_words(Origin::ThisMac, read), ["No, exit"]);
+        // `None` is an older Allele that doesn't say who asks.
+        for by in [Some(AskedBy::Agent), Some(AskedBy::Person), None] {
+            let shown = last_words(Origin::PairedMac(by), read);
+            assert!(shown.is_empty(), "{by:?}");
+        }
+        let started = Started {
+            session_id: "s1".into(),
+            name: "Worker".into(),
+            project: "app".into(),
+            claimed_status: SessionStatus::Suspended,
+        };
+        let says = |shown: &[String]| match ended(&started, Origin::ThisMac, shown) {
+            Response::Error { message, .. } => message,
+            other => panic!("{other:?}"),
+        };
+        assert!(says(&read()).ends_with("last showed:\nNo, exit"));
+        assert!(!says(&[]).contains("terminal"));
+    }
+
     /// The banner is about another session by then.
     #[gpui::test]
     fn whoever_asked_reads_why_their_own_session_was_not_made(cx: &mut TestAppContext) {
         for by in [AskedBy::Person, AskedBy::Agent] {
             let (answer, _) = heard_about(
-                by,
+                Origin::PairedMac(Some(by)),
                 |state| {
                     state.creation_failed(0, "new", "no branch named main".into());
                     assert_eq!(state.pull_warning.as_deref(), Some("no branch named main"));
@@ -1214,7 +1327,7 @@ mod tests {
     #[gpui::test]
     fn a_session_that_is_just_gone_borrows_no_reason(cx: &mut TestAppContext) {
         let (answer, _) = heard_about(
-            AskedBy::Person,
+            Origin::PairedMac(Some(AskedBy::Person)),
             |state| {
                 state.projects[0].loading_sessions.clear();
                 state.pull_warning = Some("git pull failed: another one".into());
@@ -1225,6 +1338,16 @@ mod tests {
             panic!("{answer:?}");
         };
         assert!(message.ends_with("was not started."), "{message}");
+    }
+
+    /// It said that Allele was shutting down, though only a window had closed.
+    #[gpui::test]
+    fn a_closed_window_is_not_called_a_shutdown(cx: &mut TestAppContext) {
+        let gone = gpui::WeakEntity::<AppState>::new_invalid();
+        let looked = update_in_main_window(&gone, &mut cx.to_async(), |_, _, _| ());
+        let why = looked.expect_err("there is no window").to_string();
+        assert!(why.contains("its window was closed"), "{why}");
+        assert!(!why.contains("shutting down"), "{why}");
     }
 
     /// Its caller would create a second one, reading only that a window is gone.
@@ -1452,7 +1575,7 @@ mod tests {
     /// A slow pull or clone. Nothing is said about a prompt or about Enter.
     #[gpui::test]
     fn a_person_is_told_that_it_is_still_being_made(cx: &mut TestAppContext) {
-        let (answer, waited) = heard_about(AskedBy::Person, |_| {}, cx);
+        let (answer, waited) = heard_about(Origin::PairedMac(Some(AskedBy::Person)), |_| {}, cx);
         assert!(waited >= OPEN_LIMIT, "{waited:?}");
         assert!(waited < crate::dispatch::server::REPLY_TIMEOUT);
         let Response::Error { message, .. } = answer else {

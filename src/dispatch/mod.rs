@@ -41,10 +41,14 @@ use gpui::{App, AsyncApp, Context, WeakEntity, Window};
 use crate::app_state::AppState;
 use crate::errors::{AlleleError, Result};
 
+/// Why a window's state is gone. Closing one window looks the same from here as
+/// quitting, and an agent reads this (DEV-2211).
+const WINDOW_GONE: &str = "its window was closed, or Allele is quitting";
+
 /// Run `f` on the GPUI foreground thread with main-window access.
 ///
 /// `this` is the weak handle every `cx.spawn` closure already receives.
-/// Returns `Err` if the window is gone (app shutting down) or if the handle
+/// Returns `Err` if the window is gone ([`WINDOW_GONE`]) or if the handle
 /// has not been stashed yet — both of which a dispatch caller must surface
 /// as a failed request rather than a hang.
 #[allow(dead_code)] // first consumer lands with the control socket
@@ -55,7 +59,7 @@ pub(crate) fn update_in_main_window<R>(
 ) -> Result<R> {
     let handle = this
         .read_with(cx, |state, _cx| state.main_window)
-        .map_err(|_| AlleleError::Dispatch("app is shutting down".into()))?
+        .map_err(|_| AlleleError::Dispatch(WINDOW_GONE.into()))?
         .ok_or_else(|| AlleleError::Dispatch("main window handle not stashed yet".into()))?;
 
     handle
@@ -176,7 +180,7 @@ pub(crate) async fn create_here(
     let window = target(&route_of(&request), cx);
     match (request, window) {
         (protocol::Request::SessionsCreate(request), Some(this)) => {
-            create::run(request, None, &this, cx).await
+            create::run(request, server::Origin::ThisMac, &this, cx).await
         }
         _ => no_window(),
     }
@@ -274,7 +278,7 @@ fn spawn_control_loop(
                     };
                     match request {
                         protocol::Request::SessionsCreate(req) => {
-                            create::spawn(req, asked_by, reply, this, cx);
+                            create::spawn(req, origin, reply, this, cx);
                         }
                         protocol::Request::SessionsInterrupt { session_id } => {
                             manage::spawn_interrupt(session_id, asked_by, reply, this, cx);
