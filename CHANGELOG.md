@@ -13,6 +13,8 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+## [0.31.0] - 2026-12-31
+
 ### Added
 - **The Session tab shows the plan Claude wants you to read** (DEV-2191). Claude Code opens
   a plan in a pane of its terminal, which the Session tab doesn't have, so all you saw was a
@@ -25,18 +27,15 @@ Changes on `master` awaiting the next tagged release.
 - **A switch for the agents of a paired Mac** (DEV-1778), under Settings → Machines, for each
   Mac that has control. Off, its agents can't start, stop or write to sessions here. You
   still can, from that Mac.
-
 - **Agents can work with sessions on your paired Macs** (DEV-2193). They see them in their
   list, each with its Mac, and can check, prompt, interrupt and discard them. The other Mac
   must give this one control and let its agents in. A prompt from there says which Mac it
   came from.
-
 - **An agent can name the Mac for a new session** (DEV-2199). `allele_sessions_create` takes
   `machine`, and the new `allele_machines_list` shows each Mac: whether it would take the
   project, and how busy it is. The project is found there by its repository. The answer names
   the Mac and warns about commits and files that aren't pushed, because the new session
   doesn't have them. If that Mac can't take it, nothing starts, there or elsewhere.
-
 - **Or Allele chooses the Mac** (DEV-2200). With `auto` as the `machine`, a session starts on
   the Mac with the least busy processor that has the project. A Mac with less than 50 GB of
   disk free is used only if no other can take it, and never below 10 GB. If the project has a
@@ -1185,7 +1184,8 @@ merge batch. Core proof-of-concept complete and runnable.
   browser with merge/delete actions.
 - Per-session drawer terminal panel and auto-naming of sessions from the first prompt.
 
-[Unreleased]: https://github.com/devergehq/allele/compare/v0.30.0...HEAD
+[Unreleased]: https://github.com/devergehq/allele/compare/v0.31.0...HEAD
+[0.31.0]: https://github.com/devergehq/allele/compare/v0.30.0...v0.31.0
 [0.30.0]: https://github.com/devergehq/allele/compare/v0.29.0...v0.30.0
 [0.29.0]: https://github.com/devergehq/allele/compare/v0.28.0...v0.29.0
 [0.28.0]: https://github.com/devergehq/allele/compare/v0.27.0...v0.28.0
