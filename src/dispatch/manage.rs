@@ -18,7 +18,7 @@
 use crate::stream::Sender;
 use std::time::{Duration, SystemTime};
 
-use gpui::{AsyncApp, WeakEntity};
+use gpui::{AsyncApp, Context, WeakEntity};
 
 use crate::app_state::AppState;
 use crate::catch_up::facts::{TerminalAsk, WantsNow};
@@ -253,6 +253,48 @@ struct Terminal {
     input: InputBox,
     /// What a person last typed into it, at this Mac or a paired one.
     typed: Option<Typed>,
+}
+
+impl Terminal {
+    fn of(state: &AppState, session: &Session, cx: &Context<AppState>) -> Self {
+        let pid = crate::away::live_pid(session, cx);
+        let view = session.terminal_view.as_ref();
+        let screen = view.and_then(|v| v.read(cx).pty());
+        Terminal {
+            live: pid.is_some(),
+            heard: pid.is_some() && session.remote_control.heard_from_pid == pid,
+            accepts_paste: screen.is_some_and(pty::accepts_bracketed_paste),
+            claude: runs_claude(state, session),
+            input: screen.map_or(InputBox::NotFound, |p| input_box::read(&p.term.lock())),
+            typed: screen.and_then(|p| p.typed()),
+        }
+    }
+}
+
+/// Whether nothing unsent stands in `session`'s input box and nothing else has
+/// its keyboard. For what Allele types by itself once a session is idle: a held
+/// answer, Away's command. It waits for the same as `sessions_prompt` does,
+/// because behind a draft its Enter would send both (DEV-1851).
+///
+/// Another agent's box is never recognised, and there it does not wait: any
+/// key, such as Enter to allow a tool, would hold the text back for good, and
+/// nobody is told, as the sender of a refused `sessions_prompt` is.
+pub(crate) fn box_is_free(state: &AppState, session: &Session, cx: &Context<AppState>) -> bool {
+    let terminal = Terminal::of(state, session, cx);
+    if let Some(line) = newly_missing_box(state, session, terminal) {
+        tracing::warn!("{line}");
+    }
+    let unreadable = !terminal.claude && terminal.input == InputBox::NotFound;
+    terminal.live && (unreadable || unsent_or_menu(session, terminal, SystemTime::now()).is_ok())
+}
+
+/// [`missing_box`], once for each time the session comes to rest:
+/// [`box_is_free`] is asked every second and more.
+fn newly_missing_box(state: &AppState, session: &Session, terminal: Terminal) -> Option<String> {
+    let line = missing_box(session, terminal)?;
+    let logged = &mut state.decisions.borrow_mut().missing_box_logged;
+    let before = logged.insert(session.id.clone(), session.status_since);
+    (before != Some(session.status_since)).then_some(line)
 }
 
 /// Whether Allele may type into `session` now. Decided before anything is
@@ -490,9 +532,8 @@ fn missing_box(session: &Session, terminal: Terminal) -> Option<String> {
         && terminal.input == InputBox::NotFound)
         .then(|| {
             format!(
-                "sessions_prompt: session {} is between turns, but Allele finds no Claude Code \
-                 input box on its screen, so it refuses the prompt. If the box is there, this \
-                 Claude Code draws it differently: terminal::input_box needs updating",
+                "session {} is between turns, but Allele finds no Claude Code input box on its \
+                 screen, so it types nothing there. If the box is there, this Claude Code draws it differently: terminal::input_box needs updating",
                 session.id
             )
         })
@@ -508,7 +549,7 @@ fn sent(typed: Typed, turn_started_at: Option<SystemTime>) -> bool {
 
 /// Whether the session runs Claude Code. One with no recorded agent does, as
 /// for its hook events: it is only asked about once those have been heard.
-fn runs_claude(state: &AppState, session: &Session) -> bool {
+pub(crate) fn runs_claude(state: &AppState, session: &Session) -> bool {
     session
         .agent_id
         .as_deref()
@@ -585,17 +626,8 @@ pub(crate) async fn prompt_session(
     // the session between deciding it is safe and handing the bytes over.
     let delivered = update_in_main_window(this, cx, |state, _w, cx| {
         let session = find(state, &session_id)?;
-        let pid = crate::away::live_pid(session, cx);
         let view = session.terminal_view.clone();
-        let screen = view.as_ref().and_then(|v| v.read(cx).pty());
-        let terminal = Terminal {
-            live: pid.is_some(),
-            heard: pid.is_some() && session.remote_control.heard_from_pid == pid,
-            accepts_paste: screen.is_some_and(pty::accepts_bracketed_paste),
-            claude: runs_claude(state, session),
-            input: screen.map_or(InputBox::NotFound, |p| input_box::read(&p.term.lock())),
-            typed: screen.and_then(|p| p.typed()),
-        };
+        let terminal = Terminal::of(state, session, cx);
         let last_typed = state
             .decisions
             .borrow()
@@ -1311,14 +1343,16 @@ mod tests {
 #[cfg(test)]
 mod prompt_tests {
     // Named imports, not `super::*`: gpui's glob shadows `#[test]`.
-    use super::{claim, interrupt, prompt_session};
+    use super::{claim, interrupt, newly_missing_box, prompt_session, Terminal};
     use crate::app_state::fixture::Fixture;
     use crate::dispatch::hub::{Hub, View};
     use crate::dispatch::protocol::{AskedBy, ErrorCode, Response};
     use crate::dispatch::server::spawn_listener_with;
     use crate::dispatch::spawn_control_loop;
     use crate::session::{AttentionContext, AttentionKind, Session, SessionOrigin, SessionStatus};
-    use crate::terminal::input_box::screens::{with_box, PLACEHOLDER};
+    use crate::terminal::input_box::screens::{
+        with_box, working, EMPTY, PLACEHOLDER, PUT_BACK, STREAMING_WITH_DRAFT,
+    };
     use crate::terminal::{InitialFocus, ShellCommand, TerminalView};
     use alacritty_terminal::vte::ansi::{Processor, StdSyncHandler};
     use gpui::{AppContext as _, TestAppContext};
@@ -1397,6 +1431,7 @@ mod prompt_tests {
                     &mut *pty.term.lock(),
                     format!("\x1b[?2004h{screen}").as_bytes(),
                 );
+                pty.note_output();
             });
         }
 
@@ -2023,6 +2058,417 @@ mod prompt_tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         panic!("nothing was pressed");
+    }
+
+    /// Claude at work on a prompt, in a session that `origin` started, with
+    /// the poll running that moves a stopped session out of `running`.
+    fn at_work(name: &str, origin: SessionOrigin, cx: &mut TestAppContext) -> Rig {
+        let rig = Rig::new(name, cx);
+        rig.draw(&working(EMPTY), cx);
+        rig.status(SessionStatus::Running, cx);
+        rig.fx.update(cx, |state, _w, cx| {
+            state.projects[0].sessions[0].origin = origin;
+            state.publish_status_feed();
+            cx.spawn(async move |this, cx| {
+                let mut watcher = crate::interrupted::InterruptWatcher::default();
+                loop {
+                    let tick = Duration::from_millis(250);
+                    cx.background_executor().timer(tick).await;
+                    crate::interrupted::poll_once(&mut watcher, &this, cx).await;
+                }
+            })
+            .detach();
+        });
+        rig
+    }
+
+    impl Rig {
+        /// Let `time` pass, on the app's clock and on the real one.
+        fn pass(&self, time: Duration, cx: &mut TestAppContext) {
+            let step = Duration::from_millis(50);
+            for _ in 0..time.as_millis() / step.as_millis() {
+                std::thread::sleep(step);
+                cx.executor().advance_clock(step);
+                cx.run_until_parked();
+            }
+        }
+
+        fn status_now(&self, cx: &mut TestAppContext) -> SessionStatus {
+            self.fx
+                .update(cx, |state, _w, _cx| state.projects[0].sessions[0].status)
+        }
+
+        /// The turn has ended everywhere: here, on a paired Mac, for sleep.
+        fn has_stopped(&self, cx: &mut TestAppContext) {
+            self.pass(Duration::from_secs(2), cx);
+            assert_eq!(self.status_now(cx), SessionStatus::ResponseReady);
+            self.fx.update(cx, |state, _w, _cx| {
+                let paired = state.status_feed.subscribe().snapshot.sessions;
+                let ready = crate::status_feed::model::FeedStatus::ResponseReady;
+                assert_eq!(paired[0].status, ready);
+                state.user_settings.keep_awake_while_working = true;
+                assert!(!state.wants_keep_awake(), "the Mac may sleep");
+            });
+        }
+
+        fn press(&self, bytes: &[u8], cx: &mut TestAppContext) {
+            self.fx.update(cx, |state, _w, cx| {
+                let view = state.projects[0].sessions[0].terminal_view.clone();
+                let view = view.expect("a terminal");
+                view.read(cx).pty().expect("a PTY").write_typed(bytes);
+            });
+        }
+    }
+
+    /// DEV-1851: Claude had shown nothing yet, so it puts the prompt back and
+    /// tells nobody. An agent interrupts through `sessions_interrupt`, and so
+    /// does the right-click menu on a paired Mac.
+    #[gpui::test]
+    fn an_interrupt_that_puts_the_prompt_back_ends_the_turn(cx: &mut TestAppContext) {
+        for (by, origin) in [
+            (
+                AskedBy::Agent,
+                SessionOrigin::Dispatched {
+                    by_session_id: "lead".into(),
+                    by_label: "Lead".into(),
+                    depth: 1,
+                    chain: Vec::new(),
+                },
+            ),
+            (AskedBy::Person, SessionOrigin::Human),
+        ] {
+            let rig = at_work("put-back-interrupt", origin, cx);
+            rig.fx.update(cx, |_state, _w, cx| {
+                cx.spawn(async move |this, cx| {
+                    interrupt("by-hand".into(), Some(by), &this, cx).await
+                })
+                .detach();
+            });
+            cx.run_until_parked();
+            rig.draw(PUT_BACK, cx);
+            rig.has_stopped(cx);
+            assert_eq!(rig.got(), "\x1b");
+
+            // The prompt that came back is still unsent text.
+            match rig.prompt(cx) {
+                Response::Error { code, message } => {
+                    assert_eq!(code, ErrorCode::SessionBusy);
+                    assert!(message.contains("unsent text"), "{message}");
+                }
+                other => panic!("typed over the prompt: {other:?}"),
+            }
+            assert_eq!(rig.got(), "\x1b", "something was typed");
+        }
+    }
+
+    #[gpui::test]
+    fn escape_typed_here_ends_the_turn_too(cx: &mut TestAppContext) {
+        let rig = at_work("put-back-typed", SessionOrigin::Human, cx);
+        rig.press(b"\x1b", cx);
+        rig.draw(PUT_BACK, cx);
+        rig.has_stopped(cx);
+    }
+
+    #[gpui::test]
+    fn escape_typed_on_a_paired_mac_ends_the_turn_too(cx: &mut TestAppContext) {
+        let rig = at_work("put-back-paired", SessionOrigin::Human, cx);
+        rig.fx.update(cx, |state, _w, cx| {
+            let mirror = crate::dispatch::pty::mirror_of(state, "by-hand", cx).expect("a mirror");
+            assert!(mirror.write_input(b"\x1b"));
+        });
+        rig.draw(PUT_BACK, cx);
+        rig.has_stopped(cx);
+    }
+
+    /// Escape right after Enter: the hook that says the turn started is read
+    /// when the turn is already over.
+    #[gpui::test]
+    fn a_start_reported_after_the_escape_does_not_stick(cx: &mut TestAppContext) {
+        let rig = at_work("put-back-late", SessionOrigin::Human, cx);
+        rig.status(SessionStatus::ResponseReady, cx);
+        rig.press(b"\x1b", cx);
+        rig.draw(PUT_BACK, cx);
+        rig.pass(Duration::from_millis(1500), cx);
+        rig.status(SessionStatus::Running, cx);
+        rig.has_stopped(cx);
+    }
+
+    /// The same, and the prompt is being edited by then. Only a look from
+    /// before that can tell it from text a person typed.
+    #[gpui::test]
+    fn a_late_start_does_not_stick_when_the_prompt_was_edited(cx: &mut TestAppContext) {
+        let rig = at_work("put-back-edited", SessionOrigin::Human, cx);
+        rig.status(SessionStatus::ResponseReady, cx);
+        rig.press(b"\x1b", cx);
+        rig.draw(PUT_BACK, cx);
+        rig.pass(Duration::from_millis(500), cx);
+        rig.press(b"x", cx);
+        rig.status(SessionStatus::Running, cx);
+        rig.has_stopped(cx);
+    }
+
+    /// Escape closed the list of commands. Claude writes on, and its screen
+    /// shows neither a spinner nor "esc to interrupt".
+    #[gpui::test]
+    fn an_escape_that_stopped_nothing_leaves_it_running(cx: &mut TestAppContext) {
+        let rig = at_work("put-back-not", SessionOrigin::Human, cx);
+        rig.draw(&working(&["❯ /mo"]), cx);
+        rig.press(b"\x1b", cx);
+        rig.draw(STREAMING_WITH_DRAFT, cx);
+        rig.pass(Duration::from_secs(2), cx);
+        assert_eq!(rig.status_now(cx), SessionStatus::Running);
+    }
+
+    /// Keys and Escape arrive in one go, as from a paired Mac after a stall:
+    /// the screen still shows an empty box, though a list of commands is open.
+    #[gpui::test]
+    fn keys_the_screen_does_not_show_yet_leave_it_running(cx: &mut TestAppContext) {
+        let rig = at_work("put-back-burst", SessionOrigin::Human, cx);
+        for key in [&b"/"[..], b"m", b"o", b"\x1b"] {
+            rig.press(key, cx);
+        }
+        rig.draw(STREAMING_WITH_DRAFT, cx);
+        rig.pass(Duration::from_secs(2), cx);
+        assert_eq!(rig.status_now(cx), SessionStatus::Running);
+    }
+
+    fn put_back_with_nothing_else_typed(rig: &Rig, cx: &mut TestAppContext) {
+        rig.press(b"\x1b", cx);
+        rig.draw(PUT_BACK, cx);
+        rig.has_stopped(cx);
+        assert_eq!(rig.got(), "\x1b", "typed behind the prompt");
+    }
+
+    /// Answer a question of the session's while it works.
+    fn hold_an_answer(rig: &Rig, cx: &mut TestAppContext) {
+        rig.fx.update(cx, |state, _w, cx| {
+            let asked = crate::decisions::validate(&crate::decisions::PostRequest {
+                question: "Which one?".into(),
+                options: vec!["A".into(), "B".into()],
+                assumed: 0,
+                unblocks: Vec::new(),
+                caller_session_id: Some("by-hand".into()),
+            });
+            let now = crate::decisions::now_secs();
+            let mut decisions = state.decisions.borrow_mut();
+            let posted = decisions
+                .book
+                .post("by-hand", "by-hand", asked.expect("valid"), now);
+            let id = posted.expect("posted").id.clone();
+            drop(decisions);
+            state.answer_decision(&id, 1, cx);
+        });
+    }
+
+    /// The stopped session is `response_ready`, which is when a held answer
+    /// goes in. Behind the prompt it would start the stopped work again.
+    #[gpui::test]
+    fn a_held_answer_waits_for_the_prompt_put_back(cx: &mut TestAppContext) {
+        let rig = at_work("put-back-answer", SessionOrigin::Human, cx);
+        hold_an_answer(&rig, cx);
+        put_back_with_nothing_else_typed(&rig, cx);
+        let sweep = |cx: &mut TestAppContext| {
+            rig.fx.update(cx, |state, _w, cx| state.sweep_decisions(cx));
+            rig.pass(Duration::from_millis(500), cx);
+        };
+        sweep(cx);
+        assert_eq!(rig.got(), "\x1b", "typed behind the prompt");
+
+        rig.draw(&with_box(EMPTY, 2), cx);
+        rig.pass(Duration::from_secs(1), cx);
+        sweep(cx);
+        let got = rig.got();
+        assert!(
+            got.contains("→ A: B") && got.ends_with("\x1b[201~\r"),
+            "{got:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn away_waits_for_the_prompt_put_back(cx: &mut TestAppContext) {
+        let rig = at_work("put-back-away", SessionOrigin::Human, cx);
+        rig.fx.update(cx, |state, _w, cx| {
+            state.user_settings.agents = vec![crate::settings::AgentConfig {
+                id: "cc".into(),
+                kind: crate::settings::AgentKind::Claude,
+                display_name: "Claude".into(),
+                path: None,
+                extra_args: Vec::new(),
+                enabled: true,
+            }];
+            state.projects[0].sessions[0].agent_id = Some("cc".into());
+            state.go_away(cx);
+        });
+        put_back_with_nothing_else_typed(&rig, cx);
+        let drain = |cx: &mut TestAppContext| {
+            rig.fx
+                .update(cx, |state, _w, cx| state.drain_away_queue(cx));
+            rig.pass(Duration::from_millis(500), cx);
+        };
+        drain(cx);
+        assert_eq!(rig.got(), "\x1b", "typed behind the prompt");
+        // Asked for only now, with the prompt still there.
+        rig.fx.update(cx, |state, _w, cx| {
+            state.projects[0].sessions[0].remote_control.queued = false;
+            let summary = state.go_away(cx);
+            assert_eq!((summary.sent, summary.queued, summary.held), (0, 0, 1));
+            assert!(state.away_pending());
+        });
+
+        rig.draw(&with_box(EMPTY, 2), cx);
+        rig.pass(Duration::from_secs(1), cx);
+        drain(cx);
+        assert!(rig.got().ends_with("/remote-control\x1b[201~\r"));
+    }
+
+    /// With an agent that draws by itself: a key, the screen that shows what it
+    /// did, and then Escape.
+    #[gpui::test]
+    fn escape_counts_once_the_agent_has_drawn_again(cx: &mut TestAppContext) {
+        let rig = at_work("put-back-drawn", SessionOrigin::Human, cx);
+        std::fs::write(rig.dir.join("work"), working(EMPTY)).expect("a screen");
+        std::fs::write(rig.dir.join("back"), PUT_BACK).expect("a screen");
+        let script = "stty raw -echo; cat work; : > drawn; head -c1 >/dev/null; sleep 0.8; \
+                      cat work; head -c1 >/dev/null; cat back; exec sleep 20";
+        let cwd = rig.dir.clone();
+        rig.fx.update(cx, |state, window, cx| {
+            let view = cx.new(|cx| {
+                TerminalView::new(
+                    window,
+                    cx,
+                    Some(ShellCommand::with_args_env(
+                        "/bin/sh",
+                        vec!["-c".into(), script.into()],
+                        Vec::new(),
+                    )),
+                    Some(cwd),
+                    13.0,
+                    Vec::new(),
+                    InitialFocus::Leave,
+                )
+            });
+            state.projects[0].sessions[0].terminal_view = Some(view);
+        });
+        for _ in 0..500 {
+            if rig.dir.join("drawn").exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        rig.press(b"\x7f", cx);
+        rig.pass(Duration::from_millis(1_800), cx);
+        rig.press(b"\x1b", cx);
+        rig.has_stopped(cx);
+    }
+
+    /// Allele can't read another agent's box. A key pressed there, such as
+    /// Enter to allow a tool, must not hold the answer back for good.
+    #[gpui::test]
+    fn another_agent_gets_its_answer_after_a_key(cx: &mut TestAppContext) {
+        let rig = at_work("held-other", SessionOrigin::Human, cx);
+        rig.fx.update(cx, |state, _w, _cx| {
+            state.user_settings.agents = vec![crate::settings::AgentConfig {
+                id: "oc".into(),
+                kind: crate::settings::AgentKind::Opencode,
+                display_name: "opencode".into(),
+                path: None,
+                extra_args: Vec::new(),
+                enabled: true,
+            }];
+            state.projects[0].sessions[0].agent_id = Some("oc".into());
+        });
+        hold_an_answer(&rig, cx);
+        rig.draw("\x1b[2J\x1b[H┃ Ask anything", cx);
+        rig.press(b"\r", cx);
+        rig.pass(Duration::from_millis(500), cx);
+        assert_eq!(rig.got(), "\r", "it still works");
+        rig.status(SessionStatus::ResponseReady, cx);
+        rig.fx.update(cx, |state, _w, cx| state.sweep_decisions(cx));
+        rig.pass(Duration::from_millis(500), cx);
+        assert!(rig.got().contains("→ A: B"), "{:?}", rig.got());
+    }
+
+    /// The panel says what an answer waits for, and the log says it once when
+    /// Claude's box is nowhere to be seen.
+    #[gpui::test]
+    fn an_answer_held_by_the_box_says_so(cx: &mut TestAppContext) {
+        let rig = at_work("held-why", SessionOrigin::Human, cx);
+        hold_an_answer(&rig, cx);
+        let held = |cx: &mut TestAppContext| {
+            rig.fx.update(cx, |state, _w, cx| {
+                state.sweep_decisions(cx);
+                let decisions = state.decisions.borrow();
+                (
+                    decisions.held_by_box.contains("by-hand"),
+                    decisions.missing_box_logged.contains_key("by-hand"),
+                )
+            })
+        };
+        assert_eq!(held(cx), (false, false), "it works");
+        rig.draw(PUT_BACK, cx);
+        rig.status(SessionStatus::ResponseReady, cx);
+        assert_eq!(held(cx), (true, false), "a draft");
+        rig.draw("\x1b[2J\x1b[H", cx);
+        assert_eq!(held(cx), (true, true), "no box");
+        rig.fx.update(cx, |state, _w, cx| {
+            let session = &state.projects[0].sessions[0];
+            let terminal = Terminal::of(state, session, cx);
+            assert_eq!(newly_missing_box(state, session, terminal), None, "again");
+        });
+        rig.status(SessionStatus::Running, cx);
+        assert!(!held(cx).0, "it works again");
+    }
+
+    /// The rule is about Claude Code's screen, and says nothing of another's.
+    #[gpui::test]
+    fn another_agents_screen_is_not_read_for_it(cx: &mut TestAppContext) {
+        let rig = at_work("put-back-other", SessionOrigin::Human, cx);
+        rig.fx.update(cx, |state, _w, _cx| {
+            state.user_settings.agents = vec![crate::settings::AgentConfig {
+                id: "other".into(),
+                kind: crate::settings::AgentKind::Generic,
+                display_name: "Other".into(),
+                path: None,
+                extra_args: Vec::new(),
+                enabled: true,
+            }];
+            state.projects[0].sessions[0].agent_id = Some("other".into());
+        });
+        rig.press(b"\x1b", cx);
+        rig.draw(PUT_BACK, cx);
+        rig.pass(Duration::from_secs(2), cx);
+        assert_eq!(rig.status_now(cx), SessionStatus::Running);
+    }
+
+    /// The scratch pad pastes without a key being pressed in the terminal.
+    #[gpui::test]
+    fn text_from_the_scratch_pad_is_not_a_prompt_put_back(cx: &mut TestAppContext) {
+        let rig = at_work("put-back-scratch", SessionOrigin::Human, cx);
+        rig.press(b"\x1b", cx);
+        rig.fx.update(cx, |state, _w, cx| {
+            state.active = Some(crate::actions::SessionCursor {
+                project_idx: 0,
+                session_idx: 0,
+            });
+            state.scratch_pad_send("from the pad".into(), Vec::new(), cx);
+        });
+        cx.run_until_parked();
+        rig.draw(STREAMING_WITH_DRAFT, cx);
+        rig.pass(Duration::from_secs(2), cx);
+        assert_eq!(rig.status_now(cx), SessionStatus::Running);
+    }
+
+    /// Another turn that starts at once, with the prompt still in the box, is
+    /// not ended by the Escape before it.
+    #[gpui::test]
+    fn a_turn_that_starts_after_it_is_left_alone(cx: &mut TestAppContext) {
+        let rig = at_work("put-back-next", SessionOrigin::Human, cx);
+        rig.press(b"\x1b", cx);
+        rig.draw(PUT_BACK, cx);
+        rig.has_stopped(cx);
+        rig.status(SessionStatus::Running, cx);
+        rig.pass(Duration::from_secs(1), cx);
+        assert_eq!(rig.status_now(cx), SessionStatus::Running);
     }
 
     /// The scratch pad types without a key being pressed in the terminal, so

@@ -19,6 +19,10 @@
 //!  "content":[{"type":"text","text":"[Request interrupted by user]"}]}}
 //! ```
 //!
+//! One interruption is not even there: Escape before Claude has shown anything
+//! of its answer puts the prompt back in the input box and writes nothing
+//! (DEV-1851). [`stop_put_back`] tells that one from the screen.
+//!
 //! `transcript::TranscriptTailer` cannot serve this: there is exactly one and
 //! it follows the *active* session for the rich view, so it sees nothing in a
 //! background session — which is every dispatched session, and the whole
@@ -28,7 +32,7 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::PathBuf;
 
-use gpui::{AsyncApp, WeakEntity};
+use gpui::{App, AsyncApp, WeakEntity};
 
 use crate::app_state::AppState;
 use crate::session::SessionStatus;
@@ -131,7 +135,10 @@ pub(crate) async fn poll_once(
     this: &WeakEntity<AppState>,
     cx: &mut AsyncApp,
 ) {
-    let Ok(running) = this.update(cx, |state: &mut AppState, _cx| {
+    let Ok(running) = this.update(cx, |state: &mut AppState, cx| {
+        if stop_put_back(state, cx) {
+            cx.notify();
+        }
         state
             .projects
             .iter()
@@ -170,6 +177,34 @@ pub(crate) async fn poll_once(
         stop(state, &interrupted);
         cx.notify();
     });
+}
+
+/// Move sessions whose prompt an Escape put back in the input box out of
+/// `Running`. True when there was one.
+///
+/// Looks and acts in one go, so no hook event can start a turn in between.
+/// Asked of every session: the hook that says a turn started can be read after
+/// the Escape that ended it.
+fn stop_put_back(state: &mut AppState, cx: &App) -> bool {
+    let mut put_back = Vec::new();
+    for session in state.projects.iter().flat_map(|p| &p.sessions) {
+        if !crate::dispatch::manage::runs_claude(state, session) {
+            continue;
+        }
+        let view = session.terminal_view.as_ref();
+        let Some(terminal) = view.and_then(|v| v.read(cx).pty()) else {
+            continue;
+        };
+        if terminal.prompt_put_back() && session.status == SessionStatus::Running {
+            terminal.forget_put_back();
+            put_back.push(session.id.clone());
+        }
+    }
+    if put_back.is_empty() {
+        return false;
+    }
+    stop(state, &put_back);
+    true
 }
 
 /// Move the interrupted sessions out of `Running`, and tell paired Macs.
