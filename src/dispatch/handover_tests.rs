@@ -261,23 +261,35 @@ fn it_holds_across_windows(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn after_the_archive_it_is_still_once(cx: &mut TestAppContext) {
-    let fx = window("alpha", vec![session("old", 1)], cx);
-    ask(&fx, &request(Some("old")), "new", cx).unwrap();
-    // Discarded while the new one is still starting.
-    fx.update(cx, |state, window, cx| {
-        let cursor = SessionCursor {
-            project_idx: 0,
-            session_idx: 0,
-        };
-        state.remove_session(cursor, window, cx);
-    });
-    arrive(&fx, "new", cx);
-    let fx = restarted(&fx, cx);
-    fx.update(cx, |state, _, _| {
-        let to = state.projects[0].archives[0].handover.to.as_ref();
-        assert_eq!(to.unwrap().session_id, "new", "goes back with a restore");
-    });
-    assert_eq!(helper(&fx, "old", cx), Err(ErrorCode::AlreadyHandedOver));
+    for new_is_there in [false, true] {
+        let fx = window("alpha", vec![session("old", 1)], cx);
+        ask(&fx, &request(Some("old")), "new", cx).unwrap();
+        if new_is_there {
+            arrive(&fx, "new", cx);
+        }
+        fx.update(cx, |state, window, cx| {
+            let cursor = SessionCursor {
+                project_idx: 0,
+                session_idx: 0,
+            };
+            state.remove_session(cursor, window, cx);
+        });
+        if !new_is_there {
+            arrive(&fx, "new", cx);
+        }
+        // Only the archive says it now.
+        fx.update(cx, |state, _, _| state.projects[0].sessions.clear());
+        let fx = restarted(&fx, cx);
+        fx.update(cx, |state, _, _| {
+            let to = state.projects[0].archives[0].handover.to.as_ref();
+            assert_eq!(to.unwrap().session_id, "new", "goes back with a restore");
+        });
+        assert_eq!(helper(&fx, "old", cx), Err(ErrorCode::AlreadyHandedOver));
+        fx.window
+            .update(cx, |_, window, _| window.remove_window())
+            .unwrap();
+        cx.run_until_parked();
+    }
 }
 
 #[gpui::test]
