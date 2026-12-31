@@ -216,7 +216,7 @@ pub enum Reply {
     /// `sessions_status` after `hello`. An archived session is answered with
     /// `state: archived` rather than `session_not_found`.
     Status {
-        session: SessionEntry,
+        session: Box<SessionEntry>,
     },
     /// `sessions_prompt` delivered, and Allele saw the session start on it.
     Prompted {
