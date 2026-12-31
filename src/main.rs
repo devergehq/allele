@@ -439,6 +439,9 @@ impl AppState {
                 });
             }
             session.resolve_permission_prompt(allow);
+            // No hook does it: after Allow the next one finds the status
+            // unchanged, and after Deny none comes (DEV-2255).
+            self.sync_permission_card(cursor, cx);
         }
         cx.notify();
     }

@@ -1038,11 +1038,7 @@ impl AppState {
         }
 
         if let Some(cursor) = matched_cursor {
-            if let Some(view) = self.rich_view_at(cursor) {
-                view.update(cx, |rv, cx| {
-                    rv.clear_permission_request(cx);
-                });
-            }
+            self.sync_permission_card(cursor, cx);
             cx.notify();
         }
     }

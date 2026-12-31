@@ -489,7 +489,7 @@ impl AppState {
     /// Show the Allow / Reject card in the conversation on screen while its
     /// session is blocked on a permission prompt, and only then. A question
     /// menu and a plan are in the side panel's "Needs you" (DEV-1991).
-    fn sync_permission_card(
+    pub(crate) fn sync_permission_card(
         &mut self,
         cursor: crate::actions::SessionCursor,
         cx: &mut Context<Self>,
@@ -994,9 +994,37 @@ mod permission_card_tests {
     #[gpui::test]
     fn a_permission_prompt_still_is(cx: &mut TestAppContext) {
         let fx = on_screen(cx);
-        let (before, _, status) = asked(&fx, Some("Bash"), NEEDS, cx);
+        let (before, after, status) = asked(&fx, Some("Bash"), NEEDS, cx);
         assert!(before);
         assert_eq!(status, SessionStatus::Running, "Allow was taken");
+        assert!(!after, "the card goes with the answer (DEV-2255)");
+        let (again, _, _) = asked(&fx, Some("Bash"), NEEDS, cx);
+        assert!(again, "the next prompt has a card of its own");
+    }
+
+    /// Claude Code fires no hook after a denial, so nothing later would take
+    /// the card away (DEV-2255).
+    #[gpui::test]
+    fn the_card_goes_with_a_reject(cx: &mut TestAppContext) {
+        let fx = on_screen(cx);
+        fx.update(cx, |state, _w, cx| {
+            let session = &mut state.projects[0].sessions[0];
+            session.status = SessionStatus::AwaitingInput;
+            session.attention_context = Some(crate::session::AttentionContext {
+                kind: crate::session::AttentionKind::Permission,
+                tool_name: Some("Bash".into()),
+                tool_input_summary: None,
+                message: None,
+                request: None,
+                menu: None,
+                prompt_id: crate::session::next_prompt_id(),
+            });
+            state.sync_permission_card(AT, cx);
+            let view = state.rich_view_at(AT).unwrap();
+            assert!(view.read(cx).shows_permission_card());
+            state.answer_permission(AT, false, cx);
+            assert!(!view.read(cx).shows_permission_card());
+        });
     }
 
     /// The status stays the same, so nothing else would take the card away.
