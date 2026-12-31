@@ -519,6 +519,10 @@ fn a_slow_folder_does_not_hide_an_agent_that_ends(cx: &mut TestAppContext) {
             assert_eq!(*code, ErrorCode::PromptDeliveryUnconfirmed);
             assert!(message.contains("still being made"), "{message}");
             assert!(!message.contains("alive"), "{message}");
+            assert!(
+                message.contains("session_not_found until then"),
+                "{message}"
+            );
         }
         arrive(&fx, "new", cx);
         fx.update(cx, |state, _, _| {
@@ -592,6 +596,30 @@ fn a_restore_meanwhile_keeps_the_handover(cx: &mut TestAppContext) {
         let old = state.projects[0].sessions.last().unwrap();
         assert_eq!(old.handover.to.as_ref().unwrap().session_id, "new");
     });
+}
+
+/// Its work went on to a third one, so the old one doesn't get it back.
+#[gpui::test]
+fn one_that_handed_over_itself_is_not_undone(cx: &mut TestAppContext) {
+    for third_is_there in [false, true] {
+        let fx = window("alpha", vec![session("old", 0)], cx);
+        hand_over(&fx, "old", "new", cx);
+        ask(&fx, &request(Some("new")), "third", cx).unwrap();
+        if third_is_there {
+            arrive(&fx, "third", cx);
+        }
+        fx.update(cx, |state, window, cx| {
+            state.projects[0].sessions[1].status = SessionStatus::Done;
+            assert!(!undo(state, "new", window, cx), "{third_is_there}");
+            assert_eq!(state.projects[0].sessions[1].id, "new", "still there");
+        });
+        let again = ask(&fx, &request(Some("old")), "twin", cx);
+        assert_eq!(code(again), ErrorCode::AlreadyHandedOver);
+        fx.window
+            .update(cx, |_, window, _| window.remove_window())
+            .unwrap();
+        cx.run_until_parked();
+    }
 }
 
 /// Undone while the old one is in the archive: it can hand over once it's back.

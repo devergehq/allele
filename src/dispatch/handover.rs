@@ -121,8 +121,8 @@ async fn finish(
     let message = format!(
         "\u{201c}{}\u{201d} (session_id {}) has your work, but its folder is still being made after \
          {}s. Don't hand over again: Allele starts it when the folder is ready. If that fails, or \
-         its agent ends at once, the handover is undone and you can. allele_sessions_status says \
-         how it stands",
+         its agent ends at once, the handover is undone and you can. \
+         allele_sessions_status answers session_not_found until then, which is no failure",
         started.name,
         started.session_id,
         FOLDER_LIMIT.as_secs()
@@ -291,7 +291,7 @@ pub(crate) fn landed(state: &mut AppState, session: &mut Session, cx: &mut Conte
 
 /// The new session's agent ended before it took its prompt, so nobody has the
 /// work: put the session away and let the old one try again. Not when somebody
-/// has started it again meanwhile. `true` when it was undone.
+/// has started it again meanwhile, or when it has handed over itself. `true` when it was undone.
 fn undo(state: &mut AppState, new: &str, window: &mut Window, cx: &mut Context<AppState>) -> bool {
     let found = state.projects.iter().enumerate().find_map(|(p_idx, p)| {
         let session_idx = p.sessions.iter().position(|s| s.id == new)?;
@@ -300,11 +300,18 @@ fn undo(state: &mut AppState, new: &str, window: &mut Window, cx: &mut Context<A
     let Some((project_idx, session_idx)) = found else {
         return false;
     };
-    let session = &mut state.projects[project_idx].sessions[session_idx];
-    if session.status != SessionStatus::Done {
+    if state.projects[project_idx].sessions[session_idx].status != SessionStatus::Done {
+        return false;
+    }
+    // Its work went on to another: freeing the old one would make two of it.
+    let others = crate::open_windows::others(cx);
+    let mut states = vec![&*state];
+    states.extend(others.iter().map(|o| o.read(cx)));
+    if successor(&states, new).is_some() {
         return false;
     }
     // Restored from the archive later, it is a session like any other.
+    let session = &mut state.projects[project_idx].sessions[session_idx];
     session.handover.from = None;
     everywhere(state, cx, |state| {
         let mut changed = false;
