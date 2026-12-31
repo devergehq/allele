@@ -13,6 +13,8 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+## [0.33.0] - 2027-01-01
+
 ### Added
 - **Suspend and resume a session on another Mac** (DEV-2205). Its row has a Suspend button
   next to Discard, and opening a suspended one starts it again on that Mac. It works for
@@ -1210,7 +1212,8 @@ merge batch. Core proof-of-concept complete and runnable.
   browser with merge/delete actions.
 - Per-session drawer terminal panel and auto-naming of sessions from the first prompt.
 
-[Unreleased]: https://github.com/devergehq/allele/compare/v0.32.0...HEAD
+[Unreleased]: https://github.com/devergehq/allele/compare/v0.33.0...HEAD
+[0.33.0]: https://github.com/devergehq/allele/compare/v0.32.0...v0.33.0
 [0.32.0]: https://github.com/devergehq/allele/compare/v0.31.0...v0.32.0
 [0.31.0]: https://github.com/devergehq/allele/compare/v0.30.0...v0.31.0
 [0.30.0]: https://github.com/devergehq/allele/compare/v0.29.0...v0.30.0
