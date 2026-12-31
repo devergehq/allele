@@ -47,6 +47,9 @@ pub enum InputBox {
 /// Columns the `❯` and the space after it take.
 const TEXT_START: usize = 2;
 
+/// The shapes Claude Code's spinner goes through.
+const SPINNER: &str = "·✢✳✶✻✽*";
+
 /// Read the box off `term`'s live screen, wherever the view is scrolled to.
 pub fn read<T>(term: &Term<T>) -> InputBox {
     let grid = term.grid();
@@ -128,6 +131,22 @@ pub fn suggestion<T>(term: &Term<T>) -> Option<String> {
     offered.then(|| text.to_string())
 }
 
+/// Whether Claude Code's spinner is on screen: `✻ Pondering… (4s · thinking)`.
+///
+/// It says that a turn runs. **Its absence says nothing**: it goes while an
+/// answer streams in, and scrolls out of view. A finished turn leaves
+/// `✻ Cooked for 4s` there, without the dots.
+pub fn shows_spinner<T>(term: &Term<T>) -> bool {
+    let grid = term.grid();
+    (0..grid.screen_lines() as i32).any(|line| {
+        let row = &grid[Line(line)];
+        let mut text = (0..grid.columns()).map(|c| row[Column(c)].c);
+        text.next().is_some_and(|c| SPINNER.contains(c))
+            && text.next() == Some(' ')
+            && text.any(|c| c == '…')
+    })
+}
+
 /// Whether a rule carries Claude's `↑ 5 more`: rows of the box above the ones
 /// in view.
 fn says_more_above(rule: &str) -> bool {
@@ -154,6 +173,25 @@ pub(crate) mod screens {
         )
     }
 
+    /// The same while Claude thinks: its spinner is above the box.
+    pub(crate) fn working(rows: &[&str]) -> String {
+        let column = rows[0].chars().count().max(2);
+        with_box(rows, column).replace("⏺ ok", "✻ Pondering… (4s · thinking)")
+    }
+
+    pub(crate) const EMPTY: &[&str] = &["❯ "];
+    /// After Escape: the prompt is unsent text again. Shortened from 2.1.358.
+    pub(crate) const PUT_BACK: &str = "\x1b[2J\x1b[H\r\n\
+        ────────────────────────────────────────\r\n❯ think hard\r\n\
+        ────────────────────────────────────────\r\n  auto mode on (shift+tab to cycle)\
+        \x1b[?25h\x1b[3;13H";
+    /// Claude writes its answer while a draft is in the box: no spinner, and
+    /// no "esc to interrupt" either. Shortened from 2.1.358.
+    pub(crate) const STREAMING_WITH_DRAFT: &str = "\x1b[2J\x1b[H⏺ 2^61 + 5 is not\r\n\
+        ────────────────────────────────────────\r\n❯ /mo\r\n\
+        ────────────────────────────────────────\r\n  auto mode on (shift+tab to cycle)\
+        \x1b[?25h\x1b[3;6H";
+
     pub(crate) const SUGGESTION: &str = "❯ \x1b[2myes, fix it and add tests\x1b[0m";
     pub(crate) const PLACEHOLDER: &str = "❯ \x1b[2mTry \"fix the tests\"\x1b[0m";
 }
@@ -161,7 +199,7 @@ pub(crate) mod screens {
 #[cfg(test)]
 mod tests {
     use super::screens::{with_box, PLACEHOLDER, SUGGESTION};
-    use super::{read, suggestion, InputBox};
+    use super::{read, shows_spinner, suggestion, InputBox};
     use alacritty_terminal::event::VoidListener;
     use alacritty_terminal::grid::Scroll;
     use alacritty_terminal::term::test::TermSize;
@@ -280,6 +318,18 @@ mod tests {
         // Another label on a rule says nothing about a draft.
         assert_eq!(scrolled(" Bash command ", "  ls"), InputBox::NotFound);
         assert_eq!(scrolled(" ↑ more ", "  ls"), InputBox::NotFound);
+    }
+
+    #[test]
+    fn only_a_running_turn_shows_a_spinner() {
+        let spins = |row: &str| shows_spinner(&term(&format!("⏺ ok\r\n{row}\r\n")));
+        for shape in super::SPINNER.chars() {
+            assert!(spins(&format!("{shape} Pondering…")), "{shape}");
+        }
+        assert!(spins("✢ Pondering… (running UserPromptSubmit hook · 0s)"));
+        assert!(!spins("✻ Cooked for 4s · done 5:28 pm"));
+        assert!(!spins("  · one of three points…"), "an answer is indented");
+        assert!(!spins("❯ · Pondering…"), "a prompt");
     }
 
     #[test]

@@ -56,7 +56,7 @@ pub(super) fn last_lines(
 /// Press Escape — stop whatever the agent is currently doing.
 pub(crate) fn interrupt(state: &AppState, session_id: &str, cx: &Context<AppState>) -> bool {
     with_terminal(state, session_id, cx, |t| {
-        t.write(INTERRUPT);
+        t.write_interrupt(INTERRUPT);
     })
 }
 

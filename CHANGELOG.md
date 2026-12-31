@@ -13,6 +13,13 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+### Fixed
+- **A session you interrupt before Claude has answered anything no longer stays "working"**
+  (DEV-1851). Claude Code then puts your prompt back in its input box and tells nobody, so the
+  light kept pulsing, here and on a paired Mac, and the Mac stayed awake. It now stops within
+  about a second, whether you press Escape or use Interrupt. The prompt that came back still
+  counts as unsent text, so no agent types over it.
+
 ## [0.31.0] - 2026-12-31
 
 ### Added

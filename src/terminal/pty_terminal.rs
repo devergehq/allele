@@ -9,8 +9,10 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 use tracing::warn;
+
+use super::put_back::PutBack;
 
 /// Grace window between SIGTERM and SIGKILL when tearing down a PTY's
 /// child process group on drop. Short enough that a UI "close tab" feels
@@ -122,6 +124,8 @@ pub struct PtyTerminal {
     bytes_written: std::sync::atomic::AtomicUsize,
     /// When a person last typed here, from any keyboard; see `write_typed`.
     typed: Arc<Mutex<Option<Typed>>>,
+    /// Whether an Escape put the prompt back in Claude Code's input box.
+    put_back: Arc<PutBack>,
     /// Title set by terminal apps via OSC sequences.
     pub title: Option<String>,
     /// Pid of the process alacritty forked, captured at spawn. `None` on
@@ -389,6 +393,7 @@ impl PtyTerminal {
             bell_pending: false,
             bytes_written: std::sync::atomic::AtomicUsize::new(0),
             typed: Arc::default(),
+            put_back: Arc::default(),
             title: None,
             child_pid,
             master,
@@ -426,9 +431,15 @@ impl PtyTerminal {
     pub fn mirror_handle(&self) -> crate::terminal::mirror::SharedTerm<JsonEventListener> {
         let pty = self.pty_tx.0.clone();
         let typed = Arc::clone(&self.typed);
+        let put_back = Arc::clone(&self.put_back);
+        // Weak, as the mirror's own handle is.
+        let term = Arc::downgrade(&self.term);
         crate::terminal::mirror::SharedTerm::new(&self.term, Some(SCROLLBACK_LINES)).with_input(
             Box::new(move |bytes: &[u8]| {
                 stamp(&typed, bytes == b"\r");
+                if let Some(term) = term.upgrade() {
+                    put_back.note_input(&term.lock(), bytes, Instant::now());
+                }
                 pty.send(Msg::Input(bytes.to_vec().into())).is_ok()
             }),
         )
@@ -446,13 +457,38 @@ impl PtyTerminal {
     /// (DEV-1805). Mouse reports and what Allele types itself are not this.
     pub fn write_typed(&self, input: &[u8]) {
         stamp(&self.typed, input == b"\r");
+        self.note_input(input);
         self.write(input);
+    }
+
+    /// Write the key that stops a turn, for Allele itself. Not a person's
+    /// typing, but its effect is watched for all the same (DEV-1851).
+    pub fn write_interrupt(&self, key: &[u8]) {
+        self.note_input(key);
+        self.write(key);
+    }
+
+    fn note_input(&self, input: &[u8]) {
+        self.put_back
+            .note_input(&self.term.lock(), input, Instant::now());
+    }
+
+    /// Whether an Escape put the prompt back in the input box, so that no
+    /// turn runs and nothing else will say so.
+    pub fn prompt_put_back(&self) -> bool {
+        self.put_back.seen(&self.term.lock(), Instant::now())
+    }
+
+    /// Whoever asked [`Self::prompt_put_back`] has acted on it.
+    pub fn forget_put_back(&self) {
+        self.put_back.forget();
     }
 
     /// A person's text is on its way in by another path, which presses Enter
     /// itself (the scratch pad).
     pub fn note_sent(&self) {
         stamp(&self.typed, true);
+        self.note_input(b"\r");
     }
 
     /// What a person last typed into this terminal, here or from a paired Mac.

@@ -1318,7 +1318,9 @@ mod prompt_tests {
     use crate::dispatch::server::spawn_listener_with;
     use crate::dispatch::spawn_control_loop;
     use crate::session::{AttentionContext, AttentionKind, Session, SessionOrigin, SessionStatus};
-    use crate::terminal::input_box::screens::{with_box, PLACEHOLDER};
+    use crate::terminal::input_box::screens::{
+        with_box, working, EMPTY, PLACEHOLDER, PUT_BACK, STREAMING_WITH_DRAFT,
+    };
     use crate::terminal::{InitialFocus, ShellCommand, TerminalView};
     use alacritty_terminal::vte::ansi::{Processor, StdSyncHandler};
     use gpui::{AppContext as _, TestAppContext};
@@ -2023,6 +2025,178 @@ mod prompt_tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         panic!("nothing was pressed");
+    }
+
+    /// Claude at work on a prompt, in a session that `origin` started, with
+    /// the poll running that moves a stopped session out of `running`.
+    fn at_work(name: &str, origin: SessionOrigin, cx: &mut TestAppContext) -> Rig {
+        let rig = Rig::new(name, cx);
+        rig.draw(&working(EMPTY), cx);
+        rig.status(SessionStatus::Running, cx);
+        rig.fx.update(cx, |state, _w, cx| {
+            state.projects[0].sessions[0].origin = origin;
+            state.publish_status_feed();
+            cx.spawn(async move |this, cx| {
+                let mut watcher = crate::interrupted::InterruptWatcher::default();
+                loop {
+                    let tick = Duration::from_millis(250);
+                    cx.background_executor().timer(tick).await;
+                    crate::interrupted::poll_once(&mut watcher, &this, cx).await;
+                }
+            })
+            .detach();
+        });
+        rig
+    }
+
+    impl Rig {
+        /// Let `time` pass, on the app's clock and on the real one.
+        fn pass(&self, time: Duration, cx: &mut TestAppContext) {
+            let step = Duration::from_millis(50);
+            for _ in 0..time.as_millis() / step.as_millis() {
+                std::thread::sleep(step);
+                cx.executor().advance_clock(step);
+                cx.run_until_parked();
+            }
+        }
+
+        fn status_now(&self, cx: &mut TestAppContext) -> SessionStatus {
+            self.fx
+                .update(cx, |state, _w, _cx| state.projects[0].sessions[0].status)
+        }
+
+        /// The turn has ended everywhere: here, on a paired Mac, for sleep.
+        fn has_stopped(&self, cx: &mut TestAppContext) {
+            self.pass(Duration::from_secs(2), cx);
+            assert_eq!(self.status_now(cx), SessionStatus::ResponseReady);
+            self.fx.update(cx, |state, _w, _cx| {
+                let paired = state.status_feed.subscribe().snapshot.sessions;
+                let ready = crate::status_feed::model::FeedStatus::ResponseReady;
+                assert_eq!(paired[0].status, ready);
+                state.user_settings.keep_awake_while_working = true;
+                assert!(!state.wants_keep_awake(), "the Mac may sleep");
+            });
+        }
+
+        fn press(&self, bytes: &[u8], cx: &mut TestAppContext) {
+            self.fx.update(cx, |state, _w, cx| {
+                let view = state.projects[0].sessions[0].terminal_view.clone();
+                let view = view.expect("a terminal");
+                view.read(cx).pty().expect("a PTY").write_typed(bytes);
+            });
+        }
+    }
+
+    /// DEV-1851: Claude had shown nothing yet, so it puts the prompt back and
+    /// tells nobody. An agent interrupts through `sessions_interrupt`, and so
+    /// does the right-click menu on a paired Mac.
+    #[gpui::test]
+    fn an_interrupt_that_puts_the_prompt_back_ends_the_turn(cx: &mut TestAppContext) {
+        for (by, origin) in [
+            (
+                AskedBy::Agent,
+                SessionOrigin::Dispatched {
+                    by_session_id: "lead".into(),
+                    by_label: "Lead".into(),
+                    depth: 1,
+                    chain: Vec::new(),
+                },
+            ),
+            (AskedBy::Person, SessionOrigin::Human),
+        ] {
+            let rig = at_work("put-back-interrupt", origin, cx);
+            rig.fx.update(cx, |_state, _w, cx| {
+                cx.spawn(async move |this, cx| {
+                    interrupt("by-hand".into(), Some(by), &this, cx).await
+                })
+                .detach();
+            });
+            cx.run_until_parked();
+            rig.draw(PUT_BACK, cx);
+            rig.has_stopped(cx);
+            assert_eq!(rig.got(), "\x1b");
+
+            // The prompt that came back is still unsent text.
+            match rig.prompt(cx) {
+                Response::Error { code, message } => {
+                    assert_eq!(code, ErrorCode::SessionBusy);
+                    assert!(message.contains("unsent text"), "{message}");
+                }
+                other => panic!("typed over the prompt: {other:?}"),
+            }
+            assert_eq!(rig.got(), "\x1b", "something was typed");
+        }
+    }
+
+    #[gpui::test]
+    fn escape_typed_here_ends_the_turn_too(cx: &mut TestAppContext) {
+        let rig = at_work("put-back-typed", SessionOrigin::Human, cx);
+        rig.press(b"\x1b", cx);
+        rig.draw(PUT_BACK, cx);
+        rig.has_stopped(cx);
+    }
+
+    #[gpui::test]
+    fn escape_typed_on_a_paired_mac_ends_the_turn_too(cx: &mut TestAppContext) {
+        let rig = at_work("put-back-paired", SessionOrigin::Human, cx);
+        rig.fx.update(cx, |state, _w, cx| {
+            let mirror = crate::dispatch::pty::mirror_of(state, "by-hand", cx).expect("a mirror");
+            assert!(mirror.write_input(b"\x1b"));
+        });
+        rig.draw(PUT_BACK, cx);
+        rig.has_stopped(cx);
+    }
+
+    /// Escape right after Enter: the hook that says the turn started is read
+    /// when the turn is already over.
+    #[gpui::test]
+    fn a_start_reported_after_the_escape_does_not_stick(cx: &mut TestAppContext) {
+        let rig = at_work("put-back-late", SessionOrigin::Human, cx);
+        rig.status(SessionStatus::ResponseReady, cx);
+        rig.press(b"\x1b", cx);
+        rig.draw(PUT_BACK, cx);
+        rig.pass(Duration::from_millis(1500), cx);
+        rig.status(SessionStatus::Running, cx);
+        rig.has_stopped(cx);
+    }
+
+    /// Escape closed the list of commands. Claude writes on, and its screen
+    /// shows neither a spinner nor "esc to interrupt".
+    #[gpui::test]
+    fn an_escape_that_stopped_nothing_leaves_it_running(cx: &mut TestAppContext) {
+        let rig = at_work("put-back-not", SessionOrigin::Human, cx);
+        rig.draw(&working(&["❯ /mo"]), cx);
+        rig.press(b"\x1b", cx);
+        rig.draw(STREAMING_WITH_DRAFT, cx);
+        rig.pass(Duration::from_secs(2), cx);
+        assert_eq!(rig.status_now(cx), SessionStatus::Running);
+    }
+
+    /// The scratch pad pastes without a key being pressed in the terminal.
+    #[gpui::test]
+    fn text_from_the_scratch_pad_is_not_a_prompt_put_back(cx: &mut TestAppContext) {
+        let rig = at_work("put-back-scratch", SessionOrigin::Human, cx);
+        rig.press(b"\x1b", cx);
+        rig.fx.update(cx, |state, _w, cx| {
+            let view = state.projects[0].sessions[0].terminal_view.clone();
+            view.unwrap().read(cx).pty().unwrap().note_sent();
+        });
+        rig.draw(STREAMING_WITH_DRAFT, cx);
+        rig.pass(Duration::from_secs(2), cx);
+        assert_eq!(rig.status_now(cx), SessionStatus::Running);
+    }
+
+    /// Another turn that starts at once, with the prompt still in the box, is
+    /// not ended by the Escape before it.
+    #[gpui::test]
+    fn a_turn_that_starts_after_it_is_left_alone(cx: &mut TestAppContext) {
+        let rig = at_work("put-back-next", SessionOrigin::Human, cx);
+        rig.press(b"\x1b", cx);
+        rig.draw(PUT_BACK, cx);
+        rig.has_stopped(cx);
+        rig.status(SessionStatus::Running, cx);
+        rig.pass(Duration::from_secs(1), cx);
+        assert_eq!(rig.status_now(cx), SessionStatus::Running);
     }
 
     /// The scratch pad types without a key being pressed in the terminal, so

@@ -615,6 +615,14 @@ golden JSON fixtures that must round-trip (DEV-1254). `state.json` and
   unsent until an Enter is followed at once by a new turn. `PtyTerminal::write_typed`
   records typing, from this Mac and from a paired one; a new way for a person
   to type must use it.
+- **An interrupt that nothing reports is read off the screen too (DEV-1851).**
+  Escape before Claude has shown any answer puts the prompt back in the box,
+  with no hook and no transcript line. `terminal::put_back` notes each Escape
+  that goes into an empty box, on every route (typed, a paired Mac,
+  `dispatch::pty::interrupt`), and `interrupted::poll_once` ends the turn once
+  text that nobody typed has stood there for half a second. A draft without a
+  spinner proves nothing: a streaming answer looks the same. In doubt the
+  session stays `running`.
 - **The paste and its Enter are one write for Claude Code (DEV-1805).** A key or
   a dialog cannot come between them. Other agents keep the gap in
   `pty::deliver`, because one write was not tested with them.

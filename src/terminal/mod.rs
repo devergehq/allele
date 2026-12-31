@@ -7,6 +7,7 @@ pub(crate) mod last_lines;
 pub mod mirror;
 pub mod path_decor;
 pub mod pty_terminal;
+mod put_back;
 pub(crate) mod question_menu;
 mod terminal_view;
 
