@@ -9,8 +9,10 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 use tracing::warn;
+
+use super::put_back::PutBack;
 
 /// Grace window between SIGTERM and SIGKILL when tearing down a PTY's
 /// child process group on drop. Short enough that a UI "close tab" feels
@@ -94,16 +96,21 @@ impl From<TermSize> for WindowSize {
 #[derive(Clone)]
 pub struct JsonEventListener {
     tx: Sender<AlacEvent>,
+    put_back: Arc<PutBack>,
 }
 
 impl JsonEventListener {
-    pub fn new(tx: Sender<AlacEvent>) -> Self {
-        Self { tx }
+    fn new(tx: Sender<AlacEvent>, put_back: Arc<PutBack>) -> Self {
+        Self { tx, put_back }
     }
 }
 
 impl EventListener for JsonEventListener {
     fn send_event(&self, event: AlacEvent) {
+        // Sent for each piece of output, once it is on the screen.
+        if matches!(event, AlacEvent::Wakeup) {
+            self.put_back.note_output(Instant::now());
+        }
         let _ = self.tx.send(event);
     }
 }
@@ -122,6 +129,8 @@ pub struct PtyTerminal {
     bytes_written: std::sync::atomic::AtomicUsize,
     /// When a person last typed here, from any keyboard; see `write_typed`.
     typed: Arc<Mutex<Option<Typed>>>,
+    /// Whether an Escape put the prompt back in Claude Code's input box.
+    put_back: Arc<PutBack>,
     /// Title set by terminal apps via OSC sequences.
     pub title: Option<String>,
     /// Pid of the process alacritty forked, captured at spawn. `None` on
@@ -314,7 +323,8 @@ impl PtyTerminal {
         extra_env: Vec<(String, String)>,
     ) -> anyhow::Result<Self> {
         let (events_tx, events_rx) = flume::unbounded();
-        let listener = JsonEventListener::new(events_tx);
+        let put_back = Arc::new(PutBack::default());
+        let listener = JsonEventListener::new(events_tx, Arc::clone(&put_back));
 
         // Configure the terminal
         let term_config = TermConfig {
@@ -389,6 +399,7 @@ impl PtyTerminal {
             bell_pending: false,
             bytes_written: std::sync::atomic::AtomicUsize::new(0),
             typed: Arc::default(),
+            put_back,
             title: None,
             child_pid,
             master,
@@ -426,16 +437,24 @@ impl PtyTerminal {
     pub fn mirror_handle(&self) -> crate::terminal::mirror::SharedTerm<JsonEventListener> {
         let pty = self.pty_tx.0.clone();
         let typed = Arc::clone(&self.typed);
+        let put_back = Arc::clone(&self.put_back);
+        // Weak, as the mirror's own handle is.
+        let term = Arc::downgrade(&self.term);
         crate::terminal::mirror::SharedTerm::new(&self.term, Some(SCROLLBACK_LINES)).with_input(
             Box::new(move |bytes: &[u8]| {
                 stamp(&typed, bytes == b"\r");
+                if let Some(term) = term.upgrade() {
+                    put_back.note_input(&term, bytes, Instant::now());
+                }
                 pty.send(Msg::Input(bytes.to_vec().into())).is_ok()
             }),
         )
     }
 
-    /// Write input bytes to the PTY
+    /// Write input bytes to the PTY. Whoever they come from, they can change
+    /// what is in the agent's input box, so [`PutBack`] hears of all of them.
     pub fn write(&self, input: &[u8]) {
+        self.put_back.note_input(&self.term, input, Instant::now());
         self.bytes_written
             .fetch_add(input.len(), std::sync::atomic::Ordering::Relaxed);
         let _ = self.pty_tx.0.send(Msg::Input(input.to_vec().into()));
@@ -447,6 +466,23 @@ impl PtyTerminal {
     pub fn write_typed(&self, input: &[u8]) {
         stamp(&self.typed, input == b"\r");
         self.write(input);
+    }
+
+    /// Whether an Escape put the prompt back in the input box, so that no
+    /// turn runs and nothing else will say so.
+    pub fn prompt_put_back(&self) -> bool {
+        self.put_back.seen(&self.term, Instant::now())
+    }
+
+    /// Say that the agent drew something, for tests that draw by themselves.
+    #[cfg(test)]
+    pub fn note_output(&self) {
+        self.put_back.note_output(Instant::now());
+    }
+
+    /// Whoever asked [`Self::prompt_put_back`] has acted on it.
+    pub fn forget_put_back(&self) {
+        self.put_back.forget();
     }
 
     /// A person's text is on its way in by another path, which presses Enter

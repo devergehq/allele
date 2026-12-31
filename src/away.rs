@@ -37,6 +37,8 @@ pub(crate) enum Decision {
     Send,
     /// A live Claude session that is not safe to type into yet.
     Queue,
+    /// The same, and all it waits for is an empty input box.
+    QueueForBox,
     /// Already delivered to this agent process.
     AlreadySent,
     /// Not a Claude session: another agent, or a plain shell.
@@ -92,6 +94,8 @@ pub(crate) fn decide(
 pub(crate) struct Summary {
     pub sent: usize,
     pub queued: usize,
+    /// Waiting for an empty input box.
+    pub held: usize,
     pub already: usize,
     pub skipped: usize,
 }
@@ -101,6 +105,7 @@ impl Summary {
         match d {
             Decision::Send => self.sent += 1,
             Decision::Queue => self.queued += 1,
+            Decision::QueueForBox => self.held += 1,
             Decision::AlreadySent => self.already += 1,
             Decision::NotClaude | Decision::NotLive => self.skipped += 1,
         }
@@ -109,7 +114,7 @@ impl Summary {
     /// The banner text. Says plainly what happens to queued sessions, because
     /// the user is about to walk away and will not see it happen.
     pub(crate) fn message(&self) -> String {
-        if self.sent == 0 && self.queued == 0 && self.already == 0 {
+        if self.sent + self.queued + self.held + self.already == 0 {
             return "Away: no live Claude sessions to request remote control from".to_string();
         }
         let mut parts = vec![format!(
@@ -118,6 +123,9 @@ impl Summary {
         )];
         if self.queued > 0 {
             parts.push(format!("{} busy, sent when idle", self.queued));
+        }
+        if self.held > 0 {
+            parts.push(format!("{} waiting for an empty input box", self.held));
         }
         if self.already > 0 {
             parts.push(format!("{} already on", self.already));
@@ -189,7 +197,7 @@ impl AppState {
                         crate::dispatch::pty::deliver(&tv, COMMAND.to_string(), &[], cx);
                     }
                 }
-                Decision::Queue => session.remote_control.queued = true,
+                Decision::Queue | Decision::QueueForBox => session.remote_control.queued = true,
                 _ => session.remote_control.queued = false,
             }
         }
@@ -222,7 +230,7 @@ impl AppState {
                 continue;
             }
             match decision {
-                Decision::Queue => {}
+                Decision::Queue | Decision::QueueForBox => {}
                 Decision::Send => {
                     session.remote_control.queued = false;
                     session.remote_control.sent_to_pid = pid;
@@ -274,6 +282,14 @@ impl AppState {
                     session.attention_context.as_ref().map(|c| c.kind),
                     &session.remote_control,
                 );
+                // A draft, or a menu that no hook reported: it waits for that
+                // as for a turn (DEV-1851).
+                let decision = match decision {
+                    Decision::Send if !crate::dispatch::manage::box_is_free(self, session, cx) => {
+                        Decision::QueueForBox
+                    }
+                    decision => decision,
+                };
                 plan.push((
                     crate::actions::SessionCursor {
                         project_idx: p_idx,
@@ -438,6 +454,7 @@ mod tests {
             Decision::Send,
             Decision::Send,
             Decision::Queue,
+            Decision::QueueForBox,
             Decision::AlreadySent,
             Decision::NotClaude,
             Decision::NotLive,
@@ -449,6 +466,7 @@ mod tests {
             Summary {
                 sent: 2,
                 queued: 1,
+                held: 1,
                 already: 1,
                 skipped: 2
             }
@@ -456,7 +474,7 @@ mod tests {
         assert_eq!(
             s.message(),
             "Remote control requested for 2 sessions · 1 busy, sent when idle · \
-             1 already on · skipped 2 (not live Claude)"
+             1 waiting for an empty input box · 1 already on · skipped 2 (not live Claude)"
         );
     }
 

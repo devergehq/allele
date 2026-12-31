@@ -47,6 +47,9 @@ pub enum InputBox {
 /// Columns the `❯` and the space after it take.
 const TEXT_START: usize = 2;
 
+/// The shapes Claude Code's spinner goes through.
+const SPINNER: &str = "·✢✳✶✻✽*";
+
 /// Read the box off `term`'s live screen, wherever the view is scrolled to.
 pub fn read<T>(term: &Term<T>) -> InputBox {
     let grid = term.grid();
@@ -128,6 +131,61 @@ pub fn suggestion<T>(term: &Term<T>) -> Option<String> {
     offered.then(|| text.to_string())
 }
 
+/// Whether Claude Code's spinner is on screen: `✻ Pondering… (4s · thinking)`.
+///
+/// It says that a turn runs. **Its absence says nothing**: it goes while an
+/// answer streams in, and scrolls out of view. A finished turn leaves
+/// `✻ Cooked for 4s` there, without the dots.
+///
+/// With reduced motion it is `● Pondering…`. Elsewhere than on a Mac that is
+/// also how an answer starts, so there only that exact shape counts.
+pub fn shows_spinner<T>(term: &Term<T>) -> bool {
+    (0..term.grid().screen_lines() as i32).any(|line| {
+        let text = row_text(term, line);
+        let mut rest = text.chars();
+        let shape = rest.next();
+        let Some(says) = rest.as_str().strip_prefix(' ') else {
+            return false;
+        };
+        match shape {
+            Some('●') => says.split_once('…').is_some_and(|(word, after)| {
+                !word.is_empty()
+                    && word.chars().all(|c| c.is_alphabetic() || c == '-')
+                    && (after.trim().is_empty() || after.starts_with(" ("))
+            }),
+            Some(shape) => SPINNER.contains(shape) && says.contains('…'),
+            None => false,
+        }
+    })
+}
+
+/// Whether the box has outgrown the window, as it does on the classic screen:
+/// its text fills everything above the lower rule, and the cursor is in it.
+///
+/// [`read`] calls that [`InputBox::NotFound`]. A dialog drawn in place of the
+/// box hides the cursor, and a conversation has the box's upper rule below it.
+pub fn fills_screen<T>(term: &Term<T>) -> bool {
+    let lines = term.grid().screen_lines() as i32;
+    let mut rules = (0..lines).filter(|&l| row_text(term, l).starts_with("───"));
+    let (Some(rule), None) = (rules.next(), rules.next()) else {
+        return false;
+    };
+    let cursor = term.grid().cursor.point.line.0;
+    term.mode().contains(TermMode::SHOW_CURSOR)
+        && cursor < rule
+        && (0..rule).all(|l| {
+            let text = row_text(term, l);
+            text.starts_with("  ") || text.starts_with("❯ ")
+        })
+}
+
+fn row_text<T>(term: &Term<T>, line: i32) -> String {
+    let row = &term.grid()[Line(line)];
+    (0..term.grid().columns())
+        .map(|c| row[Column(c)].c)
+        .collect()
+}
+
 /// Whether a rule carries Claude's `↑ 5 more`: rows of the box above the ones
 /// in view.
 fn says_more_above(rule: &str) -> bool {
@@ -154,14 +212,42 @@ pub(crate) mod screens {
         )
     }
 
+    /// The same while Claude thinks: its spinner is above the box.
+    pub(crate) fn working(rows: &[&str]) -> String {
+        let column = rows[0].chars().count().max(2);
+        with_box(rows, column).replace("⏺ ok", "✻ Pondering… (4s · thinking)")
+    }
+
+    pub(crate) const EMPTY: &[&str] = &["❯ "];
+    /// After Escape: the prompt is unsent text again. Shortened from 2.1.358.
+    pub(crate) const PUT_BACK: &str = "\x1b[2J\x1b[H\r\n\
+        ────────────────────────────────────────\r\n❯ think hard\r\n\
+        ────────────────────────────────────────\r\n  auto mode on (shift+tab to cycle)\
+        \x1b[?25h\x1b[3;13H";
+    /// Claude writes its answer while a draft is in the box: no spinner, and
+    /// no "esc to interrupt" either. Shortened from 2.1.358.
+    pub(crate) const STREAMING_WITH_DRAFT: &str = "\x1b[2J\x1b[H⏺ 2^61 + 5 is not\r\n\
+        ────────────────────────────────────────\r\n❯ /mo\r\n\
+        ────────────────────────────────────────\r\n  auto mode on (shift+tab to cycle)\
+        \x1b[?25h\x1b[3;6H";
+
+    /// A prompt that came back on the classic screen and is taller than the
+    /// window of 12 rows. Shortened from 2.1.358.
+    pub(crate) const TALLER_THAN_WINDOW: &str = "\x1b[2J\x1b[H\
+        \u{20} Rule 31: be careful.\r\n  Rule 32: be careful.\r\n  Rule 33: be careful.\r\n\
+        \u{20} Rule 34: be careful.\r\n\r\n  Rule 36: be careful.\r\n  Rule 37: be careful.\r\n\
+        \u{20} Rule 38: be careful.\r\n  Rule 39: be careful.\r\n  Rule 40: be careful.\r\n\
+        ────────────────────────────────────────\r\n  auto mode on (shift+tab to cycle)\
+        \x1b[?25h\x1b[10;23H";
+
     pub(crate) const SUGGESTION: &str = "❯ \x1b[2myes, fix it and add tests\x1b[0m";
     pub(crate) const PLACEHOLDER: &str = "❯ \x1b[2mTry \"fix the tests\"\x1b[0m";
 }
 
 #[cfg(test)]
 mod tests {
-    use super::screens::{with_box, PLACEHOLDER, SUGGESTION};
-    use super::{read, suggestion, InputBox};
+    use super::screens::{with_box, PLACEHOLDER, SUGGESTION, TALLER_THAN_WINDOW};
+    use super::{fills_screen, read, shows_spinner, suggestion, InputBox};
     use alacritty_terminal::event::VoidListener;
     use alacritty_terminal::grid::Scroll;
     use alacritty_terminal::term::test::TermSize;
@@ -280,6 +366,43 @@ mod tests {
         // Another label on a rule says nothing about a draft.
         assert_eq!(scrolled(" Bash command ", "  ls"), InputBox::NotFound);
         assert_eq!(scrolled(" ↑ more ", "  ls"), InputBox::NotFound);
+    }
+
+    #[test]
+    fn only_a_running_turn_shows_a_spinner() {
+        let spins = |row: &str| shows_spinner(&term(&format!("⏺ ok\r\n{row}\r\n")));
+        for shape in super::SPINNER.chars() {
+            assert!(spins(&format!("{shape} Pondering…")), "{shape}");
+        }
+        assert!(spins("✢ Pondering… (running UserPromptSubmit hook · 0s)"));
+        assert!(!spins("✻ Cooked for 4s · done 5:28 pm"));
+        assert!(!spins("  · one of three points…"), "an answer is indented");
+        assert!(!spins("❯ · Pondering…"), "a prompt");
+        // Reduced motion, and answers that begin the same.
+        assert!(spins("● Lollygagging…"));
+        assert!(spins("● Sock-hopping… (4s · thinking)"));
+        assert!(!spins("● Reading the file… and then the next"));
+        assert!(!spins("● Wait… what?"));
+    }
+
+    #[test]
+    fn only_a_box_that_outgrew_the_window_fills_the_screen() {
+        let fills = |bytes: &str| fills_screen(&term(bytes));
+        assert!(fills(TALLER_THAN_WINDOW));
+        assert_eq!(shows(TALLER_THAN_WINDOW), InputBox::NotFound);
+        assert!(
+            !fills(&format!("{TALLER_THAN_WINDOW}\x1b[?25l")),
+            "a dialog"
+        );
+        assert!(
+            !fills(&format!("{TALLER_THAN_WINDOW}\x1b[12;1H")),
+            "elsewhere"
+        );
+        assert!(!fills(&format!(
+            "{TALLER_THAN_WINDOW}\x1b[1;1H⏺ ok\x1b[10;1H"
+        )));
+        assert!(!fills(&with_box(&["❯ "], 2)), "a box with both rules");
+        assert!(!fills(""));
     }
 
     #[test]

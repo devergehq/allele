@@ -21,6 +21,16 @@ Changes on `master` awaiting the next tagged release.
   stays open until you close it. A session that takes over from an agent's helper still counts
   towards `dispatch.max_sessions`.
 
+### Fixed
+- **A session you interrupt before Claude has answered anything no longer stays "working"**
+  (DEV-1851). Claude Code then puts your prompt back in its input box and tells nobody, so the
+  light kept pulsing, here and on a paired Mac, and the Mac stayed awake. It now stops within
+  about a second, whether you press Escape or use Interrupt. The prompt that came back still
+  counts as unsent text, so no agent types over it.
+- **Allele no longer adds its own text to a draft of yours** (DEV-1851). Your answer to an
+  agent's question, and Away's command, were typed as soon as a session was idle, also behind
+  unsent text, and sent together with it. They now wait until Claude's input box is empty, and Allele says so.
+
 ## [0.31.0] - 2026-12-31
 
 ### Added
