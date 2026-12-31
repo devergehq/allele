@@ -18,9 +18,15 @@
 //! So the sign is the change: the box was empty when Escape went in, and now
 //! holds text that nobody typed.
 
-use std::sync::{Mutex, PoisonError};
+//!
+//! The screen can lag behind the keys: from a paired Mac after a stall, `/mo`
+//! and Escape arrive together, and the box still looks empty. So an Escape
+//! counts only once Claude has drawn something well after the last input.
+
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::Term;
 
 use super::input_box::{self, InputBox};
@@ -32,65 +38,110 @@ const WINDOW: Duration = Duration::from_secs(5);
 /// How long the text has to stay, without a spinner, before it counts.
 const SETTLE: Duration = Duration::from_millis(500);
 
+/// What Claude draws this long after an input shows what the input did.
+const DRAWN: Duration = Duration::from_millis(500);
+
+/// The same after Enter, which leaves the box empty and no list open, so that
+/// an Escape after it stops the turn.
+const DRAWN_AFTER_ENTER: Duration = Duration::from_millis(100);
+
 const ESCAPE: &[u8] = b"\x1b";
 
 /// An Escape that went into an empty input box.
 #[derive(Debug)]
 struct Escape {
     at: Instant,
-    /// A person pressed another key since, so text in the box may be theirs.
-    typed_since: bool,
+    /// Something else was written since, so text in the box may be from that.
+    input_since: bool,
     /// When text nobody typed was first seen in the box.
     back_since: Option<Instant>,
 }
 
-/// The last Escape of one terminal, and what its screen showed since.
 #[derive(Debug, Default)]
-pub struct PutBack(Mutex<Option<Escape>>);
+struct Keys {
+    /// From when on Claude's output shows what the last input did.
+    shown_from: Option<Instant>,
+    escape: Option<Escape>,
+}
+
+/// The last Escape of one terminal, and what its screen showed since.
+///
+/// The terminal's lock is never taken while one of these is held.
+#[derive(Debug, Default)]
+pub struct PutBack {
+    keys: Mutex<Keys>,
+    /// When the terminal last got output.
+    output: Mutex<Option<Instant>>,
+}
 
 impl PutBack {
-    /// `bytes` are about to go to the agent: from a person's keyboard, or an
-    /// interrupt from Allele. Call it before writing them, because it reads
-    /// the screen that they act on.
-    pub fn note_input<T>(&self, term: &Term<T>, bytes: &[u8], now: Instant) {
-        let escape = bytes == ESCAPE;
+    /// `bytes` are about to go to the agent, from whoever. Call it before
+    /// writing them: it reads the screen that an Escape acts on. Only a lone
+    /// Escape takes the terminal's lock.
+    pub fn note_input<T>(&self, term: &FairMutex<Term<T>>, bytes: &[u8], now: Instant) {
+        if is_mouse_report(bytes) {
+            return;
+        }
+        if bytes != ESCAPE {
+            let enter = bytes == b"\r" || bytes.ends_with(b"\x1b[201~\r");
+            let drawn = if enter { DRAWN_AFTER_ENTER } else { DRAWN };
+            let mut keys = lock(&self.keys);
+            keys.shown_from = Some(now + drawn);
+            if let Some(escape) = keys.escape.as_mut() {
+                escape.input_since = true;
+            }
+            return;
+        }
+        let output = *lock(&self.output);
+        let shown_from = lock(&self.keys).shown_from;
+        let is_shown = shown_from.is_none_or(|from| output.is_some_and(|at| at >= from));
         // A second Escape finds the prompt already back. The first one counts.
-        let into_empty_box = escape && input_box::read(term) == InputBox::Empty;
-        let mut last = self.lock();
-        if into_empty_box {
-            *last = Some(Escape {
+        if is_shown && input_box::read(&term.lock()) == InputBox::Empty {
+            lock(&self.keys).escape = Some(Escape {
                 at: now,
-                typed_since: false,
+                input_since: false,
                 back_since: None,
             });
-        } else if let Some(last) = last.as_mut().filter(|_| !escape) {
-            last.typed_since = true;
         }
+    }
+
+    /// The agent has drawn something.
+    pub fn note_output(&self, now: Instant) {
+        *lock(&self.output) = Some(now);
     }
 
     /// Whether the last Escape put the prompt back, so that no turn runs.
     ///
-    /// Ask a few times a second. Any doubt is a no: a session that is wrongly
-    /// taken for idle gets other agents' messages typed into it.
-    pub fn seen<T>(&self, term: &Term<T>, now: Instant) -> bool {
-        let mut last = self.lock();
-        let Some(escape) = last.as_mut() else {
-            return false;
-        };
-        if now.duration_since(escape.at) > WINDOW {
-            *last = None;
+    /// Ask a few times a second: without a recent Escape it costs nothing. Any
+    /// doubt is a no, because a session that is wrongly taken for idle gets
+    /// other agents' messages typed into it.
+    pub fn seen<T>(&self, term: &FairMutex<Term<T>>, now: Instant) -> bool {
+        if lock(&self.keys).escape.is_none() {
             return false;
         }
-        let back = input_box::read(term) == InputBox::Draft && !input_box::shows_spinner(term);
+        let back = {
+            let term = term.lock();
+            let has_text =
+                input_box::read(&term) == InputBox::Draft || input_box::fills_screen(&term);
+            has_text && !input_box::shows_spinner(&term)
+        };
+        let mut keys = lock(&self.keys);
+        let Some(escape) = keys.escape.as_mut() else {
+            return false;
+        };
+        if now.saturating_duration_since(escape.at) > WINDOW {
+            keys.escape = None;
+            return false;
+        }
         match escape.back_since {
-            Some(since) if back => now.duration_since(since) >= SETTLE,
+            Some(since) if back => now.saturating_duration_since(since) >= SETTLE,
             // It was sent again, or Claude works after all.
             Some(_) => {
-                *last = None;
+                keys.escape = None;
                 false
             }
             None => {
-                if back && !escape.typed_since {
+                if back && !escape.input_since {
                     escape.back_since = Some(now);
                 }
                 false
@@ -100,18 +151,23 @@ impl PutBack {
 
     /// The Escape has been acted on. What runs next is another turn.
     pub fn forget(&self) {
-        *self.lock() = None;
+        lock(&self.keys).escape = None;
     }
+}
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, Option<Escape>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
-    }
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The pointer moved or was clicked, which types nothing.
+fn is_mouse_report(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"\x1b[<") || bytes.starts_with(b"\x1b[M")
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::input_box::screens::{
-        with_box, working, EMPTY, PUT_BACK, STREAMING_WITH_DRAFT,
+        with_box, working, EMPTY, PUT_BACK, STREAMING_WITH_DRAFT, TALLER_THAN_WINDOW,
     };
     use super::*;
     use alacritty_terminal::event::VoidListener;
@@ -122,7 +178,7 @@ mod tests {
     /// A terminal whose clock and screen the test sets.
     struct Screen {
         put_back: PutBack,
-        term: Term<VoidListener>,
+        term: FairMutex<Term<VoidListener>>,
         start: Instant,
     }
 
@@ -131,7 +187,7 @@ mod tests {
             let term = Term::new(Config::default(), &TermSize::new(80, 12), VoidListener);
             let mut new = Screen {
                 put_back: PutBack::default(),
-                term,
+                term: FairMutex::new(term),
                 start: Instant::now(),
             };
             new.draw(screen);
@@ -139,7 +195,7 @@ mod tests {
         }
 
         fn draw(&mut self, screen: &str) {
-            Processor::<StdSyncHandler>::new().advance(&mut self.term, screen.as_bytes());
+            Processor::<StdSyncHandler>::new().advance(&mut *self.term.lock(), screen.as_bytes());
         }
 
         fn at(&self, ms: u64) -> Instant {
@@ -190,6 +246,71 @@ mod tests {
         s.press(ESCAPE, 0);
         s.draw(STREAMING_WITH_DRAFT);
         assert!(!s.seen(250, 4_000));
+    }
+
+    /// What was typed before Escape has to be on the screen by then.
+    #[test]
+    fn an_escape_right_behind_other_keys_says_nothing() {
+        // Claude's last output came: never, before the key, too soon after it.
+        for output in [None, Some(50), Some(550)] {
+            let mut s = Screen::new(&working(EMPTY));
+            if let Some(ms) = output {
+                s.put_back.note_output(s.at(ms));
+            }
+            s.press(b"/", 100);
+            s.press(ESCAPE, 2_000);
+            s.draw(STREAMING_WITH_DRAFT);
+            assert!(!s.seen(2_250, 6_000), "{output:?}");
+        }
+    }
+
+    #[test]
+    fn an_escape_after_keys_that_were_deleted_again_is_seen() {
+        let mut s = Screen::new(&working(EMPTY));
+        s.press(b"\x7f", 0);
+        s.put_back.note_output(s.at(500));
+        s.press(ESCAPE, 510);
+        s.draw(PUT_BACK);
+        assert!(s.seen(750, 1_250));
+    }
+
+    /// "Oops" right after sending: typed, or pasted by Allele.
+    #[test]
+    fn an_escape_soon_after_enter_is_seen() {
+        for sent in [&b"\r"[..], b"\x1b[200~think hard\x1b[201~\r"] {
+            let mut s = Screen::new(&working(EMPTY));
+            s.press(sent, 0);
+            s.put_back.note_output(s.at(100));
+            s.press(ESCAPE, 110);
+            s.draw(PUT_BACK);
+            assert!(s.seen(250, 750));
+        }
+        // But not in one go with it.
+        let mut s = Screen::new(&working(EMPTY));
+        s.press(b"\r", 0);
+        s.put_back.note_output(s.at(90));
+        s.press(ESCAPE, 95);
+        s.draw(PUT_BACK);
+        assert!(!s.seen(250, 4_000));
+    }
+
+    #[test]
+    fn moving_the_mouse_is_not_typing() {
+        let mut s = Screen::new(&working(EMPTY));
+        s.press(b"\x1b[<35;10;5M", 0);
+        s.press(ESCAPE, 10);
+        s.press(b"\x1b[<35;11;5M", 20);
+        s.draw(PUT_BACK);
+        assert!(s.seen(250, 750));
+    }
+
+    /// Without Claude Code's fullscreen setting the box grows past the window.
+    #[test]
+    fn a_prompt_taller_than_the_window_is_seen() {
+        let mut s = Screen::new(&working(EMPTY));
+        s.press(ESCAPE, 0);
+        s.draw(TALLER_THAN_WINDOW);
+        assert!(s.seen(250, 750));
     }
 
     #[test]

@@ -848,7 +848,16 @@ impl AppState {
                 }
             });
             let last_sent = self.decisions.borrow().last_sent.get(&session_id).copied();
-            match target(view, last_sent) {
+            let target = match target(view, last_sent) {
+                Target::Deliver
+                    if !session
+                        .is_some_and(|s| crate::dispatch::manage::box_is_free(self, s, cx)) =>
+                {
+                    Target::Hold
+                }
+                target => target,
+            };
+            match target {
                 Target::Hold => {}
                 Target::Gone => {
                     self.decisions

@@ -27,6 +27,9 @@ Changes on `master` awaiting the next tagged release.
   light kept pulsing, here and on a paired Mac, and the Mac stayed awake. It now stops within
   about a second, whether you press Escape or use Interrupt. The prompt that came back still
   counts as unsent text, so no agent types over it.
+- **Allele no longer adds its own text to a draft of yours** (DEV-1851). Your answer to an
+  agent's question, and Away's command, were typed as soon as a session was idle, also behind
+  unsent text, and sent together with it. They now wait until the input box is empty.
 
 ## [0.31.0] - 2026-12-31
 

@@ -188,6 +188,9 @@ pub(crate) async fn poll_once(
 fn stop_put_back(state: &mut AppState, cx: &App) -> bool {
     let mut put_back = Vec::new();
     for session in state.projects.iter().flat_map(|p| &p.sessions) {
+        if !crate::dispatch::manage::runs_claude(state, session) {
+            continue;
+        }
         let view = session.terminal_view.as_ref();
         let Some(terminal) = view.and_then(|v| v.read(cx).pty()) else {
             continue;

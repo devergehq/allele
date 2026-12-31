@@ -631,16 +631,21 @@ impl Input {
             return false;
         }
         let term = Arc::clone(&self.term);
+        // Reading the paste mode takes the `Term` lock, which the PTY reader
+        // can hold mid-chunk: wait for it off the runtime's worker threads. So
+        // does a lone Escape, which looks at what it acts on (DEV-1851). Any
+        // other keystroke needs no lock.
         let written = if paste {
-            // Reading the paste mode takes the `Term` lock, which the PTY
-            // reader can hold mid-chunk: wait for it off the runtime's
-            // worker threads. A keystroke needs no lock.
             tokio::task::spawn_blocking(move || {
                 term.bracketed_paste()
                     .is_some_and(|bracketed| term.write_input(&paste_bytes(&text, bracketed)))
             })
             .await
             .unwrap_or(false)
+        } else if text == "\x1b" {
+            tokio::task::spawn_blocking(move || term.write_input(text.as_bytes()))
+                .await
+                .unwrap_or(false)
         } else {
             term.write_input(text.as_bytes())
         };

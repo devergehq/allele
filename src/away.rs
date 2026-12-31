@@ -274,6 +274,14 @@ impl AppState {
                     session.attention_context.as_ref().map(|c| c.kind),
                     &session.remote_control,
                 );
+                // A draft, or a menu that no hook reported: it waits for that
+                // as for a turn (DEV-1851).
+                let decision = match decision {
+                    Decision::Send if !crate::dispatch::manage::box_is_free(self, session, cx) => {
+                        Decision::Queue
+                    }
+                    decision => decision,
+                };
                 plan.push((
                     crate::actions::SessionCursor {
                         project_idx: p_idx,

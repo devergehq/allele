@@ -640,12 +640,17 @@ golden JSON fixtures that must round-trip (DEV-1254). `state.json` and
   to type must use it.
 - **An interrupt that nothing reports is read off the screen too (DEV-1851).**
   Escape before Claude has shown any answer puts the prompt back in the box,
-  with no hook and no transcript line. `terminal::put_back` notes each Escape
-  that goes into an empty box, on every route (typed, a paired Mac,
-  `dispatch::pty::interrupt`), and `interrupted::poll_once` ends the turn once
-  text that nobody typed has stood there for half a second. A draft without a
-  spinner proves nothing: a streaming answer looks the same. In doubt the
-  session stays `running`.
+  with no hook and no transcript line. `terminal::put_back` hears of all input
+  (`PtyTerminal::write` and the mirror's), notes each Escape that goes into an
+  empty box, and `interrupted::poll_once` ends the turn once text that nobody
+  typed has stood there for half a second. A draft without a spinner proves
+  nothing: a streaming answer looks the same. The screen can also lag behind
+  the keys, so an Escape counts only once Claude has drawn something well after
+  the input before it. In doubt the session stays `running`.
+- **What Allele types by itself waits for an empty box too (DEV-1851).** A held
+  answer and Away's command go in once a session is idle, and ask
+  `dispatch::manage::box_is_free` first, the check that `sessions_prompt` uses.
+  Behind a draft their Enter would send both.
 - **The paste and its Enter are one write for Claude Code (DEV-1805).** A key or
   a dialog cannot come between them. Other agents keep the gap in
   `pty::deliver`, because one write was not tested with them.

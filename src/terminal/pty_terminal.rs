@@ -96,16 +96,21 @@ impl From<TermSize> for WindowSize {
 #[derive(Clone)]
 pub struct JsonEventListener {
     tx: Sender<AlacEvent>,
+    put_back: Arc<PutBack>,
 }
 
 impl JsonEventListener {
-    pub fn new(tx: Sender<AlacEvent>) -> Self {
-        Self { tx }
+    fn new(tx: Sender<AlacEvent>, put_back: Arc<PutBack>) -> Self {
+        Self { tx, put_back }
     }
 }
 
 impl EventListener for JsonEventListener {
     fn send_event(&self, event: AlacEvent) {
+        // Sent for each piece of output, once it is on the screen.
+        if matches!(event, AlacEvent::Wakeup) {
+            self.put_back.note_output(Instant::now());
+        }
         let _ = self.tx.send(event);
     }
 }
@@ -318,7 +323,8 @@ impl PtyTerminal {
         extra_env: Vec<(String, String)>,
     ) -> anyhow::Result<Self> {
         let (events_tx, events_rx) = flume::unbounded();
-        let listener = JsonEventListener::new(events_tx);
+        let put_back = Arc::new(PutBack::default());
+        let listener = JsonEventListener::new(events_tx, Arc::clone(&put_back));
 
         // Configure the terminal
         let term_config = TermConfig {
@@ -393,7 +399,7 @@ impl PtyTerminal {
             bell_pending: false,
             bytes_written: std::sync::atomic::AtomicUsize::new(0),
             typed: Arc::default(),
-            put_back: Arc::default(),
+            put_back,
             title: None,
             child_pid,
             master,
@@ -438,15 +444,17 @@ impl PtyTerminal {
             Box::new(move |bytes: &[u8]| {
                 stamp(&typed, bytes == b"\r");
                 if let Some(term) = term.upgrade() {
-                    put_back.note_input(&term.lock(), bytes, Instant::now());
+                    put_back.note_input(&term, bytes, Instant::now());
                 }
                 pty.send(Msg::Input(bytes.to_vec().into())).is_ok()
             }),
         )
     }
 
-    /// Write input bytes to the PTY
+    /// Write input bytes to the PTY. Whoever they come from, they can change
+    /// what is in the agent's input box, so [`PutBack`] hears of all of them.
     pub fn write(&self, input: &[u8]) {
+        self.put_back.note_input(&self.term, input, Instant::now());
         self.bytes_written
             .fetch_add(input.len(), std::sync::atomic::Ordering::Relaxed);
         let _ = self.pty_tx.0.send(Msg::Input(input.to_vec().into()));
@@ -457,26 +465,19 @@ impl PtyTerminal {
     /// (DEV-1805). Mouse reports and what Allele types itself are not this.
     pub fn write_typed(&self, input: &[u8]) {
         stamp(&self.typed, input == b"\r");
-        self.note_input(input);
         self.write(input);
-    }
-
-    /// Write the key that stops a turn, for Allele itself. Not a person's
-    /// typing, but its effect is watched for all the same (DEV-1851).
-    pub fn write_interrupt(&self, key: &[u8]) {
-        self.note_input(key);
-        self.write(key);
-    }
-
-    fn note_input(&self, input: &[u8]) {
-        self.put_back
-            .note_input(&self.term.lock(), input, Instant::now());
     }
 
     /// Whether an Escape put the prompt back in the input box, so that no
     /// turn runs and nothing else will say so.
     pub fn prompt_put_back(&self) -> bool {
-        self.put_back.seen(&self.term.lock(), Instant::now())
+        self.put_back.seen(&self.term, Instant::now())
+    }
+
+    /// Say that the agent drew something, for tests that draw by themselves.
+    #[cfg(test)]
+    pub fn note_output(&self) {
+        self.put_back.note_output(Instant::now());
     }
 
     /// Whoever asked [`Self::prompt_put_back`] has acted on it.
@@ -488,7 +489,6 @@ impl PtyTerminal {
     /// itself (the scratch pad).
     pub fn note_sent(&self) {
         stamp(&self.typed, true);
-        self.note_input(b"\r");
     }
 
     /// What a person last typed into this terminal, here or from a paired Mac.
