@@ -21,6 +21,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use tokio::io::AsyncWriteExt;
 use tokio::time::timeout;
 
 use super::control::{ControlContext, ControlQueue, HostName, RemoteDispatch};
@@ -357,6 +358,12 @@ async fn an_agents_request_needs_its_own_switch() {
     let changes = || {
         [
             create(None),
+            Request::RunnerOffer {
+                project: crate::sync::meta::ProjectIdentity {
+                    name: "p".into(),
+                    git_remote: None,
+                },
+            },
             Request::SessionsInterrupt {
                 session_id: session_id(),
             },
@@ -383,7 +390,7 @@ async fn an_agents_request_needs_its_own_switch() {
             let result = call_by(&mut stream, id as u64, by, op).await;
             assert_eq!(!is_denied(&result), let_in, "{by:?}: {result:?}");
         }
-        let heard = if let_in { vec![by; 4] } else { vec![] };
+        let heard = if let_in { vec![by; 5] } else { vec![] };
         assert_eq!(*host.script.by.lock().unwrap(), heard);
         // Reading needs `view`, whoever asks.
         let list = call_by(&mut stream, 9, by, Request::SessionsList).await;
@@ -659,7 +666,8 @@ impl RemoteDispatch for Gated {
 /// gets one: revoking `control` stops it, not just the requests after it.
 #[tokio::test]
 async fn revoking_control_stops_a_create_still_waiting_for_a_slot() {
-    one_is_stopped_in_the_queue(CONTROL, None, |registry, id| {
+    let running = super::control::MAX_IN_FLIGHT as u64;
+    those_waiting_are_stopped(running, CONTROL, None, |registry, id| {
         registry.set_control(id, false).unwrap()
     })
     .await;
@@ -672,13 +680,15 @@ async fn turning_off_its_agents_stops_their_create_still_waiting_for_a_slot() {
         agents: true,
         ..CONTROL
     };
-    one_is_stopped_in_the_queue(agents_too, Some(AskedBy::Agent), |registry, id| {
+    let running = super::control::MAX_BY_AGENTS as u64;
+    those_waiting_are_stopped(running, agents_too, Some(AskedBy::Agent), |registry, id| {
         registry.set_agents(id, false).unwrap()
     })
     .await;
 }
 
-async fn one_is_stopped_in_the_queue(
+async fn those_waiting_are_stopped(
+    running: u64,
     grant: PeerPermissions,
     by: Option<AskedBy>,
     revoke: impl FnOnce(&PeerRegistry, crate::remote::PeerId),
@@ -705,7 +715,8 @@ async fn one_is_stopped_in_the_queue(
         .await
         .unwrap();
     }
-    // Give the host time to admit all of them: `max` in flight, one queued.
+    // Give the host time to admit all of them: `running` in flight, the rest
+    // waiting.
     tokio::time::sleep(Duration::from_millis(100)).await;
     revoke(&host.registry, laptop.local_id());
     gated.gate.add_permits(64);
@@ -718,8 +729,10 @@ async fn one_is_stopped_in_the_queue(
             }
         }
     }
-    assert_eq!(denied, vec![max], "only the queued request is stopped");
-    assert_eq!(script.calls().len(), max as usize);
+    denied.sort_unstable();
+    let waiting: Vec<u64> = (running..=max).collect();
+    assert_eq!(denied, waiting, "only those waiting are stopped");
+    assert_eq!(script.calls().len(), running as usize);
 }
 
 /// A second stream with a protocol this host does not speak is refused as a
@@ -773,4 +786,209 @@ async fn a_stream_without_a_hello_is_refused_readably() {
         }
     ));
     assert!(host.script.calls().is_empty());
+}
+
+/// Whoever asks for a session waits for every Mac's offer first.
+#[test]
+fn a_mac_that_gives_no_offer_is_not_waited_for_long() {
+    let project = crate::sync::meta::ProjectIdentity {
+        name: "p".into(),
+        git_remote: None,
+    };
+    let limit = super::service::call_deadline(&Request::RunnerOffer { project });
+    assert_eq!(limit, crate::runner::ANSWER_LIMIT);
+}
+
+/// A host whose creates and slow offers don't end, and one stream to it.
+async fn stuck_host(net: &Arc<MemNet>, offers_too: bool) -> (Host, MemStream) {
+    let script = Arc::new(Script::default());
+    let gated = Arc::new(Stuck {
+        script: script.clone(),
+        offers_too,
+    });
+    let host = Host::start_with(net, gated, script);
+    let grant = PeerPermissions {
+        agents: true,
+        ..CONTROL
+    };
+    let (laptop, conn) = host.peer(net, grant).await;
+    let (stream, _) = hello(&conn, 1).await;
+    (host, (laptop, conn, stream))
+}
+
+type MemStream = (Arc<MemTransport>, Arc<dyn PeerConnection>, PeerStream);
+
+struct Stuck {
+    script: Arc<Script>,
+    offers_too: bool,
+}
+
+#[async_trait]
+impl RemoteDispatch for Stuck {
+    async fn call(&self, op: Request, by: Option<AskedBy>) -> Response {
+        let stuck = match op {
+            Request::SessionsCreate(_) => true,
+            Request::RunnerOffer { .. } => self.offers_too,
+            _ => false,
+        };
+        if stuck {
+            std::future::pending::<()>().await;
+        }
+        self.script.call(op, by).await
+    }
+}
+
+async fn ask(stream: &mut PeerStream, id: u64, by: AskedBy, op: Request) {
+    let by = Some(by);
+    write_frame(&mut stream.send, &Frame::Request { id, by, op })
+        .await
+        .unwrap();
+}
+
+/// The id of the next answer, and whether it says that there are too many.
+async fn next_answer(stream: &mut PeerStream) -> (u64, bool) {
+    let too_many = ErrorCode::CapacityExceeded;
+    match timeout(Duration::from_secs(5), read_answer(stream)).await {
+        Ok(Frame::Response { id, result }) => (
+            id,
+            matches!(result, Response::Error { code, .. } if code == too_many),
+        ),
+        other => panic!("{other:?}"),
+    }
+}
+
+fn an_offer() -> Request {
+    Request::RunnerOffer {
+        project: crate::sync::meta::ProjectIdentity {
+            name: "p".into(),
+            git_remote: None,
+        },
+    }
+}
+
+fn an_interrupt() -> Request {
+    Request::SessionsInterrupt {
+        session_id: "s-1".into(),
+    }
+}
+
+/// Creates can hold every slot for minutes, with more of them waiting. A Mac
+/// that didn't answer meanwhile would look as if it couldn't be reached.
+#[tokio::test]
+async fn an_offer_does_not_wait_for_the_creates() {
+    let net = MemNet::new();
+    let (_host, (_laptop, _conn, mut stream)) = stuck_host(&net, false).await;
+    for id in 0..12 {
+        ask(&mut stream, id, AskedBy::Person, create(None)).await;
+    }
+    ask(&mut stream, 99, AskedBy::Agent, an_offer()).await;
+    assert_eq!(next_answer(&mut stream).await, (99, false));
+}
+
+/// Whatever its agents wait for, the person at that Mac gets through.
+#[tokio::test]
+async fn a_persons_interrupt_does_not_wait_for_agents() {
+    let net = MemNet::new();
+    let (_host, (_laptop, _conn, mut stream)) = stuck_host(&net, true).await;
+    for id in 0..12 {
+        ask(&mut stream, id, AskedBy::Agent, create(None)).await;
+        ask(&mut stream, 20 + id, AskedBy::Agent, an_offer()).await;
+    }
+    ask(&mut stream, 99, AskedBy::Person, an_interrupt()).await;
+    assert_eq!(next_answer(&mut stream).await, (99, false));
+}
+
+#[tokio::test]
+async fn a_flood_is_refused_at_once() {
+    let net = MemNet::new();
+    let (_host, (_laptop, _conn, mut stream)) = stuck_host(&net, false).await;
+    let max = super::control::MAX_OPEN as u64;
+    for id in 0..=max {
+        ask(&mut stream, id, AskedBy::Agent, create(None)).await;
+    }
+    assert_eq!(next_answer(&mut stream).await, (max, true));
+    // The person at that Mac still gets through.
+    ask(&mut stream, 99, AskedBy::Person, an_interrupt()).await;
+    assert_eq!(next_answer(&mut stream).await, (99, false));
+}
+
+/// The stream ends, its connection doesn't. What waits must not start later,
+/// when nobody hears of it.
+#[tokio::test]
+async fn nothing_waiting_starts_once_the_stream_has_ended() {
+    let net = MemNet::new();
+    let script = Arc::new(Script::default());
+    let gated = Arc::new(Gated {
+        script: script.clone(),
+        gate: tokio::sync::Semaphore::new(0),
+    });
+    let host = Host::start_with(&net, gated.clone(), script.clone());
+    let (_laptop, conn) = host.peer(&net, CONTROL).await;
+    let (mut stream, _) = hello(&conn, 1).await;
+    let max = super::control::MAX_IN_FLIGHT as u64;
+    for id in 0..=max {
+        ask(&mut stream, id, AskedBy::Person, create(None)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    stream.send.shutdown().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    gated.gate.add_permits(64);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(script.calls().len(), max as usize);
+}
+
+/// The whole connection goes, which can drop the stream's task before it gets
+/// to its own end. A race, so each way is tried many times.
+async fn nothing_waiting_starts_once(gone: impl Fn(&Host, &Arc<dyn PeerConnection>)) {
+    let max = super::control::MAX_IN_FLIGHT;
+    for round in 0..20 {
+        let net = MemNet::new();
+        let script = Arc::new(Script::default());
+        let gated = Arc::new(Gated {
+            script: script.clone(),
+            gate: tokio::sync::Semaphore::new(0),
+        });
+        let host = Host::start_with(&net, gated.clone(), script.clone());
+        // Each request holds the dispatch until it is done or given up.
+        let holders = |n: usize, what: &'static str| {
+            let gated = &gated;
+            async move {
+                let settled = async {
+                    while Arc::strong_count(gated) != n {
+                        tokio::time::sleep(Duration::from_millis(1)).await;
+                    }
+                };
+                let settled = timeout(Duration::from_secs(5), settled).await;
+                assert!(settled.is_ok(), "round {round}: {what}");
+            }
+        };
+        let idle = Arc::strong_count(&gated);
+        let (_laptop, conn) = host.peer(&net, CONTROL).await;
+        let (mut stream, _) = hello(&conn, 1).await;
+        let connected = Arc::strong_count(&gated);
+        for id in 0..max as u64 + 4 {
+            ask(&mut stream, id, AskedBy::Person, create(None)).await;
+        }
+        holders(connected + max + 4, "not every request was read").await;
+        gone(&host, &conn);
+        holders(idle + max, "a create still waits to start").await;
+        gated.gate.add_permits(64);
+        holders(idle, "a running create did not finish").await;
+        assert_eq!(script.calls().len(), max, "round {round}");
+    }
+}
+
+#[tokio::test]
+async fn nothing_waiting_starts_once_the_connection_is_gone() {
+    nothing_waiting_starts_once(|_, conn| conn.close("host went to sleep")).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn nothing_waiting_starts_once_the_connection_is_gone_on_four_threads() {
+    nothing_waiting_starts_once(|_, conn| conn.close("host went to sleep")).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn nothing_waiting_starts_once_remote_connections_are_off() {
+    nothing_waiting_starts_once(|host, _| host.registry.close_all("switched off")).await;
 }

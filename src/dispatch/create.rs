@@ -46,7 +46,7 @@ use crate::dispatch::protocol::{
 };
 use crate::dispatch::update_in_main_window;
 use crate::session::{SessionOrigin, SessionStatus};
-use crate::{agents, config, git};
+use crate::{agents, git};
 
 /// How long to wait for the agent to consume its prompt before giving up on
 /// confirming it. Generous: a cold agent on a busy machine can take a while to
@@ -389,15 +389,7 @@ fn begin_with(
 
     // An agent must actually be resolvable, or the session opens on a bare
     // shell and silently never answers anyone.
-    let project_override = config::ProjectConfig::load(&source_path).and_then(|c| c.agent);
-    if agents::resolve(
-        &state.user_settings.agents,
-        state.user_settings.default_agent.as_deref(),
-        project_override.as_deref(),
-        None,
-    )
-    .is_none()
-    {
+    if !agent_set_up(state) {
         return Err((
             ErrorCode::AgentNotConfigured,
             "no enabled agent with a resolvable binary".to_string(),
@@ -496,6 +488,42 @@ fn begin_with(
     })
 }
 
+/// Whether an agent would start for a project. Its `allele.json` can choose
+/// which one, but not that there is none: `agents::resolve` falls back to any.
+pub(crate) fn agent_set_up(state: &AppState) -> bool {
+    agents::resolve(&state.user_settings.agents, None, None, None).is_some()
+}
+
+/// What this Mac's limits say about one more dispatched session.
+pub(crate) struct Room {
+    /// Dispatched sessions there are now, in every window.
+    pub live: usize,
+    /// From the user's settings, never the request: see
+    /// [`admission::DispatchLimits`].
+    pub limits: admission::DispatchLimits,
+    /// The new session's depth, or which limit is in the way.
+    pub depth: Result<u8, ErrorCode>,
+}
+
+/// Whether `creator` may have one more. Changes and announces nothing.
+pub(crate) fn room(
+    creator: &SessionOrigin,
+    state: &AppState,
+    cx: &mut gpui::Context<AppState>,
+) -> Room {
+    let limits = state.user_settings.dispatch;
+    let live = admission::live_dispatched_count(state)
+        + crate::open_windows::others(cx)
+            .iter()
+            .map(|o| admission::live_dispatched_count(o.read(cx)))
+            .sum::<usize>();
+    Room {
+        live,
+        limits,
+        depth: admission::admit(creator, live, &limits),
+    }
+}
+
 /// The depth of the session an agent asks for, or why it may not have one.
 fn admit(
     request: &CreateRequest,
@@ -520,15 +548,12 @@ fn admit(
         })
         .unwrap_or(SessionOrigin::Human);
 
-    // Limits come from the user's settings, never the request — see
-    // `admission::DispatchLimits`.
-    let limits = state.user_settings.dispatch;
-    let live = admission::live_dispatched_count(state)
-        + others
-            .iter()
-            .map(|o| admission::live_dispatched_count(o.read(cx)))
-            .sum::<usize>();
-    admission::admit(&caller_origin, live, &limits).map_err(|code| {
+    let Room {
+        live,
+        limits,
+        depth,
+    } = room(&caller_origin, state, cx);
+    depth.map_err(|code| {
         // Announced on the `allele.ext/1` stream, because a refusal leaves no
         // trace in any session's state for a subscriber to notice (DEV-1254).
         let (wire, limit) = match code {
@@ -1007,6 +1032,7 @@ mod tests {
                 id: "new".into(),
                 label: "Fix it".into(),
                 status: "Creating session folder…".into(),
+                archiving: false,
             });
         let fx = Fixture::with_projects(vec![project], cx);
         fx.update(cx, |state, _w, _cx| {
@@ -1146,6 +1172,7 @@ mod tests {
                         id: "new".into(),
                         label: name,
                         status: String::new(),
+                        archiving: false,
                     });
                 Some("new".into())
             });

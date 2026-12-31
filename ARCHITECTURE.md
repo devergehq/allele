@@ -96,6 +96,7 @@ src/
 ├── hook_events.rs          # apply_hook_event + trigger_auto_naming
 ├── project_adds/           # adding a project because a paired Mac asked (DEV-2030)
 ├── ready/                  # a project's own check whether this Mac can work on it (DEV-2031)
+├── runner/                 # can this Mac take a session, and how busy is it (DEV-1778)
 ├── remote/                 # multi-machine transport (DEV-1159)
 │   ├── identity.rs         # per-data-root secret key (Keychain) + machine name
 │   ├── transport.rs        # PeerTransport / PeerConnection seam, PeerId, config
@@ -494,10 +495,13 @@ nothing on `control.sock` can claim to be a person.
 | `agent` | `control` and `agents` | Dispatched, at the depth of a caller Allele doesn't know, and counted in this Mac's cap | Only sessions that agents started |
 | left out (an older Allele) | `control` | As for an agent | As for an agent |
 
-- `agents` is on, also for a Mac paired before it existed
-  (`remote::peers::AGENTS_BY_DEFAULT`). No agent can ask yet; the switch to turn it
-  off comes with the first that can (DEV-1778). It never gives more than
-  the pairing does: without `control` it counts for nothing.
+- `agents` is on until someone turns it off for that Mac in Settings → Machines, also
+  for a Mac paired before it existed (`remote::peers::AGENTS_BY_DEFAULT`). It never gives
+  more than the pairing does: without `control` it counts for nothing.
+- **A Mac says beforehand whether it would take a session** (`runner_offer`, DEV-1778),
+  with the checks a create makes (`dispatch::create::room`, `agent_set_up`) and how busy
+  it is. That reserves nothing: the create is checked again. An older Allele answers
+  `bad_request`, which is how another Mac knows that it can't tell an agent from a person.
 - An agent may send a prompt to any session, whoever started it, as on this Mac
   (`sessions_prompt`).
 - An agent there can't add a project, whatever the grant (§7.9).

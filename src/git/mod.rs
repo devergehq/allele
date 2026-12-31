@@ -139,6 +139,15 @@ pub fn is_working_tree_dirty(path: &Path) -> bool {
     working_tree_change_count(path).is_some_and(|count| count > 0)
 }
 
+/// [`is_working_tree_dirty`] for a check that nobody at this Mac asked for. It
+/// takes no lock, so it can't get in the way of the user's own git command.
+/// Slower on a stale index, which it leaves as it is.
+pub fn is_dirty_without_lock(path: &Path) -> bool {
+    let mut cmd = git_cmd(Some(path));
+    cmd.env("GIT_OPTIONAL_LOCKS", "0");
+    is_git_repo(path) && status_with(cmd).is_ok_and(|files| !files.is_empty())
+}
+
 /// Return true if the repo has a remote with the given name (e.g. `"origin"`).
 pub fn has_remote(repo: &Path, name: &str) -> bool {
     if !is_git_repo(repo) {
@@ -1838,7 +1847,10 @@ fn parse_porcelain_z(raw: &str) -> Vec<ChangedFile> {
 
 /// Enumerate staged + unstaged + untracked changes in `repo`.
 pub fn status_changes(repo: &Path) -> Result<Vec<ChangedFile>, AlleleError> {
-    let mut cmd = git_cmd(Some(repo));
+    status_with(git_cmd(Some(repo)))
+}
+
+fn status_with(mut cmd: Command) -> Result<Vec<ChangedFile>, AlleleError> {
     cmd.arg("status").arg("--porcelain").arg("-z");
     let output =
         run_git(cmd, "status --porcelain -z").map_err(|e| AlleleError::Git(e.to_string()))?;
@@ -2159,6 +2171,26 @@ mod tests {
         let (_dir, path) = make_canonical("hello");
         fs::write(path.join("file.txt"), "modified").unwrap();
         assert!(is_working_tree_dirty(&path));
+    }
+
+    /// Git writes the index anew when a file's date changed, under a lock.
+    #[test]
+    fn a_check_without_lock_leaves_the_index_alone() {
+        let (_dir, path) = make_canonical("same\n");
+        let file = fs::File::options()
+            .write(true)
+            .open(path.join("file.txt"))
+            .unwrap();
+        let earlier = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        file.set_modified(earlier).unwrap();
+        let index = || fs::read(path.join(".git/index")).unwrap();
+        let before = index();
+        assert!(!is_dirty_without_lock(&path));
+        assert!(index() == before, "not touched");
+        assert!(!is_working_tree_dirty(&path));
+        assert!(index() != before, "the ordinary check does write it");
+        fs::write(path.join("new.txt"), "x").unwrap();
+        assert!(is_dirty_without_lock(&path));
     }
 
     #[test]

@@ -22,6 +22,9 @@ Changes on `master` awaiting the next tagged release.
   you" and above the message box. It works for a session on another Mac too, once both Macs
   have this version. Claude Code doesn't document where it keeps the plan: if that changes,
   the Plan tab stops appearing.
+- **A switch for the agents of a paired Mac** (DEV-1778), under Settings → Machines, for each
+  Mac that has control. Off, its agents can't start, stop or write to sessions here. You
+  still can, from that Mac.
 
 ### Changed
 - **A session on another Mac has a Discard button on its row** (DEV-2204), as one on this Mac

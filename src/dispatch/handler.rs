@@ -47,11 +47,13 @@ pub fn handle(
         // which takes seconds, so they answer on the socket's reply channel
         // directly rather than blocking the drain. See `dispatch::create`
         // and `dispatch::manage`.
-        Request::SessionsCreate(_)
+        Request::RunnerOffer { .. }
+        | Request::SessionsCreate(_)
         | Request::SessionsInterrupt { .. }
         | Request::SessionsPrompt { .. } => Response::Error {
             code: ErrorCode::Internal,
-            message: "this op must be routed to dispatch::create or dispatch::manage".to_string(),
+            message: "this op must be routed to dispatch::create, dispatch::manage or runner"
+                .to_string(),
         },
         // DEV-1267. Posting returns at once: the session carries on with the
         // option it assumed, and the answer comes back when it is next idle.

@@ -447,6 +447,11 @@ pub enum SettingsAction {
         peer: crate::remote::PeerId,
         allowed: bool,
     },
+    /// Let a paired machine's agents use this Mac, or stop it (DEV-1194).
+    SetPeerAgents {
+        peer: crate::remote::PeerId,
+        allowed: bool,
+    },
     /// Change the letters and colour that mark a paired Mac's sessions here.
     SetPeerTag {
         peer: crate::remote::PeerId,

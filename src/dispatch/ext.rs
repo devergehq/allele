@@ -194,9 +194,10 @@ pub(crate) fn handle(
         }
     };
     let needs = match request {
-        Request::ProjectsList | Request::SessionsList | Request::SessionsStatus { .. } => {
-            Capability::Observe
-        }
+        Request::ProjectsList
+        | Request::RunnerOffer { .. }
+        | Request::SessionsList
+        | Request::SessionsStatus { .. } => Capability::Observe,
         // Refused by the handler, whatever the connection was granted.
         Request::ProjectsAdd(_)
         | Request::ProjectsCheck { .. }

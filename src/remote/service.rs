@@ -668,6 +668,17 @@ impl RemoteService {
         Ok(())
     }
 
+    /// Let `peer`'s agents use this Mac, or stop it (DEV-1194).
+    pub fn set_agents(&self, peer: PeerId, allowed: bool) -> Result<()> {
+        self.inner.registry.set_agents(peer, allowed)?;
+        tracing::info!(
+            "{} {} use by its agents",
+            peer.short(),
+            if allowed { "granted" } else { "lost" }
+        );
+        Ok(())
+    }
+
     /// Change the letters and colour that mark this Mac's sessions here.
     pub fn set_tag(&self, peer: PeerId, tag: super::tag::MachineTag) -> Result<()> {
         self.inner.registry.set_tag(peer, tag)
@@ -877,6 +888,7 @@ pub(crate) fn call_deadline(op: &Request) -> Duration {
         Request::SessionsPrompt { .. } => Duration::from_secs(60),
         // The check itself is stopped after `ready::LIMIT`.
         Request::ProjectsCheck { .. } => crate::ready::LIMIT + Duration::from_secs(30),
+        Request::RunnerOffer { .. } => crate::runner::ANSWER_LIMIT,
         // The host answers before it clones; the rest arrives as updates.
         Request::ProjectsAdd(_)
         | Request::ProjectsList

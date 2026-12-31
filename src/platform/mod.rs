@@ -14,6 +14,8 @@
 //!   "unknown" (DEV-1817).
 //! - [`Permissions`] — whether macOS is asking a question, and how busy its
 //!   permission checks are (macOS) vs "no question, unknown" (DEV-2077).
+//! - [`Vitals`] — how busy the machine is, and the memory and disk it has left
+//!   (macOS) vs "unknown" (DEV-1778).
 //!
 //! Adapters DELEGATE to existing `crate::clone`, `crate::browser`,
 //! `crate::hooks` modules rather than duplicating logic. This is
@@ -35,6 +37,8 @@ pub(crate) mod apple_permissions;
 pub(crate) mod apple_power;
 #[cfg(target_os = "macos")]
 pub(crate) mod apple_presence;
+#[cfg(target_os = "macos")]
+pub(crate) mod apple_vitals;
 mod one_at_a_time;
 pub(crate) mod stand_in;
 pub(crate) mod unsupported;
@@ -212,6 +216,36 @@ pub(crate) trait Permissions: Send + Sync {
     fn checks_in_last(&self, span: std::time::Duration) -> Option<usize>;
 }
 
+/// The processor's counters since the machine started, over all cores. They wrap.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CpuTicks {
+    pub(crate) busy: u32,
+    pub(crate) idle: u32,
+}
+
+/// How short the machine is of memory, in the OS's own words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Memory {
+    Normal,
+    Warning,
+    Critical,
+}
+
+/// How busy the machine is, and what it has left (DEV-1778). `None` for what
+/// the OS does not say.
+pub(crate) trait Vitals: Send + Sync {
+    fn cpu_ticks(&self) -> Option<CpuTicks>;
+
+    /// The five-minute load average.
+    fn load(&self) -> Option<f64>;
+
+    fn memory(&self) -> Option<Memory>;
+
+    /// Bytes free on the volume that holds `path`, which need not exist yet.
+    fn free_disk(&self, path: &Path) -> Option<u64>;
+}
+
 /// Bundle of trait objects representing the current platform's
 /// adapters. Stored once globally via [`Platform::install_global`];
 /// subsystems get cheap `Arc` clones to pass into background tasks.
@@ -226,6 +260,7 @@ pub(crate) struct Platform {
     pub(crate) notifier: Arc<dyn Notifier>,
     pub(crate) presence: Arc<dyn Presence>,
     pub(crate) permissions: Arc<dyn Permissions>,
+    pub(crate) vitals: Arc<dyn Vitals>,
 }
 
 impl Platform {
@@ -244,6 +279,7 @@ impl Platform {
                 notifier: Arc::new(apple_notifier::AppleNotifier::default()),
                 presence: Arc::new(apple_presence::ApplePresence),
                 permissions: Arc::new(apple_permissions::ApplePermissions),
+                vitals: Arc::new(apple_vitals::AppleVitals),
             }
         }
         #[cfg(not(target_os = "macos"))]
@@ -257,6 +293,7 @@ impl Platform {
                 notifier: Arc::new(unsupported::NoNotifier),
                 presence: Arc::new(unsupported::NoPresence),
                 permissions: Arc::new(unsupported::NoPermissions),
+                vitals: Arc::new(unsupported::NoVitals),
             }
         }
     }
@@ -302,6 +339,7 @@ impl Platform {
             notifier: Arc::clone(&self.notifier),
             presence: Arc::clone(&self.presence),
             permissions: Arc::clone(&self.permissions),
+            vitals: Arc::clone(&self.vitals),
         }
     }
 }

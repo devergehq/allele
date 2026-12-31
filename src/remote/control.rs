@@ -37,7 +37,7 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::broadcast::error::RecvError;
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::timeout;
 
@@ -52,15 +52,27 @@ use crate::project_adds::{AddUpdate, Asked, ProjectAdds};
 use crate::ready::ReadyChecks;
 use crate::status_feed::StatusFeed;
 
-/// Requests one connection may have in flight. Past this the host stops
-/// reading that stream until one finishes — backpressure on a peer that
-/// floods, rather than a queue of creates on the foreground thread.
+/// Requests one connection may have in flight. The others wait, but not in the
+/// loop that reads the stream: whatever comes after them is still read.
 pub const MAX_IN_FLIGHT: usize = 8;
+
+/// How many of them its agents may have, so that the person at that Mac never
+/// waits for their creates.
+pub(super) const MAX_BY_AGENTS: usize = MAX_IN_FLIGHT - 2;
+
+/// Requests one connection may have in flight or waiting, for the person there
+/// and for its agents each. Past this the host refuses at once: a peer that
+/// floods gets no longer queue.
+pub(super) const MAX_OPEN: usize = 64;
+
+/// Offers have slots of their own: creates can hold all the others for minutes,
+/// and this Mac would look as if it couldn't be reached.
+const MAX_OFFERS: usize = 2;
 
 const NOT_PAIRED: &str = "this machine is not paired";
 
 /// Responses and pushes waiting to be written on one stream.
-const OUTBOX: usize = 2 * MAX_IN_FLIGHT;
+const OUTBOX: usize = 2 * (MAX_IN_FLIGHT + MAX_OFFERS);
 
 // ── permissions ───────────────────────────────────────────────────────────
 
@@ -91,7 +103,10 @@ pub fn need(op: &Request, by: Option<AskedBy>) -> Need {
         }
         Request::ProjectsAdd(_) => Need::AddProjects,
         // It runs the project's command, as a session's `startup` does.
+        // An offer is only of use to a Mac that may start sessions here, and it
+        // says how busy this one is.
         Request::ProjectsCheck { .. }
+        | Request::RunnerOffer { .. }
         | Request::SessionsCreate(_)
         | Request::SessionsInterrupt { .. }
         | Request::SessionsPrompt { .. }
@@ -125,6 +140,7 @@ pub fn op_name(op: &Request) -> &'static str {
         Request::ProjectsList => "projects_list",
         Request::ProjectsAdd(_) => "projects_add",
         Request::ProjectsCheck { .. } => "projects_check",
+        Request::RunnerOffer { .. } => "runner_offer",
         Request::SessionsList => "sessions_list",
         Request::SessionsStatus { .. } => "sessions_status",
         Request::SessionsCreate(_) => "sessions_create",
@@ -189,7 +205,7 @@ impl ControlQueue {
 impl RemoteDispatch for ControlQueue {
     /// `control.sock`'s own hand-off, so the two cannot differ on timeouts or
     /// errors. It blocks on a std channel, so it runs on the blocking pool —
-    /// at most [`MAX_IN_FLIGHT`] threads per connection.
+    /// at most [`MAX_IN_FLIGHT`] and [`MAX_OFFERS`] threads per connection.
     async fn call(&self, op: Request, by: Option<AskedBy>) -> Response {
         let tx = self.tx.clone();
         tokio::task::spawn_blocking(move || forward(op, None, by, &tx))
@@ -357,6 +373,70 @@ async fn refuse_protocol(peer: PeerId, mut stream: PeerStream, protocol: u32) ->
     }
 }
 
+/// What one control stream's requests wait for. Closed when it ends.
+#[derive(Clone)]
+struct Slots {
+    all: Arc<Semaphore>,
+    agents: Arc<Semaphore>,
+    offers: Arc<Semaphore>,
+}
+
+impl Default for Slots {
+    fn default() -> Self {
+        Self {
+            all: Arc::new(Semaphore::new(MAX_IN_FLIGHT)),
+            agents: Arc::new(Semaphore::new(MAX_BY_AGENTS)),
+            offers: Arc::new(Semaphore::new(MAX_OFFERS)),
+        }
+    }
+}
+
+type Slot = Vec<OwnedSemaphorePermit>;
+
+impl Slots {
+    fn wanted(&self, op: &Request, by: Option<AskedBy>) -> Vec<Arc<Semaphore>> {
+        let wanted = match (op, by) {
+            (Request::RunnerOffer { .. }, _) => vec![&self.offers],
+            (_, Some(AskedBy::Agent)) => vec![&self.agents, &self.all],
+            _ => vec![&self.all],
+        };
+        wanted.into_iter().cloned().collect()
+    }
+
+    /// A slot that is free now.
+    fn free(&self, op: &Request, by: Option<AskedBy>) -> Option<Slot> {
+        let wanted = self.wanted(op, by).into_iter();
+        wanted.map(|s| s.try_acquire_owned().ok()).collect()
+    }
+
+    /// Wait for a slot. `None` once the stream has ended.
+    async fn wait(&self, op: &Request, by: Option<AskedBy>) -> Option<Slot> {
+        let mut slot = Slot::new();
+        for semaphore in self.wanted(op, by) {
+            slot.push(semaphore.acquire_owned().await.ok()?);
+        }
+        Some(slot)
+    }
+
+    /// Give none any more: nothing that still waits may start when nobody
+    /// hears of it. What has a slot runs on.
+    fn close(&self) {
+        for semaphore in [&self.all, &self.agents, &self.offers] {
+            semaphore.close();
+        }
+    }
+}
+
+/// Closes the slots when the stream's task ends, however it ends: when the
+/// whole connection goes, the listener drops that task where it stands.
+struct ClosesSlots(Slots);
+
+impl Drop for ClosesSlots {
+    fn drop(&mut self) {
+        self.0.close();
+    }
+}
+
 async fn run(
     conn: &Arc<dyn PeerConnection>,
     stream: PeerStream,
@@ -397,7 +477,9 @@ async fn run(
         let _ = send.shutdown().await;
     });
 
-    let in_flight = Arc::new(Semaphore::new(MAX_IN_FLIGHT));
+    let slots = Slots::default();
+    let closes_slots = ClosesSlots(slots.clone());
+    let [open, open_by_agents] = [(); 2].map(|()| Arc::new(Semaphore::new(MAX_OPEN)));
     let mut status_push: Option<JoinHandle<()>> = None;
     // Say how the adds this stream asked for are going, and what the peer may
     // do when that changes. Stopped with the stream; the adds themselves
@@ -476,23 +558,6 @@ async fn run(
                 }
             }
             Admission::Allowed => {
-                let Ok(permit) = Arc::clone(&in_flight).acquire_owned().await else {
-                    break Ended::Stream;
-                };
-                // The wait for a slot can be long (creates clone workspaces);
-                // a grant revoked meanwhile must stop this request too.
-                if !still_allowed(registry, peer, &op, by) {
-                    tracing::debug!(
-                        "remote: {} {} refused: grant changed while queued",
-                        peer.short(),
-                        op_name(&op)
-                    );
-                    let result = denied(&op, need(&op, by));
-                    if out.send(Frame::Response { id, result }).await.is_err() {
-                        break Ended::Stream;
-                    }
-                    continue;
-                }
                 if let Request::ProjectsAdd(request) = op {
                     let (result, asked) = match ctx.project_adds.ask(request) {
                         Ok(asked) => {
@@ -513,28 +578,56 @@ async fn run(
                     }
                     continue;
                 }
-                if let Request::ProjectsCheck { project } = op {
-                    let (out, asked) = (out.clone(), ctx.ready_checks.ask(&project));
-                    tokio::spawn(async move {
-                        let result = match asked.answer().await {
+                let open = match by {
+                    Some(AskedBy::Agent) => &open_by_agents,
+                    _ => &open,
+                };
+                let Ok(place) = Arc::clone(open).try_acquire_owned() else {
+                    let result = Response::Error {
+                        code: ErrorCode::CapacityExceeded,
+                        message: "too many requests at once; try again shortly".into(),
+                    };
+                    if out.send(Frame::Response { id, result }).await.is_err() {
+                        break Ended::Stream;
+                    }
+                    continue;
+                };
+                let (out, registry) = (out.clone(), registry.clone());
+                let (dispatch, checks) = (Arc::clone(&ctx.dispatch), ctx.ready_checks.clone());
+                let (slots, free) = (slots.clone(), slots.free(&op, by));
+                tokio::spawn(async move {
+                    let slot = match free {
+                        Some(slot) => slot,
+                        None => match slots.wait(&op, by).await {
+                            Some(slot) => slot,
+                            None => return,
+                        },
+                    };
+                    // The wait for a slot can be long (creates clone workspaces);
+                    // a grant revoked meanwhile must stop this request too.
+                    let result = if !still_allowed(&registry, peer, &op, by) {
+                        tracing::debug!(
+                            "remote: {} {} refused: grant changed while queued",
+                            peer.short(),
+                            op_name(&op)
+                        );
+                        denied(&op, need(&op, by))
+                    } else if let Request::ProjectsCheck { project } = op {
+                        match checks.ask(&project).answer().await {
                             Ok(readiness) => Response::ProjectChecked { readiness },
                             Err(message) => internal(&message),
-                        };
-                        let _ = out.send(Frame::Response { id, result }).await;
-                        drop(permit);
-                    });
-                    continue;
-                }
-                let (out, dispatch) = (out.clone(), Arc::clone(&ctx.dispatch));
-                tokio::spawn(async move {
-                    let result = redact(dispatch.call(localise(op), by).await);
+                        }
+                    } else {
+                        redact(dispatch.call(localise(op), by).await)
+                    };
                     let _ = out.send(Frame::Response { id, result }).await;
-                    drop(permit);
+                    drop((slot, place));
                 });
             }
         }
     };
 
+    drop(closes_slots);
     // Stop the screen streams first: their tasks hold the outbox open.
     drop(attachments);
     // The push holds an outbox sender and never finishes on its own; stop it
