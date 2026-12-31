@@ -105,6 +105,10 @@ pub struct SessionBundleMeta {
     /// syncing to another machine is not capped.
     #[serde(default)]
     pub origin: crate::session::SessionOrigin,
+    /// Handed over from or to another session (DEV-2171). Travels
+    /// so that moving a session doesn't let it hand over again.
+    #[serde(default, skip_serializing_if = "crate::session::Handover::is_empty")]
+    pub handover: crate::session::Handover,
     /// Original creation time.
     pub started_at: SystemTime,
     /// Last observed activity time.
@@ -144,6 +148,7 @@ impl SessionBundleMeta {
             skip_orchestration: !session.orchestration().runs_startup(),
             orchestration: Some(session.orchestration()),
             origin: session.origin.clone(),
+            handover: session.handover.clone(),
             started_at: session.started_at,
             last_active: session.last_active,
             active_runtime_secs: session.active_runtime_secs,
@@ -194,6 +199,7 @@ impl SessionBundleMeta {
             skip_orchestration: self.skip_orchestration,
             orchestration: Some(self.orchestration()),
             origin: self.origin.clone(),
+            handover: self.handover.clone(),
             // When you last looked is this Mac's own record (DEV-1353);
             // another Mac's would make the strip's "away" mean nothing here.
             last_viewed_at: None,
@@ -296,6 +302,7 @@ mod tests {
             skip_orchestration: true,
             orchestration: Some(crate::session::Orchestration::Nothing),
             origin: crate::session::SessionOrigin::Human,
+            handover: Default::default(),
             last_viewed_at: None,
             viewed_tree: None,
         }

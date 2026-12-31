@@ -29,6 +29,7 @@ use super::placed::Row;
 use super::{app, route, Offer};
 use crate::app_services::AppServices;
 use crate::dispatch::create::find_session;
+use crate::dispatch::handover;
 use crate::dispatch::protocol::{AskedBy, CreateRequest, ErrorCode, Machine, Request, Response};
 use crate::git::NotPushed;
 use crate::remote::follow::CallError;
@@ -71,6 +72,10 @@ pub(super) fn forward(
     let Some(wanted) = wanted.filter(|m| !m.is_empty()) else {
         return false;
     };
+    if let Some(refusal) = cx.update(|cx| handover::refusal(request, cx)) {
+        let _ = reply.send(refusal);
+        return true;
+    }
     if wanted.eq_ignore_ascii_case(auto::AUTO) {
         auto::forward(request.clone(), reply.clone(), cx);
         return true;
@@ -138,6 +143,14 @@ where
             ..Row::default()
         });
         save().await;
+    }
+    // Again, because it may have handed over while the Macs were asked.
+    if let Some(refusal) = cx.update(|cx| handover::refusal(&request, cx)) {
+        if let Some(placed) = &placed {
+            placed.forget(&new);
+            save().detach();
+        }
+        return refusal;
     }
     let (mut answer, there) = create(&machine, project, &new, request, ask).await;
     if let Response::Created { session } = &mut answer {

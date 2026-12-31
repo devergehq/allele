@@ -747,6 +747,7 @@ mod tests {
                 label: "old work".into(),
                 archived_at: 0,
                 orchestration: None,
+                handover: Default::default(),
             }],
             ..Default::default()
         };

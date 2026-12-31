@@ -206,11 +206,17 @@ pub(crate) fn leave_feed_when_closed(cx: &mut Context<AppState>) {
 fn open(cx: &mut App, seed: Seed) -> WindowHandle<AppState> {
     let Seed {
         settings: loaded_settings,
-        state: loaded_state,
+        state: mut loaded_state,
         state_notice,
         workspace,
         state_repo,
     } = seed;
+    let recalled = match (paths::state_file(), paths::workspace_states_dir()) {
+        (Some(json), Some(dir)) => {
+            crate::dispatch::handover::recall(&mut loaded_state, &json, &dir, cx)
+        }
+        _ => false,
+    };
     let shows = match &workspace {
         Some(open) => Shows::Workspace(open.file.clone()),
         None => Shows::AllProjects,
@@ -387,6 +393,7 @@ fn open(cx: &mut App, seed: Seed) -> WindowHandle<AppState> {
                                         archived_at: entry.timestamp,
                                         // A bare ref records no mode.
                                         orchestration: None,
+                                        handover: Default::default(),
                                     });
                                 }
                             }
@@ -455,6 +462,7 @@ fn open(cx: &mut App, seed: Seed) -> WindowHandle<AppState> {
                         session.branch_locked = persisted.branch_locked;
                         conversations::repair_session_pointer(&mut session);
                         session.origin = persisted.origin.clone();
+                        session.handover = persisted.handover.clone();
                         project.sessions.push(session);
                     }
 
@@ -795,7 +803,7 @@ fn open(cx: &mut App, seed: Seed) -> WindowHandle<AppState> {
                         sidebar_filter: String::new(),
                         pending_startup: None,
                         base_infra_status: None,
-                        state_dirty: false,
+                        state_dirty: recalled,
                         settings_dirty: false,
                         state_gate: Default::default(),
                         settings_gate: Default::default(),
@@ -814,6 +822,7 @@ fn open(cx: &mut App, seed: Seed) -> WindowHandle<AppState> {
                         // Captured on the first render (see `Render`).
                         main_window: None,
                         pending_dispatch_origins: Default::default(), // DEV-415
+                        pending_handovers: Default::default(),        // DEV-2171
                         failed_creates: Default::default(),           // DEV-1194
                         pending_session_groups: Default::default(),   // DEV-853
                         workspace,

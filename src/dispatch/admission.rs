@@ -15,6 +15,9 @@
 //!   when the work is parallelisable" fires in every child, so unbounded
 //!   recursion is the rule working correctly rather than a misuse.
 //!
+//! A handover goes past the first and keeps its place in the second. What stops
+//! that from multiplying is in [`super::handover`] (DEV-2171).
+//!
 //! ## What this does not bound
 //!
 //! The depth limit bounds **dispatch** recursion completely and **total**
@@ -123,6 +126,9 @@ pub fn admit(
 /// a human can see what they are doing and an orchestrator in a loop cannot.
 /// Aggregated globally rather than per dispatcher; see [`super::admission`].
 ///
+/// One that a counted session handed its work over to counts as well, although it
+/// is the user's (DEV-2171).
+///
 /// "Exist" is literal: a suspended or finished worker holds its slot until it
 /// is discarded, which is what `sessions.discard` is for. A create still
 /// provisioning its workspace does **not** yet count — its origin is parked in
@@ -133,7 +139,7 @@ pub fn live_dispatched_count(state: &AppState) -> usize {
         .projects
         .iter()
         .flat_map(|p| p.sessions.iter())
-        .filter(|s| s.origin.is_dispatched())
+        .filter(|s| s.counts_as_dispatched())
         .count()
 }
 
