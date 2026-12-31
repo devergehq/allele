@@ -163,6 +163,7 @@ impl AppState {
             } else {
                 "Creating session folder…".into()
             },
+            archiving: false,
         });
         cx.notify();
 
@@ -466,6 +467,26 @@ impl AppState {
         .detach();
     }
 
+    /// Whether a new session takes the keyboard and the selection when it lands.
+    /// Not when nobody at this window asked for it: an agent did, or a person at
+    /// a paired Mac (DEV-1194). Read before its parked origin is claimed.
+    pub(crate) fn arrival_focus(&self, session_id: &str) -> InitialFocus {
+        InitialFocus::unless_dispatched(self.pending_dispatch_origins.contains_key(session_id))
+    }
+
+    /// A session's folder could not be made. The banner says why here, and
+    /// whoever dispatched it is told the same (DEV-1194).
+    pub(crate) fn creation_failed(&mut self, project_idx: usize, session_id: &str, why: String) {
+        if let Some(project) = self.projects.get_mut(project_idx) {
+            project.loading_sessions.retain(|l| l.id != session_id);
+        }
+        if self.pending_dispatch_origins.remove(session_id).is_some() {
+            self.failed_creates
+                .insert(session_id.to_string(), why.clone());
+        }
+        self.pull_warning = Some(why);
+    }
+
     /// Create a new session with custom details (name, branch, agent, prompt),
     /// returning the id it was given.
     ///
@@ -480,7 +501,8 @@ impl AppState {
     /// follow the session afterwards used to snapshot the project's session
     /// list and diff it once this returned, which silently claimed a different
     /// session's id whenever anything else was mid-provisioning. The id is
-    /// minted here, so it is handed back here (DEV-601).
+    /// minted here, so it is handed back here (DEV-601). Only a paired Mac's
+    /// agent brings its own, as `session_id` (DEV-2199).
     pub(crate) fn add_session_to_project_with_details(
         &mut self,
         project_idx: usize,
@@ -489,6 +511,7 @@ impl AppState {
         explicit_agent_id: Option<String>,
         initial_prompt: Option<String>,
         orchestration: crate::session::Orchestration,
+        session_id: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<String> {
@@ -525,7 +548,7 @@ impl AppState {
         )
         .cloned();
 
-        let session_id = uuid::Uuid::new_v4().to_string();
+        let session_id = session_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
         let default_label = match &agent {
             Some(a) => format!("{} {session_count}", a.display_name),
             None => format!("Shell {session_count}"),
@@ -576,6 +599,7 @@ impl AppState {
             } else {
                 "Creating session folder…".into()
             },
+            archiving: false,
         });
         cx.notify();
 
@@ -711,10 +735,7 @@ impl AppState {
                 // the loading placeholder, and tell the user how to fix it.
                 // The background task already deleted the clone.
                 if let Some(msg) = branch_error {
-                    if let Some(project) = this.projects.get_mut(project_idx) {
-                        project.loading_sessions.retain(|l| l.id != session_id);
-                    }
-                    this.pull_warning = Some(msg);
+                    this.creation_failed(project_idx, &session_id, msg);
                     cx.notify();
                     return;
                 }
@@ -766,11 +787,7 @@ impl AppState {
                 // synchronously when the create call returns, long before the
                 // clone lands here, so it is already readable. DEV-425 made
                 // the same call for the sidebar selection further down.
-                let initial_focus = InitialFocus::unless_dispatched(
-                    this.pending_dispatch_origins
-                        .get(&session_id)
-                        .is_some_and(|origin| origin.is_dispatched()),
-                );
+                let initial_focus = this.arrival_focus(&session_id);
                 let initial_font_size = this.user_settings.font_size;
                 let terminal_view = cx.new(|cx| {
                     TerminalView::new(
@@ -913,7 +930,6 @@ impl AppState {
                 if let Some(group) = this.pending_session_groups.remove(&session.id) {
                     session.group = Some(group);
                 }
-                let dispatched = session.origin.is_dispatched();
 
                 let Some(project) = this.projects.get_mut(project_idx) else {
                     return;
@@ -931,8 +947,8 @@ impl AppState {
                 // *more* disruptive than starting them by hand, which defeats
                 // the point. The session still appears in the sidebar with its
                 // "dispatched by …" attribution, so it is announced without
-                // interrupting.
-                if !dispatched {
+                // interrupting. The keyboard and the selection go together.
+                if initial_focus == InitialFocus::Take {
                     this.active = Some(cursor);
                 }
                 this.apply_project_config(cursor, initial_focus, window, cx);
@@ -1540,6 +1556,7 @@ impl AppState {
             session.operation_error = None;
             session.set_status(SessionStatus::Running);
             session.last_active = std::time::SystemTime::now();
+            session.launched_at = Some(session.last_active);
             // Pin the resolved agent so subsequent resumes pick up the
             // same adapter even if the global default changes. Leaves a
             // previously-stored id alone when nothing could be resolved.
@@ -1701,6 +1718,7 @@ impl AppState {
                 id: placeholder_id.clone(),
                 label: format!("{removed_label} (archiving)"),
                 status: "Archiving session folder…".into(),
+                archiving: true,
             });
         }
 

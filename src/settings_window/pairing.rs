@@ -216,12 +216,30 @@ fn peer_row(
     let mut body = div().flex().flex_col().gap(px(6.0));
     // Only means something together with control, so it shows with it.
     if control {
-        body = body.child(add_projects_switch(
-            i,
-            id,
-            peer.permissions.add_projects,
-            cx,
-        ));
+        let (adds, agents) = (peer.permissions.add_projects, peer.permissions.agents);
+        body = body
+            .child(peer_switch(
+                format!("peer-add-projects-{i}"),
+                adds,
+                move || SettingsAction::SetPeerAddProjects {
+                    peer: id,
+                    allowed: !adds,
+                },
+                "Add projects. It can have this Mac clone a repository, and a cloned \
+                 project can run its own commands here.",
+                cx,
+            ))
+            .child(peer_switch(
+                format!("peer-agents-{i}"),
+                agents,
+                move || SettingsAction::SetPeerAgents {
+                    peer: id,
+                    allowed: !agents,
+                },
+                "Agents. Its agents can start sessions here, send a message to any \
+                 session, and stop the ones that agents started.",
+                cx,
+            ));
     }
     if editing {
         body = body.child(tag_editor(section, id, cx));
@@ -232,23 +250,19 @@ fn peer_row(
     row.into_any_element()
 }
 
-/// Whether a Mac that has control may also add projects here (DEV-2030).
-fn add_projects_switch(
-    i: usize,
-    peer: PeerId,
+/// What a Mac that has control may do besides (DEV-2030, DEV-1194).
+fn peer_switch(
+    id: String,
     on: bool,
+    flip: impl Fn() -> SettingsAction + 'static,
+    text: &'static str,
     cx: &mut Context<SettingsWindowState>,
 ) -> Div {
     row()
         .child(switch(
-            SharedString::from(format!("peer-add-projects-{i}")),
+            SharedString::from(id),
             on,
-            cx.listener(move |this, _, _, cx| {
-                this.push_settings(
-                    SettingsAction::SetPeerAddProjects { peer, allowed: !on },
-                    cx,
-                );
-            }),
+            cx.listener(move |this, _, _, cx| this.push_settings(flip(), cx)),
         ))
         .child(
             div()
@@ -256,10 +270,7 @@ fn add_projects_switch(
                 .min_w(px(0.0))
                 .text_size(px(11.0))
                 .text_color(theme().text_secondary)
-                .child(
-                    "Add projects. It can have this Mac clone a repository, and a cloned \
-                     project can run its own commands here.",
-                ),
+                .child(text),
         )
 }
 

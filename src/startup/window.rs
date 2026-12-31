@@ -193,6 +193,15 @@ fn close_window(state: &mut AppState, window: &mut Window, cx: &mut Context<AppS
     });
 }
 
+/// A closed window's sessions leave the paired Macs' view. Not at quit:
+/// `StatusFeed::quitting`.
+pub(crate) fn leave_feed_when_closed(cx: &mut Context<AppState>) {
+    cx.on_release(|this: &mut AppState, _cx| {
+        this.status_feed.remove_part(this.feed_part);
+    })
+    .detach();
+}
+
 /// Open a window from `seed` and register it.
 fn open(cx: &mut App, seed: Seed) -> WindowHandle<AppState> {
     let Seed {
@@ -452,11 +461,7 @@ fn open(cx: &mut App, seed: Seed) -> WindowHandle<AppState> {
                     // Per-window pollers. What there is one of per process was
                     // started by `app_services::start` (DEV-1506).
                     startup::pollers::spawn_window(cx);
-                    // A closed window's sessions leave the paired Macs' view.
-                    cx.on_release(|this: &mut AppState, _cx| {
-                        this.status_feed.remove_part(this.feed_part);
-                    })
-                    .detach();
+                    leave_feed_when_closed(cx);
 
                     // The red ✕ closes the window and the workspace in it; the
                     // last one to close brings the welcome window back.
@@ -809,6 +814,7 @@ fn open(cx: &mut App, seed: Seed) -> WindowHandle<AppState> {
                         // Captured on the first render (see `Render`).
                         main_window: None,
                         pending_dispatch_origins: Default::default(), // DEV-415
+                        failed_creates: Default::default(),           // DEV-1194
                         pending_session_groups: Default::default(),   // DEV-853
                         workspace,
                         saved_bounds,

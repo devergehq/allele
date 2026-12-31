@@ -8,9 +8,9 @@
 //! subscription never has to hop to the UI thread to build a snapshot.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, watch};
 
 use super::diff::diff;
 use super::model::{FeedAttention, FeedStatus, SessionEntry, StatusDelta, StatusSnapshot};
@@ -21,6 +21,10 @@ use crate::session::{AttentionKind, Session, SessionStatus};
 /// lagged subscriber resubscribes and gets a fresh snapshot, so this bounds
 /// memory, not correctness.
 const DELTA_BUFFER: usize = 256;
+
+/// The longest that a first list waits for the windows of a launch. After it,
+/// a paired Mac gets what there is.
+pub(crate) const FIRST_LIST_WAIT: Duration = Duration::from_secs(30);
 
 /// A new subscriber's starting point: everything up to `snapshot.seq`, then
 /// every delta after it on `deltas`, with nothing missed in between.
@@ -39,6 +43,10 @@ struct Publisher {
     /// Each workspace window's sessions, by the window's part number
     /// (DEV-1506). The published view is these, in part order.
     parts: std::collections::BTreeMap<u64, Vec<SessionEntry>>,
+    /// Allele is quitting: the view stays as it is.
+    quitting: bool,
+    /// Allele is still opening its windows ([`StatusFeed::starting`]).
+    starting: watch::Sender<bool>,
 }
 
 #[derive(Clone)]
@@ -58,7 +66,41 @@ impl StatusFeed {
             last: Vec::new(),
             tx,
             parts: Default::default(),
+            quitting: false,
+            starting: watch::Sender::new(false),
         })))
+    }
+
+    /// The feed of an Allele that is launching. The network can be up before
+    /// the windows are, and a list sent then would say that every session is
+    /// gone. So the first list waits for [`windows_opened`](Self::windows_opened).
+    pub(crate) fn starting() -> Self {
+        let feed = Self::new();
+        feed.lock().starting.send_replace(true);
+        feed
+    }
+
+    /// Every window of this launch is open, or there is none to open.
+    pub(crate) fn windows_opened(&self) {
+        self.lock().starting.send_replace(false);
+    }
+
+    /// Wait until there is a list to send, for [`FIRST_LIST_WAIT`] at most. A
+    /// window that never opens holds up one wait, not each later one.
+    pub(crate) async fn first_list_due(&self) {
+        let mut starting = self.lock().starting.subscribe();
+        let opened = starting.wait_for(|starting| !starting);
+        if tokio::time::timeout(FIRST_LIST_WAIT, opened).await.is_err() {
+            tracing::warn!("status feed: no word that the windows are open; sending what there is");
+            self.windows_opened();
+        }
+    }
+
+    /// Allele is quitting, which closes every window while the network is
+    /// still up. The sessions aren't gone: they reopen with it. So a paired
+    /// Mac keeps the list it has.
+    pub(crate) fn quitting(&self) {
+        self.lock().quitting = true;
     }
 
     /// A feed already holding `projects`' sessions. Startup uses this: a
@@ -79,9 +121,13 @@ impl StatusFeed {
 
     /// Replace the published view with `current`, emitting one delta per
     /// difference. Returns how many were emitted. Idempotent: publishing the
-    /// same view twice emits nothing the second time.
+    /// same view twice emits nothing the second time. Does nothing once Allele
+    /// is [`quitting`](Self::quitting).
     pub(crate) fn publish(&self, current: Vec<SessionEntry>) -> usize {
         let mut p = self.lock();
+        if p.quitting {
+            return 0;
+        }
         let changes = diff(&p.last, &current);
         let emitted = changes.len();
         for change in changes {
@@ -413,6 +459,7 @@ mod tests {
             by_session_id: "a".into(),
             by_label: "a".into(),
             depth: 1,
+            chain: Vec::new(),
         };
         let said: Vec<bool> = entries_from_projects(&projects)
             .iter()
@@ -451,6 +498,35 @@ mod tests {
 
         fx.update(cx, |state, _w, cx| {
             state.apply_hook_event(hook("s1", "stop"), cx)
+        });
+
+        let deltas = drain(&mut sub);
+        assert!(
+            matches!(
+                deltas.as_slice(),
+                [StatusDelta {
+                    change: StatusChange::StatusChanged {
+                        status: FeedStatus::ResponseReady,
+                        ..
+                    },
+                    ..
+                }]
+            ),
+            "got {deltas:?}"
+        );
+    }
+
+    /// Claude Code sends no hook for an interrupted turn, so no hook handler
+    /// publishes it.
+    #[gpui::test]
+    fn an_interrupted_turn_is_a_delta(cx: &mut TestAppContext) {
+        let mut project = project("alpha", &["s1"]);
+        project.sessions[0].status = SessionStatus::Running;
+        let fx = Fixture::with_projects(vec![project], cx);
+        let mut sub = subscribe(&fx, cx);
+
+        fx.update(cx, |state, _w, _cx| {
+            crate::interrupted::stop(state, &["s1".to_string()])
         });
 
         let deltas = drain(&mut sub);

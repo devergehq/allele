@@ -88,11 +88,85 @@ pub enum SessionOrigin {
         /// dispatched session can assert about its own depth is something it
         /// can be wrong about, and the sessions doing the asserting are the
         /// ones running the rule that causes the recursion.
+        ///
+        /// It counts on this Mac only: a session that a paired Mac's agent
+        /// started is 1 here, however long its [`chain`](Self::Dispatched::chain).
         depth: u8,
+        /// Who started whom up to this session, the first one first and the
+        /// creating session last, across Macs (DEV-2199). To show and to log;
+        /// nothing is refused by it. Empty for one from an older Allele.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        chain: Vec<Ancestor>,
     },
 }
 
+/// The most links of a chain that are kept. The oldest go.
+const CHAIN_MAX: usize = 16;
+
+/// A session that started another, as it was called then.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Ancestor {
+    pub session_id: String,
+    pub name: String,
+    /// The paired Mac it is on, by its name on the Mac that wrote this down.
+    /// Absent for one on that same Mac.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
+}
+
+impl std::fmt::Display for Ancestor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.machine {
+            Some(machine) => write!(f, "{} ({machine})", self.name),
+            None => f.write_str(&self.name),
+        }
+    }
+}
+
+/// `chain` as the paired Mac `machine` sent it, fit to keep: whoever has no Mac
+/// in it is on that one, and so is the last, who asked for this session. The
+/// name is this Mac's for the other; the rest is what the other says.
+pub fn chain_from(machine: &str, chain: Vec<Ancestor>) -> Vec<Ancestor> {
+    let plain = |s: &str| -> String {
+        let shown = s.chars().filter(|c| !c.is_control());
+        shown.take(80).collect()
+    };
+    let skip = chain.len().saturating_sub(CHAIN_MAX);
+    let last = chain.len().saturating_sub(1);
+    let link = |(n, a): (usize, Ancestor)| Ancestor {
+        session_id: plain(&a.session_id),
+        name: plain(&a.name),
+        machine: Some(plain(match a.machine.as_deref() {
+            Some(other) if n < last => other,
+            _ => machine,
+        })),
+    };
+    chain.into_iter().enumerate().skip(skip).map(link).collect()
+}
+
 impl SessionOrigin {
+    /// The chain that a session started by this one, `session_id`, begins with.
+    pub fn chain_through(&self, session_id: &str, name: &str) -> Vec<Ancestor> {
+        let mut chain = self.chain().to_vec();
+        chain.push(Ancestor {
+            session_id: session_id.to_string(),
+            name: name.to_string(),
+            machine: None,
+        });
+        let over = chain.len().saturating_sub(CHAIN_MAX);
+        chain.drain(..over);
+        chain
+    }
+
+    /// Who started whom up to this session.
+    pub fn chain(&self) -> &[Ancestor] {
+        match self {
+            SessionOrigin::Human => &[],
+            SessionOrigin::Dispatched { chain, .. } => chain,
+        }
+    }
+
     /// 0 for a human-started session; the dispatch depth otherwise.
     pub fn depth(&self) -> u8 {
         match self {
@@ -612,6 +686,9 @@ pub struct Session {
     pub status: SessionStatus,
     /// Wall-clock time the session was originally started. Serialisable.
     pub started_at: SystemTime,
+    /// When its agent was last launched, by creating or resuming it. `None`
+    /// until this run of Allele has done so.
+    pub launched_at: Option<SystemTime>,
     /// When `status` last changed. Not persisted — a rehydrated session's
     /// state age starts at its resume, which is the only honest reading.
     ///
@@ -845,6 +922,7 @@ impl Session {
             terminal_view: Some(terminal_view),
             status: SessionStatus::Idle,
             started_at: now,
+            launched_at: Some(now),
             status_since: now,
             last_active: now,
             // Idle is a runtime-counting status, so the clock starts now.
@@ -918,6 +996,7 @@ impl Session {
             terminal_view: None,
             status: SessionStatus::Suspended,
             started_at,
+            launched_at: None,
             // Not `started_at`: this session has just been rehydrated, so its
             // state age is measured from the resume, not from its creation
             // days ago.

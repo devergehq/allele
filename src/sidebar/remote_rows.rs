@@ -73,13 +73,18 @@ pub(crate) fn tag_chip(tag: &MachineTag, offline: bool) -> Div {
 }
 
 /// What hovering a remote row says: the Mac's full name, and when it was last
-/// seen if it can't be reached.
-fn row_tooltip(machine: &MachineView, now: SystemTime) -> String {
-    match machine.link {
+/// seen if it can't be reached. Then `why` Allele chose that Mac, if it did.
+fn row_tooltip(machine: &MachineView, why: Option<&str>, now: SystemTime) -> String {
+    let place = match machine.link {
         MachineLink::Unreachable { .. } => {
             format!("On {} \u{b7} {}", machine.name, machine.link.describe(now))
         }
         _ => format!("On {} \u{2014} click to open it here", machine.name),
+    };
+    match why {
+        // One line would be wider than the window.
+        Some(why) => format!("{place}\n{}", why.replace(". ", ".\n").replace("; ", ";\n")),
+        None => place,
     }
 }
 
@@ -502,7 +507,9 @@ pub(super) fn render_remote_session_row(
     } else {
         status_dot.into_any_element()
     };
-    let tooltip = SharedString::from(row_tooltip(machine, now));
+    let services = cx.try_global::<crate::app_services::AppServices>();
+    let why = services.and_then(|s| s.placed.why(&session.id));
+    let tooltip = SharedString::from(row_tooltip(machine, why.as_deref(), now));
     let menu_key = row_key.clone();
     let menu_label = session.label.clone();
     let menu_host = machine.name.clone();
@@ -763,12 +770,14 @@ mod tests {
             link: MachineLink::Connected,
             projects: Vec::new(),
         };
-        assert!(row_tooltip(&mac, now).starts_with("On Studio"));
+        assert!(row_tooltip(&mac, None, now).starts_with("On Studio"));
+        let chosen = row_tooltip(&mac, Some("Allele chose Studio. Left out: Desk"), now);
+        assert!(chosen.ends_with("\nAllele chose Studio.\nLeft out: Desk"));
         mac.link = MachineLink::Unreachable {
             last_seen: now - Duration::from_secs(5 * 60),
         };
         assert_eq!(
-            row_tooltip(&mac, now),
+            row_tooltip(&mac, None, now),
             "On Studio \u{b7} unreachable \u{b7} last seen 5m ago"
         );
     }

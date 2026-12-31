@@ -25,6 +25,13 @@
 //! session is deliberately **left alive and visible**: a human can see an idle
 //! session and recover it, whereas a phantom success reported to an
 //! orchestrator is unrecoverable, because nothing ever looks at it again.
+//!
+//! ## A person at a paired Mac (DEV-1194)
+//!
+//! They get what New Session gives them here: a session of their own, outside
+//! the cap and the depth limit, with their prompt as they wrote it. The answer
+//! comes once the session exists, prompt or not, because they are looking at
+//! it from then on.
 
 use std::sync::mpsc::Sender;
 use std::time::Duration;
@@ -34,10 +41,13 @@ use gpui::{AsyncApp, WeakEntity};
 use crate::app_state::AppState;
 use crate::dispatch::address;
 use crate::dispatch::admission;
-use crate::dispatch::protocol::{CreateRequest, CreatedSession, ErrorCode, Response, SessionState};
+use crate::dispatch::protocol::{
+    AskedBy, CreateRequest, CreatedSession, ErrorCode, Response, SessionState,
+};
+use crate::dispatch::server::Origin;
 use crate::dispatch::update_in_main_window;
 use crate::session::{SessionOrigin, SessionStatus};
-use crate::{agents, config, git};
+use crate::{agents, git};
 
 /// How long to wait for the agent to consume its prompt before giving up on
 /// confirming it. Generous: a cold agent on a busy machine can take a while to
@@ -70,12 +80,13 @@ const SUBMIT_RETRIES_MS: [u128; 7] = [1_000, 2_500, 5_000, 10_000, 20_000, 40_00
 /// Run a create request to completion and answer on `reply`.
 pub(crate) fn spawn(
     request: CreateRequest,
+    origin: Origin,
     reply: Sender<Response>,
     this: WeakEntity<AppState>,
     cx: &mut AsyncApp,
 ) {
     cx.spawn(async move |cx| {
-        let response = run(request, &this, cx).await;
+        let response = run(request, origin, &this, cx).await;
         // A client that hung up is normal, not an error.
         let _ = reply.send(response);
     })
@@ -89,12 +100,16 @@ pub(crate) fn spawn(
 const HOLD_LIMIT: Duration = Duration::from_secs(150);
 
 /// Wait while macOS stands still. False if it still does after [`HOLD_LIMIT`].
-/// Only an agent's request waits: one without a calling session is a person's,
-/// from another Mac or a shell.
-async fn may_start(request: &CreateRequest, cx: &mut AsyncApp) -> bool {
+/// Only an agent's request waits. One without a calling session is a person's,
+/// from another Mac or a shell. An agent at a paired Mac is refused at once: its
+/// right to ask was checked before this and may be gone after a wait, and a
+/// waiting request holds up the person's own from that Mac.
+async fn may_start(request: &CreateRequest, asked_by: Option<AskedBy>, cx: &mut AsyncApp) -> bool {
+    let remote_agent = asked_by == Some(AskedBy::Agent);
+    let agents = request.caller_session_id.is_some() || remote_agent;
     let mut waited = Duration::ZERO;
-    while request.caller_session_id.is_some() && cx.update(|cx| crate::freeze::watch::holds(cx)) {
-        if waited >= HOLD_LIMIT {
+    while agents && cx.update(|cx| crate::freeze::watch::holds(cx)) {
+        if remote_agent || waited >= HOLD_LIMIT {
             return false;
         }
         cx.background_executor().timer(POLL_INTERVAL).await;
@@ -103,8 +118,14 @@ async fn may_start(request: &CreateRequest, cx: &mut AsyncApp) -> bool {
     true
 }
 
-async fn run(request: CreateRequest, this: &WeakEntity<AppState>, cx: &mut AsyncApp) -> Response {
-    if !may_start(&request, cx).await {
+pub(super) async fn run(
+    request: CreateRequest,
+    origin: Origin,
+    this: &WeakEntity<AppState>,
+    cx: &mut AsyncApp,
+) -> Response {
+    let asked_by = origin.asked_by();
+    if !may_start(&request, asked_by, cx).await {
         return error(
             ErrorCode::CapacityExceeded,
             "macOS on this Mac stands still, probably over an unanswered permission \
@@ -114,7 +135,7 @@ async fn run(request: CreateRequest, this: &WeakEntity<AppState>, cx: &mut Async
         );
     }
     let started = match update_in_main_window(this, cx, |state, window, cx| {
-        begin(&request, state, window, cx)
+        begin(&request, asked_by, state, window, cx)
     }) {
         Ok(inner) => inner,
         Err(e) => return error(ErrorCode::Internal, e.to_string()),
@@ -124,6 +145,19 @@ async fn run(request: CreateRequest, this: &WeakEntity<AppState>, cx: &mut Async
         Ok(s) => s,
         Err((code, message)) => return error(code, message),
     };
+    confirmed(started, origin, this, cx).await
+}
+
+/// Wait for what whoever asked is told about the session that was started.
+async fn confirmed(
+    started: Started,
+    origin: Origin,
+    this: &WeakEntity<AppState>,
+    cx: &mut AsyncApp,
+) -> Response {
+    if origin.asked_by() == Some(AskedBy::Person) {
+        return opened(started, this, cx).await;
+    }
 
     // Wait for allele to observe the prompt being submitted, re-sending the
     // submit keystroke on a backoff until it does. See `SUBMIT_RETRIES_MS`.
@@ -153,7 +187,7 @@ async fn run(request: CreateRequest, this: &WeakEntity<AppState>, cx: &mut Async
                     && observed.status != started.claimed_status =>
             {
                 return Response::Created {
-                    session: CreatedSession {
+                    session: Box::new(CreatedSession {
                         session_id: started.session_id,
                         name: started.name,
                         project: started.project,
@@ -162,19 +196,39 @@ async fn run(request: CreateRequest, this: &WeakEntity<AppState>, cx: &mut Async
                         // not exist until the agent has booted, and by now
                         // allele has watched it consume a prompt, so it has.
                         reply_to: observed.reply_to,
-                    },
+                        machine: None,
+                        missing_there: None,
+                        chosen_because: None,
+                    }),
                 };
+            }
+            Ok(Some(observed)) if observed.status == SessionStatus::Done => {
+                let shown = update_in_main_window(this, cx, |state, _window, cx| {
+                    last_words(origin, || {
+                        crate::dispatch::pty::last_lines(state, &started.session_id, LAST_LINES, cx)
+                    })
+                });
+                return ended(&started, origin, &shown.unwrap_or_default());
             }
             // The session vanished — closed by a human mid-create, most
             // likely. Report rather than spin to the deadline.
             Ok(None) => {
-                return error(
-                    ErrorCode::Internal,
-                    "session disappeared before its prompt was confirmed".to_string(),
-                )
+                let why = update_in_main_window(this, cx, |state, _window, _cx| {
+                    state.failed_creates.remove(&started.session_id)
+                });
+                return match why {
+                    Ok(Some(why)) => error(
+                        ErrorCode::CloneFailed,
+                        format!("\u{201c}{}\u{201d} was not started: {why}", started.name),
+                    ),
+                    _ => error(
+                        ErrorCode::Internal,
+                        "session disappeared before its prompt was confirmed".to_string(),
+                    ),
+                };
             }
             Ok(Some(_)) => continue,
-            Err(e) => return error(ErrorCode::Internal, e.to_string()),
+            Err(e) => return lost_sight(&started, &e),
         }
     }
 
@@ -189,6 +243,109 @@ async fn run(request: CreateRequest, this: &WeakEntity<AppState>, cx: &mut Async
             started.name,
             PROMPT_CONFIRM_TIMEOUT.as_secs(),
             SUBMIT_RETRIES_MS.len() + 1,
+        ),
+    )
+}
+
+/// How many lines of the terminal say why an agent ended.
+const LAST_LINES: usize = 5;
+
+/// What the terminal showed, for an agent on this Mac. One on a paired Mac isn't
+/// given it: what stands there can be private, and it need not see this Mac's
+/// screens to know that the session ended.
+fn last_words(origin: Origin, read: impl FnOnce() -> Vec<String>) -> Vec<String> {
+    if origin == Origin::ThisMac {
+        read()
+    } else {
+        Vec::new()
+    }
+}
+
+/// The agent's process ended before it was seen to take its prompt (DEV-2211).
+fn ended(started: &Started, origin: Origin, shown: &[String]) -> Response {
+    let mut message = format!(
+        "session {} started as \u{201c}{}\u{201d}, but its agent ended before Allele saw it take \
+         its prompt. The session is still in the sidebar, as done. Nothing runs in it, so discard \
+         it before you create another",
+        started.session_id, started.name
+    );
+    if !shown.is_empty() {
+        message += &format!(". Its terminal last showed:\n{}", shown.join("\n"));
+    }
+    // An Allele that doesn't say who asks is older than `agent_exited`. It drops
+    // the whole connection over a code it doesn't know.
+    let code = if origin == Origin::PairedMac(None) {
+        ErrorCode::PromptDeliveryUnconfirmed
+    } else {
+        ErrorCode::AgentExited
+    };
+    error(code, message)
+}
+
+/// How long a person's create waits for its session. A pull and a clone can be
+/// slow. Under the socket's [`REPLY_TIMEOUT`](super::server::REPLY_TIMEOUT), so
+/// that they still get an answer.
+const OPEN_LIMIT: Duration = Duration::from_secs(280);
+
+/// Answer a person once their session is there to open. It isn't watched for its
+/// prompt, and Enter is not sent again: they have it open, and Enter could
+/// answer what it asks them.
+async fn opened(started: Started, this: &WeakEntity<AppState>, cx: &mut AsyncApp) -> Response {
+    let mut waited = Duration::ZERO;
+    while waited < OPEN_LIMIT {
+        cx.background_executor().timer(POLL_INTERVAL).await;
+        waited += POLL_INTERVAL;
+        let look = update_in_main_window(this, cx, |state, _window, cx| {
+            observe(state, &started.session_id, cx)
+                .ok_or_else(|| state.failed_creates.remove(&started.session_id))
+        });
+        match look {
+            Ok(Ok(observed)) if observed.loading => {}
+            Ok(Ok(observed)) => {
+                return Response::Created {
+                    session: Box::new(CreatedSession {
+                        session_id: started.session_id,
+                        name: started.name,
+                        project: started.project,
+                        state: SessionState::from(observed.status),
+                        reply_to: observed.reply_to,
+                        machine: None,
+                        missing_there: None,
+                        chosen_because: None,
+                    }),
+                }
+            }
+            Ok(Err(reason)) => {
+                let reason = reason.map_or(".".to_string(), |r| format!(": {r}"));
+                return error(
+                    ErrorCode::CloneFailed,
+                    format!("\u{201c}{}\u{201d} was not started{reason}", started.name),
+                );
+            }
+            Err(e) => return lost_sight(&started, &e),
+        }
+    }
+    error(
+        ErrorCode::Internal,
+        format!(
+            "\u{201c}{}\u{201d} is still being set up. It shows in the sidebar when it is ready.",
+            started.name
+        ),
+    )
+}
+
+/// Its window went while its caller waited. The session may well come back with
+/// its workspace. Until then it is in no window, so its status says "not found".
+fn lost_sight(started: &Started, why: &crate::errors::AlleleError) -> Response {
+    let Started {
+        session_id, name, ..
+    } = started;
+    error(
+        ErrorCode::Internal,
+        format!(
+            "\u{201c}{name}\u{201d} was started, with the id {session_id}, but then Allele lost \
+             sight of it: {why}. If its workspace was closed, allele_sessions_status doesn't find \
+             it until that is open again. Don't create it again before you have looked there"
         ),
     )
 }
@@ -212,6 +369,8 @@ struct Started {
 /// never describe a different moment than the status it is reported beside.
 struct Observed {
     status: SessionStatus,
+    /// Its folder is still being made, so there is no session to open yet.
+    loading: bool,
     reply_to: Option<String>,
 }
 
@@ -223,9 +382,47 @@ struct Observed {
 /// modal raised for a caller that is not a person is a hang.
 fn begin(
     request: &CreateRequest,
+    asked_by: Option<AskedBy>,
     state: &mut AppState,
     window: &mut gpui::Window,
     cx: &mut gpui::Context<AppState>,
+) -> Result<Started, (ErrorCode, String)> {
+    begin_with(
+        request,
+        asked_by,
+        state,
+        cx,
+        |state, project, name, prompt, id, cx| {
+            state.add_session_to_project_with_details(
+                project,
+                name,
+                None,
+                None,
+                prompt,
+                request.orchestration,
+                id,
+                window,
+                cx,
+            )
+        },
+    )
+}
+
+/// [`begin`], with `make` to start the session's folder and return its id, which
+/// is the one it is given, if any. A test makes none.
+fn begin_with(
+    request: &CreateRequest,
+    asked_by: Option<AskedBy>,
+    state: &mut AppState,
+    cx: &mut gpui::Context<AppState>,
+    make: impl FnOnce(
+        &mut AppState,
+        usize,
+        String,
+        Option<String>,
+        Option<String>,
+        &mut gpui::Context<AppState>,
+    ) -> Option<String>,
 ) -> Result<Started, (ErrorCode, String)> {
     let project_idx = state
         .projects
@@ -261,21 +458,184 @@ fn begin(
 
     // An agent must actually be resolvable, or the session opens on a bare
     // shell and silently never answers anyone.
-    let project_override = config::ProjectConfig::load(&source_path).and_then(|c| c.agent);
-    if agents::resolve(
-        &state.user_settings.agents,
-        state.user_settings.default_agent.as_deref(),
-        project_override.as_deref(),
-        None,
-    )
-    .is_none()
-    {
+    if !agent_set_up(state) {
         return Err((
             ErrorCode::AgentNotConfigured,
             "no enabled agent with a resolvable binary".to_string(),
         ));
     }
 
+    // A person's own session is neither counted nor limited, as one started in
+    // this Mac's window isn't.
+    let by_person = asked_by == Some(AskedBy::Person);
+    let depth = if by_person {
+        None
+    } else {
+        Some(admit(request, state, cx)?)
+    };
+
+    let given = given_id(request, asked_by);
+    if let Some(id) = &given {
+        check_id(id, state, cx)?;
+    }
+
+    // Validated *before* a workspace is provisioned, so a refused group does
+    // not leave a clone and a branch behind for a request that failed. Interned
+    // in the same step, which is what makes `Review` join an existing `review`
+    // rather than creating a second group (DEV-853).
+    let group = match request.group.as_deref() {
+        Some(raw) => state.projects[project_idx]
+            .intern_group(raw)
+            .map_err(|e| (ErrorCode::BadRequest, e.message()))?,
+        None => None,
+    };
+
+    let name = unique_name(state, request.name.trim());
+    let (origin, prompt, sender) = match depth {
+        None => own_session(&request.prompt),
+        Some(depth) => dispatched(request, asked_by, depth, state),
+    };
+
+    // The id comes back from the call that minted it (DEV-601).
+    //
+    // It used to be inferred: snapshot `sessions` before, then take the first
+    // entry in `loading_sessions` that was not in that snapshot. The snapshot
+    // never included `loading_sessions`, and the new session is appended last,
+    // so any other entry already provisioning — a concurrent dispatch, a
+    // human's New Session, or a discard's "(archiving)" placeholder — was
+    // claimed in its place. Deterministic, not a race: wrong every time the
+    // list was non-empty. The caller then received a foreign id, the dispatch
+    // attribution was filed under it (leaving the real session `human` and
+    // undiscardable), and the submit retries below were typed into someone
+    // else's terminal.
+    let session_id =
+        make(state, project_idx, name.clone(), prompt.clone(), given, cx).ok_or_else(|| {
+            (
+                ErrorCode::CloneFailed,
+                "allele did not begin provisioning a session folder".to_string(),
+            )
+        })?;
+    // Before the prompt is typed, which waits for the session to start.
+    if let (Some(sender), Some(prompt)) = (sender, &prompt) {
+        crate::senders::record(&session_id, &sender, prompt);
+    }
+
+    // A session created a moment ago cannot already have consumed a prompt.
+    // If one has, the id does not describe this request, and confirming it
+    // would report success for a prompt this caller never delivered. The id
+    // fix above should make this unreachable; it is here so that any future
+    // path handing back a stale or already-running session fails loudly
+    // instead of silently certifying someone else's work.
+    let claimed_status = observe(state, &session_id, cx)
+        .map(|observed| observed.status)
+        .unwrap_or(SessionStatus::Suspended);
+    if consumed_prompt(claimed_status) {
+        return Err((
+            ErrorCode::Internal,
+            format!(
+                "session {session_id} had already consumed a prompt when it was claimed, \
+                 so it cannot be the session this request created"
+            ),
+        ));
+    }
+
+    // Recorded against the loading session so attribution survives even if
+    // provisioning fails and a human is left looking at the wreckage. A
+    // person's own is recorded too: it says that nobody at this window asked,
+    // so the keyboard and the selection stay where they are.
+    state
+        .pending_dispatch_origins
+        .insert(session_id.clone(), origin);
+    // Likewise the group: the clone lands asynchronously, so there is no
+    // `Session` to set it on yet. Claimed at materialisation (DEV-853).
+    if let Some(group) = group {
+        state
+            .pending_session_groups
+            .insert(session_id.clone(), group);
+    }
+
+    Ok(Started {
+        session_id,
+        name,
+        project: state.projects[project_idx].name.clone(),
+        claimed_status,
+    })
+}
+
+/// The id that a paired Mac's agent gives its new session (DEV-2199).
+fn given_id(request: &CreateRequest, asked_by: Option<AskedBy>) -> Option<String> {
+    let given = request.session_id.clone();
+    given.filter(|_| asked_by == Some(AskedBy::Agent))
+}
+
+/// Files and folders are named by it, so it has to look like one of ours, and
+/// it may not be another session's.
+fn check_id(
+    id: &str,
+    state: &AppState,
+    cx: &mut gpui::Context<AppState>,
+) -> Result<(), (ErrorCode, String)> {
+    let ours = uuid::Uuid::parse_str(id).is_ok_and(|uuid| uuid.to_string() == id);
+    let has = |state: &AppState| {
+        let mut starting = state.projects.iter().flat_map(|p| &p.loading_sessions);
+        // An archive is kept in git under its session's id.
+        let mut archived = state.projects.iter().flat_map(|p| &p.archives);
+        find_session(state, id).is_some()
+            || starting.any(|s| s.id == id)
+            || archived.any(|a| a.id == id)
+    };
+    let others = crate::open_windows::others(cx);
+    if ours && !has(state) && !others.iter().any(|o| has(o.read(cx))) {
+        return Ok(());
+    }
+    Err((
+        ErrorCode::BadRequest,
+        "the new session's id is not a free one".to_string(),
+    ))
+}
+
+/// Whether an agent would start for a project. Its `allele.json` can choose
+/// which one, but not that there is none: `agents::resolve` falls back to any.
+pub(crate) fn agent_set_up(state: &AppState) -> bool {
+    agents::resolve(&state.user_settings.agents, None, None, None).is_some()
+}
+
+/// What this Mac's limits say about one more dispatched session.
+pub(crate) struct Room {
+    /// Dispatched sessions there are now, in every window.
+    pub live: usize,
+    /// From the user's settings, never the request: see
+    /// [`admission::DispatchLimits`].
+    pub limits: admission::DispatchLimits,
+    /// The new session's depth, or which limit is in the way.
+    pub depth: Result<u8, ErrorCode>,
+}
+
+/// Whether `creator` may have one more. Changes and announces nothing.
+pub(crate) fn room(
+    creator: &SessionOrigin,
+    state: &AppState,
+    cx: &mut gpui::Context<AppState>,
+) -> Room {
+    let limits = state.user_settings.dispatch;
+    let live = admission::live_dispatched_count(state)
+        + crate::open_windows::others(cx)
+            .iter()
+            .map(|o| admission::live_dispatched_count(o.read(cx)))
+            .sum::<usize>();
+    Room {
+        live,
+        limits,
+        depth: admission::admit(creator, live, &limits),
+    }
+}
+
+/// The depth of the session an agent asks for, or why it may not have one.
+fn admit(
+    request: &CreateRequest,
+    state: &AppState,
+    cx: &mut gpui::Context<AppState>,
+) -> Result<u8, (ErrorCode, String)> {
     // Depth comes from allele's own record of the calling session, not from
     // the request. An unknown caller is depth 0 — see `caller_session_id`.
     //
@@ -294,15 +654,12 @@ fn begin(
         })
         .unwrap_or(SessionOrigin::Human);
 
-    // Limits come from the user's settings, never the request — see
-    // `admission::DispatchLimits`.
-    let limits = state.user_settings.dispatch;
-    let live = admission::live_dispatched_count(state)
-        + others
-            .iter()
-            .map(|o| admission::live_dispatched_count(o.read(cx)))
-            .sum::<usize>();
-    let depth = admission::admit(&caller_origin, live, &limits).map_err(|code| {
+    let Room {
+        live,
+        limits,
+        depth,
+    } = room(&caller_origin, state, cx);
+    depth.map_err(|code| {
         // Announced on the `allele.ext/1` stream, because a refusal leaves no
         // trace in any session's state for a subscriber to notice (DEV-1254).
         let (wire, limit) = match code {
@@ -329,20 +686,44 @@ fn begin(
             ),
         };
         (code, message)
-    })?;
+    })
+}
 
-    // Validated *before* a workspace is provisioned, so a refused group does
-    // not leave a clone and a branch behind for a request that failed. Interned
-    // in the same step, which is what makes `Review` join an existing `review`
-    // rather than creating a second group (DEV-853).
-    let group = match request.group.as_deref() {
-        Some(raw) => state.projects[project_idx]
-            .intern_group(raw)
-            .map_err(|e| (ErrorCode::BadRequest, e.message()))?,
-        None => None,
-    };
+/// What a new session is recorded as, what it is told, and who told it when
+/// that was not the user.
+type Start = (SessionOrigin, Option<String>, Option<crate::stream::Sender>);
 
-    let name = unique_name(state, request.name.trim());
+/// A person's own session: their prompt as they wrote it, or none.
+fn own_session(prompt: &str) -> Start {
+    let prompt = (!prompt.trim().is_empty()).then(|| prompt.to_string());
+    (SessionOrigin::Human, prompt, None)
+}
+
+/// A session an agent asked for, at `depth`.
+fn dispatched(
+    request: &CreateRequest,
+    asked_by: Option<AskedBy>,
+    depth: u8,
+    state: &AppState,
+) -> Start {
+    // From `control.sock` a chain is only a claim. `remote::control` has gone
+    // through a paired Mac's.
+    if let (Some(AskedBy::Agent), Some(from)) = (asked_by, request.chain.last()) {
+        let origin = SessionOrigin::Dispatched {
+            by_session_id: from.session_id.clone(),
+            by_label: from.to_string(),
+            depth,
+            chain: request.chain.clone(),
+        };
+        let who: Vec<String> = request.chain.iter().map(ToString::to_string).collect();
+        tracing::info!(
+            "dispatch: a session is started by {}",
+            who.join(" \u{203a} ")
+        );
+        let prompt = address::compose_from_paired_mac(from, &request.prompt);
+        let sender = crate::stream::Sender::Session(Some(from.to_string()));
+        return (origin, Some(prompt), Some(sender));
+    }
     let caller = request
         .caller_session_id
         .as_deref()
@@ -354,6 +735,7 @@ fn begin(
         by_session_id: by_session_id(caller, request.caller_session_id.as_deref()),
         by_label: by_label.clone(),
         depth,
+        chain: caller.map_or_else(Vec::new, |s| s.origin.chain_through(&s.id, &s.label)),
     };
 
     // The reply address goes into the prompt rather than being left to the
@@ -363,81 +745,8 @@ fn begin(
     // that in its first line — see `dispatch_preamble`. See DEV-440.
     let prompt =
         address::compose_dispatch_prompt(request.caller_reply_to.as_deref(), &request.prompt);
-
-    // The id comes back from the call that minted it (DEV-601).
-    //
-    // It used to be inferred: snapshot `sessions` before, then take the first
-    // entry in `loading_sessions` that was not in that snapshot. The snapshot
-    // never included `loading_sessions`, and the new session is appended last,
-    // so any other entry already provisioning — a concurrent dispatch, a
-    // human's New Session, or a discard's "(archiving)" placeholder — was
-    // claimed in its place. Deterministic, not a race: wrong every time the
-    // list was non-empty. The caller then received a foreign id, the dispatch
-    // attribution was filed under it (leaving the real session `human` and
-    // undiscardable), and the submit retries below were typed into someone
-    // else's terminal.
-    let session_id = state
-        .add_session_to_project_with_details(
-            project_idx,
-            name.clone(),
-            None,
-            None,
-            Some(prompt.clone()),
-            request.orchestration,
-            window,
-            cx,
-        )
-        .ok_or_else(|| {
-            (
-                ErrorCode::CloneFailed,
-                "allele did not begin provisioning a session folder".to_string(),
-            )
-        })?;
-    // Before the prompt is typed, which waits for the session to start.
-    crate::senders::record(
-        &session_id,
-        &crate::stream::Sender::Session(Some(by_label)),
-        &prompt,
-    );
-
-    // A session created a moment ago cannot already have consumed a prompt.
-    // If one has, the id does not describe this request, and confirming it
-    // would report success for a prompt this caller never delivered. The id
-    // fix above should make this unreachable; it is here so that any future
-    // path handing back a stale or already-running session fails loudly
-    // instead of silently certifying someone else's work.
-    let claimed_status = observe(state, &session_id, cx)
-        .map(|observed| observed.status)
-        .unwrap_or(SessionStatus::Suspended);
-    if consumed_prompt(claimed_status) {
-        return Err((
-            ErrorCode::Internal,
-            format!(
-                "session {session_id} had already consumed a prompt when it was claimed, \
-                 so it cannot be the session this request created"
-            ),
-        ));
-    }
-
-    // Recorded against the loading session so attribution survives even if
-    // provisioning fails and a human is left looking at the wreckage.
-    state
-        .pending_dispatch_origins
-        .insert(session_id.clone(), origin);
-    // Likewise the group: the clone lands asynchronously, so there is no
-    // `Session` to set it on yet. Claimed at materialisation (DEV-853).
-    if let Some(group) = group {
-        state
-            .pending_session_groups
-            .insert(session_id.clone(), group);
-    }
-
-    Ok(Started {
-        session_id,
-        name,
-        project: state.projects[project_idx].name.clone(),
-        claimed_status,
-    })
+    let sender = crate::stream::Sender::Session(Some(by_label));
+    (origin, Some(prompt), Some(sender))
 }
 
 /// A name no session has ever carried, live or archived.
@@ -480,7 +789,10 @@ fn unique_name_among(taken: &std::collections::HashSet<String>, requested: &str)
 /// The live session a caller id names. The MCP server sends the caller's
 /// Claude conversation id, which equals its Allele id only until the
 /// conversation rotates, so either is accepted.
-fn find_session<'a>(state: &'a AppState, session_id: &str) -> Option<&'a crate::session::Session> {
+pub(crate) fn find_session<'a>(
+    state: &'a AppState,
+    session_id: &str,
+) -> Option<&'a crate::session::Session> {
     state
         .projects
         .iter()
@@ -512,6 +824,7 @@ fn observe(state: &AppState, session_id: &str, cx: &gpui::App) -> Option<Observe
         // process there is nothing to address.
         return Some(Observed {
             status: SessionStatus::Suspended,
+            loading: true,
             reply_to: None,
         });
     }
@@ -522,6 +835,7 @@ fn observe(state: &AppState, session_id: &str, cx: &gpui::App) -> Option<Observe
         .find(|s| s.id == session_id)
         .map(|s| Observed {
             status: s.status,
+            loading: false,
             reply_to: address::for_session(s, cx),
         })
 }
@@ -753,6 +1067,15 @@ mod tests {
         ends: Option<Duration>,
         cx: &mut gpui::TestAppContext,
     ) -> (bool, Duration) {
+        asked_in_a_freeze_by(None, caller, ends, cx)
+    }
+
+    fn asked_in_a_freeze_by(
+        asked_by: Option<AskedBy>,
+        caller: Option<&str>,
+        ends: Option<Duration>,
+        cx: &mut gpui::TestAppContext,
+    ) -> (bool, Duration) {
         let request = CreateRequest {
             project: "alpha".into(),
             name: "worker".into(),
@@ -761,12 +1084,17 @@ mod tests {
             caller_session_id: caller.map(str::to_string),
             caller_reply_to: None,
             group: None,
+            machine: None,
+            chain: Vec::new(),
+            session_id: None,
         };
         cx.update(|cx| crate::freeze::watch::set_for_test(true, cx));
         let answer = std::rc::Rc::new(std::cell::Cell::new(None));
         let slot = answer.clone();
-        cx.spawn(|mut cx| async move { slot.set(Some(may_start(&request, &mut cx).await)) })
-            .detach();
+        cx.spawn(
+            |mut cx| async move { slot.set(Some(may_start(&request, asked_by, &mut cx).await)) },
+        )
+        .detach();
         let mut waited = Duration::ZERO;
         loop {
             cx.run_until_parked();
@@ -800,6 +1128,502 @@ mod tests {
     #[gpui::test]
     fn a_persons_own_request_does_not_wait(cx: &mut gpui::TestAppContext) {
         assert_eq!(asked_in_a_freeze(None, None, cx), (true, Duration::ZERO));
+        assert_eq!(
+            asked_in_a_freeze_by(Some(AskedBy::Person), None, None, cx),
+            (true, Duration::ZERO)
+        );
+    }
+
+    /// Its session is on the other Mac, so the request names none (DEV-1194).
+    #[gpui::test]
+    fn an_agent_at_a_paired_mac_is_refused_at_once(cx: &mut gpui::TestAppContext) {
+        assert_eq!(
+            asked_in_a_freeze_by(Some(AskedBy::Agent), None, None, cx),
+            (false, Duration::ZERO)
+        );
+    }
+
+    // ── Who asked (DEV-1194) ────────────────────────────────────────────
+
+    #[test]
+    fn a_persons_session_is_their_own_with_their_words_only() {
+        let (origin, prompt, sender) = own_session("read the brief");
+        assert_eq!(origin, SessionOrigin::Human);
+        assert_eq!(prompt.as_deref(), Some("read the brief"));
+        assert_eq!(sender, None);
+        assert_eq!(own_session(" \n").1, None, "no prompt, so nothing is sent");
+    }
+
+    /// Ask what a person hears about `new`, whose folder is being made. `then`
+    /// is what becomes of it a second later.
+    fn heard_about(
+        origin: Origin,
+        then: impl FnOnce(&mut AppState),
+        cx: &mut TestAppContext,
+    ) -> (Response, Duration) {
+        let mut project = Project::new("alpha".into(), "/nowhere/alpha".into());
+        project
+            .loading_sessions
+            .push(crate::project::LoadingSession {
+                id: "new".into(),
+                label: "Fix it".into(),
+                status: "Creating session folder…".into(),
+                archiving: false,
+            });
+        let fx = Fixture::with_projects(vec![project], cx);
+        fx.update(cx, |state, _w, _cx| {
+            let origins = &mut state.pending_dispatch_origins;
+            origins.insert("new".into(), SessionOrigin::Human);
+        });
+        let answer = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let slot = answer.clone();
+        fx.update(cx, |_state, _w, cx| {
+            cx.spawn(async move |this, cx| {
+                let started = Started {
+                    session_id: "new".into(),
+                    name: "Fix it".into(),
+                    project: "alpha".into(),
+                    claimed_status: SessionStatus::Suspended,
+                };
+                *slot.borrow_mut() = Some(confirmed(started, origin, &this, cx).await);
+            })
+            .detach();
+        });
+        let mut waited = Duration::ZERO;
+        let mut then = Some(then);
+        loop {
+            cx.run_until_parked();
+            if let Some(answer) = answer.borrow_mut().take() {
+                return (answer, waited);
+            }
+            assert!(waited < Duration::from_secs(600), "never answered");
+            cx.executor().advance_clock(Duration::from_secs(1));
+            waited += Duration::from_secs(1);
+            if let Some(then) = then.take() {
+                cx.run_until_parked();
+                assert!(answer.borrow().is_none(), "answered before it was there");
+                fx.update(cx, |state, _w, _cx| then(state));
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn a_persons_create_is_answered_once_the_session_exists(cx: &mut TestAppContext) {
+        let (answer, _) = heard_about(
+            Origin::PairedMac(Some(AskedBy::Person)),
+            |state| {
+                let now = std::time::SystemTime::now();
+                let project = &mut state.projects[0];
+                project.loading_sessions.clear();
+                project.sessions.push(Session::suspended_from_persisted(
+                    "new".into(),
+                    "Fix it".into(),
+                    now,
+                    now,
+                    Duration::ZERO,
+                    None,
+                    crate::session::Orchestration::Nothing,
+                ));
+            },
+            cx,
+        );
+        assert!(
+            matches!(&answer, Response::Created { session } if session.session_id == "new"),
+            "{answer:?}"
+        );
+    }
+
+    /// It said that the session was alive, after two minutes (DEV-2211).
+    #[gpui::test]
+    fn an_agent_that_ended_is_reported_at_once(cx: &mut TestAppContext) {
+        for (origin, says) in [
+            (Origin::ThisMac, ErrorCode::AgentExited),
+            (
+                Origin::PairedMac(Some(AskedBy::Agent)),
+                ErrorCode::AgentExited,
+            ),
+            // 0.30.0 can't read the new code, and would drop the connection.
+            (
+                Origin::PairedMac(None),
+                ErrorCode::PromptDeliveryUnconfirmed,
+            ),
+        ] {
+            let (answer, waited) = heard_about(
+                origin,
+                |state| {
+                    let now = std::time::SystemTime::now();
+                    let project = &mut state.projects[0];
+                    project.loading_sessions.clear();
+                    let mut session = Session::suspended_from_persisted(
+                        "new".into(),
+                        "Fix it".into(),
+                        now,
+                        now,
+                        Duration::ZERO,
+                        None,
+                        crate::session::Orchestration::Full,
+                    );
+                    session.status = SessionStatus::Done;
+                    project.sessions.push(session);
+                },
+                cx,
+            );
+            assert!(waited <= Duration::from_secs(2), "{waited:?}");
+            let Response::Error { code, message } = answer else {
+                panic!("{answer:?}");
+            };
+            assert_eq!(code, says, "{origin:?}");
+            assert!(message.contains("session new started as"), "{message}");
+            assert!(message.contains("its agent ended"), "{message}");
+        }
+    }
+
+    #[test]
+    fn only_an_agent_on_this_mac_reads_the_terminal() {
+        let read = || vec!["No, exit".to_string()];
+        assert_eq!(last_words(Origin::ThisMac, read), ["No, exit"]);
+        // `None` is an older Allele that doesn't say who asks.
+        for by in [Some(AskedBy::Agent), Some(AskedBy::Person), None] {
+            let shown = last_words(Origin::PairedMac(by), read);
+            assert!(shown.is_empty(), "{by:?}");
+        }
+        let started = Started {
+            session_id: "s1".into(),
+            name: "Worker".into(),
+            project: "app".into(),
+            claimed_status: SessionStatus::Suspended,
+        };
+        let says = |shown: &[String]| match ended(&started, Origin::ThisMac, shown) {
+            Response::Error { message, .. } => message,
+            other => panic!("{other:?}"),
+        };
+        assert!(says(&read()).ends_with("last showed:\nNo, exit"));
+        assert!(!says(&[]).contains("terminal"));
+    }
+
+    /// The banner is about another session by then.
+    #[gpui::test]
+    fn whoever_asked_reads_why_their_own_session_was_not_made(cx: &mut TestAppContext) {
+        for by in [AskedBy::Person, AskedBy::Agent] {
+            let (answer, _) = heard_about(
+                Origin::PairedMac(Some(by)),
+                |state| {
+                    state.creation_failed(0, "new", "no branch named main".into());
+                    assert_eq!(state.pull_warning.as_deref(), Some("no branch named main"));
+                    state.pull_warning = Some("git pull failed: another one".into());
+                },
+                cx,
+            );
+            let Response::Error { code, message } = answer else {
+                panic!("{answer:?}");
+            };
+            assert_eq!(code, ErrorCode::CloneFailed);
+            assert!(message.contains("no branch named main"), "{message}");
+            assert!(!message.contains("another one"), "{message}");
+        }
+    }
+
+    /// Somebody closed it while it was being made. No reason is made up.
+    #[gpui::test]
+    fn a_session_that_is_just_gone_borrows_no_reason(cx: &mut TestAppContext) {
+        let (answer, _) = heard_about(
+            Origin::PairedMac(Some(AskedBy::Person)),
+            |state| {
+                state.projects[0].loading_sessions.clear();
+                state.pull_warning = Some("git pull failed: another one".into());
+            },
+            cx,
+        );
+        let Response::Error { message, .. } = answer else {
+            panic!("{answer:?}");
+        };
+        assert!(message.ends_with("was not started."), "{message}");
+    }
+
+    /// It said that Allele was shutting down, though only a window had closed.
+    #[gpui::test]
+    fn a_closed_window_is_not_called_a_shutdown(cx: &mut TestAppContext) {
+        let gone = gpui::WeakEntity::<AppState>::new_invalid();
+        let looked = update_in_main_window(&gone, &mut cx.to_async(), |_, _, _| ());
+        let why = looked.expect_err("there is no window").to_string();
+        assert!(why.contains("its window was closed"), "{why}");
+        assert!(!why.contains("shutting down"), "{why}");
+    }
+
+    /// Its caller would create a second one, reading only that a window is gone.
+    #[test]
+    fn a_session_whose_window_went_is_not_reported_as_never_started() {
+        let started = Started {
+            session_id: "s1".into(),
+            name: "Worker".into(),
+            project: "app".into(),
+            claimed_status: SessionStatus::Suspended,
+        };
+        let why = crate::errors::AlleleError::Dispatch("main window is gone".into());
+        let Response::Error { code, message } = lost_sight(&started, &why) else {
+            panic!("not an error");
+        };
+        assert_eq!(
+            code,
+            ErrorCode::Internal,
+            "a paired Mac reads it as unclear"
+        );
+        for says in [
+            "was started",
+            "s1",
+            "main window is gone",
+            "until that is open again",
+            "Don't create it again",
+        ] {
+            assert!(message.contains(says), "{message}");
+        }
+    }
+
+    /// It names files and folders here, so not everything goes.
+    #[gpui::test]
+    fn only_a_paired_macs_agent_chooses_the_id_and_only_a_free_one(cx: &mut TestAppContext) {
+        let mut project = crate::project::Project::new("app".into(), "/src/app".into());
+        let (taken, free) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4().to_string());
+        let archived = uuid::Uuid::new_v4().to_string();
+        project.archives.push(crate::state::ArchivedSession {
+            id: archived.clone(),
+            project_id: project.id.clone(),
+            label: String::new(),
+            archived_at: 0,
+            orchestration: None,
+        });
+        project
+            .loading_sessions
+            .push(crate::project::LoadingSession {
+                id: taken.to_string(),
+                label: String::new(),
+                status: String::new(),
+                archiving: false,
+            });
+        let mac = crate::app_state::fixture::Fixture::with_projects(vec![project], cx);
+        let check = |id: &str, cx: &mut TestAppContext| {
+            let checked = mac
+                .window
+                .update(cx, |state, _, cx| check_id(id, state, cx));
+            checked.unwrap().map_err(|(code, _)| code)
+        };
+        assert_eq!(check(&free, cx), Ok(()));
+        let shouted = free.to_uppercase();
+        for bad in [&*taken.to_string(), &*archived, "", "../../x", &*shouted] {
+            assert_eq!(check(bad, cx), Err(ErrorCode::BadRequest), "{bad}");
+        }
+
+        let request: CreateRequest = serde_json::from_value(serde_json::json!({
+            "project": "app", "name": "Worker", "prompt": "go", "session_id": free,
+        }))
+        .unwrap();
+        assert_eq!(given_id(&request, Some(AskedBy::Agent)), Some(free));
+        for other in [Some(AskedBy::Person), None] {
+            assert_eq!(given_id(&request, other), None);
+        }
+    }
+
+    /// The person is at the other Mac, so nothing moves at this one: neither the
+    /// keyboard nor the selection.
+    #[gpui::test]
+    fn a_persons_session_from_a_paired_mac_leaves_this_window_alone(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().expect("a folder");
+        let settings = crate::settings::Settings {
+            agents: vec![stand_in()],
+            ..Default::default()
+        };
+        let fx = Fixture::build(
+            crate::app_state::fixture::FixtureSpec {
+                projects: vec![Project::new("alpha".into(), dir.path().into())],
+                settings,
+                ..Default::default()
+            },
+            cx,
+        );
+        let request = CreateRequest {
+            project: "alpha".into(),
+            name: "worker".into(),
+            prompt: "read the brief".into(),
+            orchestration: Default::default(),
+            caller_session_id: None,
+            caller_reply_to: None,
+            group: None,
+            machine: None,
+            chain: Vec::new(),
+            session_id: None,
+        };
+        fx.update(cx, |state, _window, cx| {
+            let person = Some(AskedBy::Person);
+            let started = begin_with(
+                &request,
+                person,
+                state,
+                cx,
+                |state, _, name, prompt, _, _| {
+                    assert_eq!(prompt.as_deref(), Some("read the brief"));
+                    state.projects[0]
+                        .loading_sessions
+                        .push(crate::project::LoadingSession {
+                            id: "new".into(),
+                            label: name,
+                            status: String::new(),
+                            archiving: false,
+                        });
+                    Some("new".into())
+                },
+            );
+            assert!(started.is_ok());
+            assert_eq!(
+                state.pending_dispatch_origins.get("new"),
+                Some(&SessionOrigin::Human)
+            );
+            assert_eq!(
+                state.arrival_focus("new"),
+                crate::terminal::InitialFocus::Leave
+            );
+            assert_eq!(
+                state.arrival_focus("started-here"),
+                crate::terminal::InitialFocus::Take
+            );
+        });
+    }
+
+    /// DEV-2199: what this Mac keeps and says of a session that an agent on a
+    /// paired Mac starts. The limits count here only, however long the chain.
+    #[gpui::test]
+    fn a_paired_macs_agent_is_named_with_its_mac(cx: &mut TestAppContext) {
+        use crate::session::Ancestor;
+        let dir = tempfile::tempdir().expect("a folder");
+        let settings = crate::settings::Settings {
+            agents: vec![stand_in()],
+            ..Default::default()
+        };
+        let spec = crate::app_state::fixture::FixtureSpec {
+            projects: vec![Project::new("alpha".into(), dir.path().into())],
+            settings,
+            ..Default::default()
+        };
+        let fx = Fixture::build(spec, cx);
+        let link = |n: usize| Ancestor {
+            session_id: format!("s{n}"),
+            name: format!("Lead {n}"),
+            machine: Some("Desk".into()),
+        };
+        let chain: Vec<Ancestor> = (0..9).map(link).collect();
+        let request = CreateRequest {
+            session_id: Some(uuid::Uuid::new_v4().to_string()),
+            project: "alpha".into(),
+            name: "worker".into(),
+            prompt: "read the brief".into(),
+            orchestration: Default::default(),
+            caller_session_id: None,
+            caller_reply_to: None,
+            group: None,
+            machine: None,
+            chain: chain.clone(),
+        };
+        let start = |asked_by, id: &'static str, cx: &mut TestAppContext| {
+            fx.update(cx, |state, _window, cx| {
+                let mut told = String::new();
+                let started = begin_with(
+                    &request,
+                    asked_by,
+                    state,
+                    cx,
+                    |state, _, name, p, given, _| {
+                        let by_agent = asked_by == Some(AskedBy::Agent);
+                        assert_eq!(given, request.session_id.clone().filter(|_| by_agent));
+                        told = p.unwrap_or_default();
+                        let loading = crate::project::LoadingSession {
+                            id: id.into(),
+                            label: name,
+                            status: String::new(),
+                            archiving: false,
+                        };
+                        state.projects[0].loading_sessions.push(loading);
+                        Some(id.into())
+                    },
+                );
+                assert!(started.is_ok());
+                (told, state.pending_dispatch_origins[id].clone())
+            })
+        };
+        let (told, origin) = start(Some(AskedBy::Agent), "from-desk", cx);
+        assert!(told.contains("\"Lead 8\" (session_id \"s8\") on the paired Mac \"Desk\""));
+        assert!(told.ends_with("read the brief"), "{told}");
+        assert_eq!(origin.dispatched_by(), Some("Lead 8 (Desk)"));
+        assert_eq!((origin.depth(), origin.chain()), (1, &chain[..]));
+
+        // On this Mac's own socket a chain is only a claim.
+        let (told, origin) = start(None, "from-here", cx);
+        assert!(!told.contains("Desk"), "{told}");
+        assert!(origin.is_dispatched() && origin.chain().is_empty());
+    }
+
+    /// An agent that is there on every Mac.
+    fn stand_in() -> crate::settings::AgentConfig {
+        crate::settings::AgentConfig {
+            id: "stand-in".into(),
+            kind: crate::settings::AgentKind::Generic,
+            display_name: "Stand-in".into(),
+            path: Some("/bin/sh".into()),
+            extra_args: Vec::new(),
+            enabled: true,
+        }
+    }
+
+    /// A slow pull or clone. Nothing is said about a prompt or about Enter.
+    #[gpui::test]
+    fn a_person_is_told_that_it_is_still_being_made(cx: &mut TestAppContext) {
+        let (answer, waited) = heard_about(Origin::PairedMac(Some(AskedBy::Person)), |_| {}, cx);
+        assert!(waited >= OPEN_LIMIT, "{waited:?}");
+        assert!(waited < crate::dispatch::server::REPLY_TIMEOUT);
+        let Response::Error { message, .. } = answer else {
+            panic!("{answer:?}");
+        };
+        assert!(message.contains("still being set up"), "{message}");
+        assert!(!message.contains("Enter"), "{message}");
+    }
+
+    /// With the cap at zero. The group is too long, so the one that gets past
+    /// the limits is refused there and no folder is made.
+    #[gpui::test]
+    fn only_a_persons_session_is_outside_the_cap(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().expect("a folder");
+        let mut settings = crate::settings::Settings {
+            agents: vec![stand_in()],
+            ..Default::default()
+        };
+        settings.dispatch.max_sessions = 0;
+        let fx = Fixture::build(
+            crate::app_state::fixture::FixtureSpec {
+                projects: vec![Project::new("alpha".into(), dir.path().into())],
+                settings,
+                ..Default::default()
+            },
+            cx,
+        );
+        let request = CreateRequest {
+            project: "alpha".into(),
+            name: "worker".into(),
+            prompt: String::new(),
+            orchestration: Default::default(),
+            caller_session_id: None,
+            caller_reply_to: None,
+            group: Some("g".repeat(200)),
+            machine: None,
+            chain: Vec::new(),
+            session_id: None,
+        };
+        let mut refused = |by| {
+            fx.update(cx, |state, window, cx| {
+                begin(&request, by, state, window, cx).err().map(|e| e.0)
+            })
+        };
+        assert_eq!(refused(Some(AskedBy::Person)), Some(ErrorCode::BadRequest));
+        for by in [None, Some(AskedBy::Agent)] {
+            assert_eq!(refused(by), Some(ErrorCode::CapacityExceeded), "{by:?}");
+        }
     }
 
     #[test]

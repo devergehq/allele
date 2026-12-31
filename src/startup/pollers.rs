@@ -29,6 +29,8 @@ pub(crate) fn spawn_app(cx: &mut App) {
     crate::pairing_alert::spawn_watcher(cx);
     // Notice when macOS stands still over a permission question (DEV-2077).
     crate::freeze::watch::spawn(cx);
+    // Measure how busy this Mac is, for Macs that choose where to start (DEV-1778).
+    crate::runner::app::start(cx);
     // Check GitHub Releases, stage updates, install on quit (DEV-1494).
     crate::update::spawn(cx);
     // Hold off idle sleep while any session is working (DEV-1156).
@@ -162,6 +164,8 @@ fn spawn_hook_events(cx: &mut App) {
 /// Start one window's pollers. Called as each workspace window is built.
 pub(crate) fn spawn_window(cx: &mut Context<AppState>) {
     spawn_viewers_redraw(cx);
+    // Sessions whose process has ended, also while nothing is drawn (DEV-2211).
+    super::ended::spawn(cx);
     // Local tab-usage counters: sample and periodically persist (DEV-1265).
     crate::usage::spawn_poller(cx);
     // The Session tab's side panel, while it is on screen (DEV-1914).

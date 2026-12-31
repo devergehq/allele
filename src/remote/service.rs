@@ -48,7 +48,7 @@ use super::peers::TrustedPeer;
 use super::registry::PeerRegistry;
 use super::screen::ScreenSource;
 use super::transport::{PeerId, PeerTransport, TransportConfig};
-use crate::dispatch::protocol::{Request, Response};
+use crate::dispatch::protocol::{AskedBy, Request, Response};
 use crate::errors::{AlleleError, Result};
 use crate::platform::SecretStore;
 use crate::project_adds::ProjectAdds;
@@ -344,9 +344,8 @@ impl RemoteService {
     /// follower already holds (DEV-1168).
     ///
     /// **For the human's UI only** — the New Session picker and the remote
-    /// session menu. Nothing on `control.sock` or the MCP server reaches this
-    /// (`tests/architecture.rs` checks), so an agent cannot start or remove
-    /// sessions on another Mac (DEV-1187).
+    /// session menu — so every call says that a person asked (DEV-1194). What
+    /// an agent asks goes through [`Self::call_for_agent`].
     ///
     /// Runs on the service's runtime; the returned future can be awaited from
     /// any executor. A host refusal (cap, unknown project, permission) is an
@@ -360,10 +359,33 @@ impl RemoteService {
         self.call_within(peer, op, deadline)
     }
 
+    /// [`Self::call`] for an agent on this Mac (DEV-2193), which the host may
+    /// refuse where it lets the person. `crate::runner::route` is its only
+    /// caller. A refusal here says nothing about what the person may do, so it
+    /// must not go into the host's grant.
+    pub(crate) fn call_for_agent(
+        &self,
+        peer: PeerId,
+        op: Request,
+    ) -> impl Future<Output = std::result::Result<Response, CallError>> + Send + 'static {
+        let deadline = call_deadline(&op);
+        self.send(peer, AskedBy::Agent, op, deadline)
+    }
+
     /// [`Self::call`] with an explicit deadline.
     pub(crate) fn call_within(
         &self,
         peer: PeerId,
+        op: Request,
+        deadline: Duration,
+    ) -> impl Future<Output = std::result::Result<Response, CallError>> + Send + 'static {
+        self.send(peer, AskedBy::Person, op, deadline)
+    }
+
+    fn send(
+        &self,
+        peer: PeerId,
+        by: AskedBy,
         op: Request,
         deadline: Duration,
     ) -> impl Future<Output = std::result::Result<Response, CallError>> + Send + 'static {
@@ -374,10 +396,12 @@ impl RemoteService {
                 return Err(CallError::Unreachable);
             };
             let (reply, answer) = oneshot::channel();
-            queue.try_send(OpCall { op, reply }).map_err(|e| match e {
-                tokio::sync::mpsc::error::TrySendError::Full(_) => CallError::Busy,
-                tokio::sync::mpsc::error::TrySendError::Closed(_) => CallError::Unreachable,
-            })?;
+            queue
+                .try_send(OpCall { op, by, reply })
+                .map_err(|e| match e {
+                    tokio::sync::mpsc::error::TrySendError::Full(_) => CallError::Busy,
+                    tokio::sync::mpsc::error::TrySendError::Closed(_) => CallError::Unreachable,
+                })?;
             match tokio::time::timeout(deadline, answer).await {
                 Ok(Ok(result)) => result,
                 Ok(Err(_)) => Err(CallError::Dropped),
@@ -385,6 +409,18 @@ impl RemoteService {
             }
         });
         async move { task.await.unwrap_or(Err(CallError::Dropped)) }
+    }
+
+    /// Put `call` where [`Self::call`] puts its own.
+    #[cfg(test)]
+    pub(crate) fn queue_for_test(&self, peer: PeerId, call: OpCall) {
+        let queue = lock(&self.inner.ops).get(&peer).cloned();
+        assert!(queue.expect("a queue").try_send(call).is_ok());
+    }
+
+    /// This Mac's name as paired Macs are told it, once it is known.
+    pub(crate) fn own_name(&self) -> Option<String> {
+        self.inner.control.host_name.known()
     }
 
     /// The name a trusted peer gave when it paired, or `None` if it is not
@@ -661,6 +697,17 @@ impl RemoteService {
         Ok(())
     }
 
+    /// Let `peer`'s agents use this Mac, or stop it (DEV-1194).
+    pub fn set_agents(&self, peer: PeerId, allowed: bool) -> Result<()> {
+        self.inner.registry.set_agents(peer, allowed)?;
+        tracing::info!(
+            "{} {} use by its agents",
+            peer.short(),
+            if allowed { "granted" } else { "lost" }
+        );
+        Ok(())
+    }
+
     /// Change the letters and colour that mark this Mac's sessions here.
     pub fn set_tag(&self, peer: PeerId, tag: super::tag::MachineTag) -> Result<()> {
         self.inner.registry.set_tag(peer, tag)
@@ -860,7 +907,7 @@ impl Inner {
 }
 
 /// How long to wait for a host's answer. A create clones a workspace and the
-/// host's drain allows it five minutes (`dispatch::server::REPLY_TIMEOUT`);
+/// host's drain allows it nine minutes (`dispatch::server::REPLY_TIMEOUT`);
 /// the rest answer in seconds, and a human should not wait minutes to learn
 /// that they won't.
 pub(crate) fn call_deadline(op: &Request) -> Duration {
@@ -871,11 +918,13 @@ pub(crate) fn call_deadline(op: &Request) -> Duration {
         Request::SessionsPrompt { .. } => Duration::from_secs(60),
         // The check itself is stopped after `ready::LIMIT`.
         Request::ProjectsCheck { .. } => crate::ready::LIMIT + Duration::from_secs(30),
+        Request::RunnerOffer { .. } => crate::runner::ANSWER_LIMIT,
         // The host answers before it clones; the rest arrives as updates.
         Request::ProjectsAdd(_)
         | Request::ProjectsList
         | Request::SessionsList
         | Request::SessionsStatus { .. }
+        | Request::MachinesList { .. }
         | Request::SessionsInterrupt { .. } => Duration::from_secs(30),
         Request::DecisionsPost(_)
         | Request::DecisionsList { .. }

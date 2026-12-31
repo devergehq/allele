@@ -636,7 +636,7 @@ mod tests {
                     unblocks: Vec::new(),
                     caller_session_id: Some(from.into()),
                 });
-                crate::dispatch::handler::handle(request, state, window, cx);
+                crate::dispatch::handler::handle(request, None, state, window, cx);
             };
         fx.update(cx, |state, window, cx| {
             ask(state, "a", window, cx);

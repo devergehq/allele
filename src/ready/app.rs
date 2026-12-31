@@ -310,13 +310,14 @@ mod tests {
     }
 
     /// The check runs the project's own command outside any session, so an
-    /// agent on `control.sock` can't start one.
+    /// agent on `control.sock` can't ask for one. Creating with `auto` starts
+    /// one if the last is over an hour old (`runner::auto`).
     #[gpui::test]
     fn an_agents_request_is_refused(cx: &mut TestAppContext) {
         let fx = Fixture::new(cx);
         let answer = fx.update(cx, |state, window, cx| {
             let project = "p".to_string();
-            handle(Request::ProjectsCheck { project }, state, window, cx)
+            handle(Request::ProjectsCheck { project }, None, state, window, cx)
         });
         assert!(
             matches!(

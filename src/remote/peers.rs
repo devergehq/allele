@@ -14,7 +14,8 @@ use super::transport::PeerId;
 /// What a paired machine may do on this one.
 ///
 /// `view` is status and screen; `control` is input, create, interrupt and
-/// discard; `add_projects` is adding a project. A newly paired machine gets [`PeerPermissions::NEW_PEER`]: view
+/// discard; `add_projects` is adding a project; `agents` is `control` for that
+/// machine's agents. A newly paired machine gets [`PeerPermissions::NEW_PEER`]: view
 /// only. `control` is granted by a separate, explicit toggle on this machine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PeerPermissions {
@@ -30,6 +31,25 @@ pub struct PeerPermissions {
     /// Left out while off, so what an older Allele reads does not change.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub add_projects: bool,
+    /// Its agents may start sessions here, and stop those that agents started
+    /// (DEV-1194). Counts only together with `control`, which is for the person
+    /// at that Mac. Absent for every Mac paired before it existed, which then
+    /// gets [`AGENTS_BY_DEFAULT`]. Written for every Mac at the next save, so a
+    /// later change of the default reaches only new pairings.
+    #[serde(default = "agents_by_default")]
+    pub agents: bool,
+}
+
+/// Whether a paired Mac's agents are let in until someone says otherwise, for
+/// a new pairing and for one from before the switch existed. On, but it gives
+/// nothing to a Mac without `control`.
+///
+/// A hello without `agents` reads as this too. It comes from a host that can't
+/// tell an agent's request from a person's.
+pub const AGENTS_BY_DEFAULT: bool = true;
+
+fn agents_by_default() -> bool {
+    AGENTS_BY_DEFAULT
 }
 
 impl PeerPermissions {
@@ -38,10 +58,15 @@ impl PeerPermissions {
         view: true,
         control: false,
         add_projects: false,
+        agents: AGENTS_BY_DEFAULT,
     };
 
     pub fn may_add_projects(self) -> bool {
         self.control && self.add_projects
+    }
+
+    pub fn may_use_agents(self) -> bool {
+        self.control && self.agents
     }
 }
 
@@ -183,6 +208,17 @@ mod tests {
     fn a_missing_control_field_fails_closed() {
         let p: PeerPermissions = serde_json::from_str(r#"{"view": true}"#).unwrap();
         assert!(!p.control);
+    }
+
+    #[test]
+    fn its_agents_are_let_in_only_with_control_and_their_own_switch() {
+        let read = |json| serde_json::from_str::<PeerPermissions>(json).unwrap();
+        let paired_before = read(r#"{"view": true, "control": true}"#);
+        assert_eq!(paired_before.may_use_agents(), AGENTS_BY_DEFAULT);
+        assert_eq!(PeerPermissions::NEW_PEER.agents, AGENTS_BY_DEFAULT);
+        assert!(!read(r#"{"control": true, "agents": false}"#).may_use_agents());
+        assert!(!read(r#"{"view": true, "agents": true}"#).may_use_agents());
+        assert!(read(r#"{"control": true, "agents": true}"#).may_use_agents());
     }
 
     #[test]

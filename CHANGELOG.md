@@ -22,11 +22,36 @@ Changes on `master` awaiting the next tagged release.
   you" and above the message box. It works for a session on another Mac too, once both Macs
   have this version. Claude Code doesn't document where it keeps the plan: if that changes,
   the Plan tab stops appearing.
+- **A switch for the agents of a paired Mac** (DEV-1778), under Settings → Machines, for each
+  Mac that has control. Off, its agents can't start, stop or write to sessions here. You
+  still can, from that Mac.
+
+- **Agents can work with sessions on your paired Macs** (DEV-2193). They see them in their
+  list, each with its Mac, and can check, prompt, interrupt and discard them. The other Mac
+  must give this one control and let its agents in. A prompt from there says which Mac it
+  came from.
+
+- **An agent can name the Mac for a new session** (DEV-2199). `allele_sessions_create` takes
+  `machine`, and the new `allele_machines_list` shows each Mac: whether it would take the
+  project, and how busy it is. The project is found there by its repository. The answer names
+  the Mac and warns about commits and files that aren't pushed, because the new session
+  doesn't have them. If that Mac can't take it, nothing starts, there or elsewhere.
+
+- **Or Allele chooses the Mac** (DEV-2200). With `auto` as the `machine`, a session starts on
+  the Mac with the least busy processor that has the project. A Mac with less than 50 GB of
+  disk free is used only if no other can take it, and never below 10 GB. If the project has a
+  ready check, it must pass there. The answer says why that Mac was chosen, and so does the
+  tooltip of a session on a paired Mac.
 
 ### Changed
 - **A session on another Mac has a Discard button on its row** (DEV-2204), as one on this Mac
   has. It asks under the row, and says that the session folder goes. It said "workspace",
   which now means the thing that holds your projects.
+- **What you do on a paired Mac from here counts as you, not as an agent** (DEV-1194). A
+  session you start there is an ordinary one: no "dispatched by an agent", no text added to
+  your prompt, and it doesn't count towards the limit for agents. Without a prompt it simply
+  opens. Interrupt and Discard work on every session there, also on one started by hand. It
+  doesn't take the keyboard from whoever is at that Mac. Both Macs need this version.
 - **The alert about a flood of permission checks says what to do** (DEV-2076): if it lasts
   more than ten minutes, save your work and restart the Mac.
 
@@ -41,6 +66,21 @@ Changes on `master` awaiting the next tagged release.
 - **A paired Mac that restarts quickly is reached again by itself** (DEV-2206). It could
   stay "not connected" on this Mac although it was connected, until you restarted Allele
   here. It now comes back within about half a minute.
+- **Quitting Allele no longer empties its list on a paired Mac** (DEV-2193). The other Mac
+  keeps showing the last known sessions, marked as unreachable, also while Allele starts
+  again. The Mac that quits needs this version.
+- **An interrupted session no longer shows as running on a paired Mac** (DEV-2193). It did
+  until something else happened in its workspace. The Mac it runs on needs this version.
+- **A first prompt that starts with a dash reaches Claude** (DEV-1194), such as a list. It
+  could be read as an option of the command.
+- **Two sessions that start at the same moment no longer spoil each other** (DEV-2211). One
+  could lose the note that Claude may trust its folder, and end at once. Allele now also
+  waits its turn with Claude Code when it changes `~/.claude.json`, so neither wipes what the
+  other has just saved there.
+- **An agent hears at once when the session it started has ended** (DEV-2211). It waited two
+  minutes and was told that the session was alive.
+- **A session that has ended on a paired Mac says so** (DEV-2211), with a link to its screen.
+  One that ended before its first answer was an empty page.
 
 ## [0.30.0] - 2026-12-30
 

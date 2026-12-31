@@ -12,6 +12,8 @@ pub struct LoadingSession {
     pub label: String,
     /// Operation-specific progress text rendered beside the originating row.
     pub status: String,
+    /// It is a discarded session whose folder is being put away, not a new one.
+    pub archiving: bool,
 }
 
 /// A project is a source directory that hosts zero or more sessions.

@@ -156,3 +156,28 @@ fn settings_changes_a_tag_and_refuses_one_that_is_taken(cx: &mut TestAppContext)
         .update(rig.vcx, |state, _, _| state.remote.set_tag(mini, tag));
     assert!(refused.is_err());
 }
+
+/// Each switch under a Mac changes its own right, and shows only with control.
+#[gpui::test]
+fn a_macs_switches_change_their_own_right(cx: &mut TestAppContext) {
+    let mut rig = open(cx);
+    let mac = rig.pair("Studio");
+    assert!(rig.vcx.debug_bounds("peer-agents-0").is_none());
+    let rights = |rig: &mut Rig| {
+        rig.fixture.update(rig.vcx, |state, _, _| {
+            let p = state.remote.registry().permissions(mac).unwrap();
+            (p.add_projects, p.agents)
+        })
+    };
+    rig.fixture.update(rig.vcx, |state, _, _| {
+        state.remote.registry().set_control(mac, true).unwrap()
+    });
+    rig.wait();
+    assert_eq!(rights(&mut rig), (false, true));
+    rig.click("peer-agents-0");
+    assert_eq!(rights(&mut rig), (false, false));
+    rig.click("peer-add-projects-0");
+    assert_eq!(rights(&mut rig), (true, false));
+    rig.click("peer-agents-0");
+    assert_eq!(rights(&mut rig), (true, true));
+}

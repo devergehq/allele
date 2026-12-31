@@ -145,6 +145,7 @@ fn session(id: &str, dispatched: bool) -> Session {
             by_session_id: "lead".into(),
             by_label: "lead".into(),
             depth: 1,
+            chain: Vec::new(),
         };
     }
     s

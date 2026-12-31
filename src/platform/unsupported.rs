@@ -239,3 +239,20 @@ impl super::Presence for NoPresence {
         None
     }
 }
+/// Measures nothing.
+pub(crate) struct NoVitals;
+
+impl super::Vitals for NoVitals {
+    fn cpu_ticks(&self) -> Option<super::CpuTicks> {
+        None
+    }
+    fn load(&self) -> Option<f64> {
+        None
+    }
+    fn memory(&self) -> Option<super::Memory> {
+        None
+    }
+    fn free_disk(&self, _: &Path) -> Option<u64> {
+        None
+    }
+}

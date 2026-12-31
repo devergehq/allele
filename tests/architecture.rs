@@ -830,12 +830,12 @@ const REMOTE_CALL_NAMES: &[&str] = &[
     "machine_choices",
 ];
 
-/// Remote creates, interrupts and discards are human-initiated only
-/// (DEV-1168, DEV-1187): they start from a click in this Mac's window. Agents
-/// reach Allele through `src/dispatch/` (`control.sock` and the MCP server),
-/// so nothing there may name the remote modules, the service's field on
-/// `AppState`, or the pending action that drives them — a dispatched session
-/// that could create on another Mac would restart its depth count at 0 there.
+/// What the person does on a paired Mac starts from a click in this Mac's
+/// window (DEV-1168) and is sent as theirs. Agents reach Allele through
+/// `src/dispatch/` (`control.sock` and the MCP server), so nothing there may
+/// name the remote modules, the service's field on `AppState`, or the pending
+/// action that drives them: an agent's request would go out as the person's.
+/// Its one way is `runner::route`, guarded by the test after this.
 #[test]
 fn dispatch_cannot_reach_another_mac() {
     struct Names(Vec<String>);
@@ -892,10 +892,57 @@ fn dispatch_cannot_reach_another_mac() {
         .collect();
     assert!(
         offenders.is_empty(),
-        "src/dispatch/ must not reach the remote modules — remote creates, \
-         interrupts and discards are human-initiated only (DEV-1168, DEV-1187):\n{}",
+        "src/dispatch/ must not reach the remote modules except through \
+         runner::route, which says that an agent asks (DEV-1168, DEV-2193):\n{}",
         offenders.join("\n")
     );
+}
+
+/// DEV-2193: one way leads from an agent to a paired Mac. Only the drain may
+/// take it, because it knows whether the request came from this Mac, and only
+/// that module may send an agent's request.
+#[test]
+fn agents_have_one_way_to_another_mac() {
+    #[derive(Default)]
+    struct Ways {
+        route: bool,
+        sends: bool,
+    }
+    impl<'ast> Visit<'ast> for Ways {
+        fn visit_path(&mut self, path: &'ast syn::Path) {
+            self.route |= path.segments.iter().any(|s| s.ident == "route");
+            syn::visit::visit_path(self, path);
+        }
+        fn visit_use_tree(&mut self, tree: &'ast syn::UseTree) {
+            self.route |= match tree {
+                syn::UseTree::Path(p) => p.ident == "route",
+                syn::UseTree::Name(n) => n.ident == "route",
+                syn::UseTree::Rename(r) => r.ident == "route",
+                _ => false,
+            };
+            syn::visit::visit_use_tree(self, tree);
+        }
+        fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
+            self.sends |= call.method == "call_for_agent";
+            syn::visit::visit_expr_method_call(self, call);
+        }
+    }
+    let (mut routes, mut sends) = (Vec::new(), Vec::new());
+    for (rel, path) in source_files() {
+        if rel.ends_with("_tests.rs") {
+            continue;
+        }
+        let mut ways = Ways::default();
+        ways.visit_file(&parse(&path, &read(&path)));
+        if ways.route && rel.starts_with("src/dispatch/") {
+            routes.push(rel.clone());
+        }
+        if ways.sends {
+            sends.push(rel);
+        }
+    }
+    assert_eq!(sends, ["src/runner/route.rs"]);
+    assert_eq!(routes, ["src/dispatch/mod.rs"]);
 }
 
 // ---------------------------------------------------------------------------

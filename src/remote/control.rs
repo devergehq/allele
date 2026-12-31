@@ -8,7 +8,7 @@
 //!                                       ◄───  hello {protocol, name, permissions}
 //!                                             | refused {code, message}, then
 //!                                               wait for the client to hang up
-//!   request {id, op}                     ───► permissions(peer), read now
+//!   request {id, by, op}                 ───► permissions(peer), read now
 //!                                             ├ not granted → permission_denied
 //!                                             └ granted     → the control.sock
 //!                                                             drain, unchanged
@@ -37,7 +37,7 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::broadcast::error::RecvError;
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::timeout;
 
@@ -46,21 +46,34 @@ use super::registry::PeerRegistry;
 use super::screen::{Attachments, Handled, ScreenSource};
 use super::transport::{PeerConnection, PeerId, PeerStream};
 use super::wire::{self, write_frame, Frame, StreamRefusal, MAX_PEER_FRAME, PROTOCOL_VERSION};
-use crate::dispatch::protocol::{ErrorCode, Request, Response};
-use crate::dispatch::server::{forward, ControlRequest};
+use crate::dispatch::protocol::{AskedBy, ErrorCode, Request, Response};
+use crate::dispatch::server::{forward, ControlRequest, Origin};
 use crate::project_adds::{AddUpdate, Asked, ProjectAdds};
 use crate::ready::ReadyChecks;
+use crate::session::{chain_from, Ancestor};
 use crate::status_feed::StatusFeed;
 
-/// Requests one connection may have in flight. Past this the host stops
-/// reading that stream until one finishes — backpressure on a peer that
-/// floods, rather than a queue of creates on the foreground thread.
+/// Requests one connection may have in flight. The others wait, but not in the
+/// loop that reads the stream: whatever comes after them is still read.
 pub const MAX_IN_FLIGHT: usize = 8;
+
+/// How many of them its agents may have, so that the person at that Mac never
+/// waits for their creates.
+pub(super) const MAX_BY_AGENTS: usize = MAX_IN_FLIGHT - 2;
+
+/// Requests one connection may have in flight or waiting, for the person there
+/// and for its agents each. Past this the host refuses at once: a peer that
+/// floods gets no longer queue.
+pub(super) const MAX_OPEN: usize = 64;
+
+/// Offers have slots of their own: creates can hold all the others for minutes,
+/// and this Mac would look as if it couldn't be reached.
+const MAX_OFFERS: usize = 2;
 
 const NOT_PAIRED: &str = "this machine is not paired";
 
 /// Responses and pushes waiting to be written on one stream.
-const OUTBOX: usize = 2 * MAX_IN_FLIGHT;
+const OUTBOX: usize = 2 * (MAX_IN_FLIGHT + MAX_OFFERS);
 
 // ── permissions ───────────────────────────────────────────────────────────
 
@@ -73,18 +86,28 @@ pub enum Need {
     Control,
     /// Adds a project to this machine: `control`, and the switch for it.
     AddProjects,
+    /// Changes something for an agent: `control`, and the switch for it.
+    Agents,
+    /// For a person only. No grant covers it.
+    Person,
 }
 
 /// The grant `op` needs. Exhaustive on purpose: a new dispatch op does not
 /// compile until someone decides what it needs remotely.
-pub fn need(op: &Request) -> Need {
-    match op {
+///
+/// A request that doesn't say who asked comes from an older Allele. It needs
+/// what it always did.
+pub fn need(op: &Request, by: Option<AskedBy>) -> Need {
+    let need = match op {
         Request::ProjectsList | Request::SessionsList | Request::SessionsStatus { .. } => {
             Need::View
         }
         Request::ProjectsAdd(_) => Need::AddProjects,
         // It runs the project's command, as a session's `startup` does.
+        // An offer is only of use to a Mac that may start sessions here, and it
+        // says how busy this one is.
         Request::ProjectsCheck { .. }
+        | Request::RunnerOffer { .. }
         | Request::SessionsCreate(_)
         | Request::SessionsInterrupt { .. }
         | Request::SessionsPrompt { .. }
@@ -92,7 +115,15 @@ pub fn need(op: &Request) -> Need {
         // A paired machine has no session here to ask as; `localise` strips
         // the caller, so these are refused whatever the grant (DEV-1267).
         Request::DecisionsList { .. } => Need::View,
+        // It would ask every Mac that is paired with this one.
+        Request::MachinesList { .. } => Need::Person,
         Request::DecisionsPost(_) | Request::DecisionsWithdraw { .. } => Need::Control,
+    };
+    match (need, by) {
+        (Need::Control, Some(AskedBy::Agent)) => Need::Agents,
+        // As on `control.sock`: adding a project is not for agents (§7.9).
+        (Need::AddProjects, Some(AskedBy::Agent)) => Need::Person,
+        (need, _) => need,
     }
 }
 
@@ -101,6 +132,8 @@ pub fn allows(permissions: PeerPermissions, need: Need) -> bool {
         Need::View => permissions.view,
         Need::Control => permissions.control,
         Need::AddProjects => permissions.may_add_projects(),
+        Need::Agents => permissions.may_use_agents(),
+        Need::Person => false,
     }
 }
 
@@ -110,6 +143,8 @@ pub fn op_name(op: &Request) -> &'static str {
         Request::ProjectsList => "projects_list",
         Request::ProjectsAdd(_) => "projects_add",
         Request::ProjectsCheck { .. } => "projects_check",
+        Request::RunnerOffer { .. } => "runner_offer",
+        Request::MachinesList { .. } => "machines_list",
         Request::SessionsList => "sessions_list",
         Request::SessionsStatus { .. } => "sessions_status",
         Request::SessionsCreate(_) => "sessions_create",
@@ -126,12 +161,15 @@ pub fn op_name(op: &Request) -> &'static str {
 /// `caller_reply_to` name a session and a socket *on this machine*; a peer has
 /// neither, so a value it sends is either wrong or borrowed from a local
 /// session. Absent, the request is treated like any caller with no session —
-/// which still counts against the cap and the depth limit.
+/// which still counts against the cap and the depth limit unless a person made
+/// it ([`AskedBy`]).
 fn localise(op: Request) -> Request {
     match op {
         Request::SessionsCreate(mut req) => {
             req.caller_session_id = None;
             req.caller_reply_to = None;
+            // Starting on a third Mac is for the Mac that wants it to ask.
+            req.machine = None;
             Request::SessionsCreate(req)
         }
         Request::DecisionsPost(mut req) => {
@@ -149,13 +187,46 @@ fn localise(op: Request) -> Request {
     }
 }
 
+/// A prompt from a paired Mac's agent, with that Mac in its first line, and a
+/// create with that Mac in its chain. Nobody else's create has a chain.
+fn signed(
+    op: Request,
+    by: Option<AskedBy>,
+    peer: impl FnOnce() -> Option<crate::remote::peers::TrustedPeer>,
+) -> Request {
+    let mac = || peer().map_or_else(String::new, |p| p.machine_name);
+    match (op, by) {
+        (Request::SessionsPrompt { session_id, prompt }, Some(AskedBy::Agent)) => {
+            Request::SessionsPrompt {
+                session_id,
+                prompt: crate::stream::on_paired_mac(&prompt, &mac()),
+            }
+        }
+        (Request::SessionsCreate(mut req), by) => {
+            if by != Some(AskedBy::Agent) {
+                req.chain.clear();
+            } else if req.chain.is_empty() {
+                req.chain.push(Ancestor {
+                    name: "an agent".into(),
+                    ..Ancestor::default()
+                });
+            }
+            if !req.chain.is_empty() {
+                req.chain = chain_from(&mac(), req.chain);
+            }
+            Request::SessionsCreate(req)
+        }
+        (op, _) => op,
+    }
+}
+
 // ── the seam to the dispatch handler ──────────────────────────────────────
 
 /// Answers one dispatch request. Production sends it to the `control.sock`
 /// foreground drain; tests answer from a script.
 #[async_trait]
 pub trait RemoteDispatch: Send + Sync {
-    async fn call(&self, op: Request) -> Response;
+    async fn call(&self, op: Request, by: Option<AskedBy>) -> Response;
 }
 
 /// The production [`RemoteDispatch`]: the same channel `control.sock` feeds.
@@ -173,10 +244,10 @@ impl ControlQueue {
 impl RemoteDispatch for ControlQueue {
     /// `control.sock`'s own hand-off, so the two cannot differ on timeouts or
     /// errors. It blocks on a std channel, so it runs on the blocking pool —
-    /// at most [`MAX_IN_FLIGHT`] threads per connection.
-    async fn call(&self, op: Request) -> Response {
+    /// at most [`MAX_IN_FLIGHT`] and [`MAX_OFFERS`] threads per connection.
+    async fn call(&self, op: Request, by: Option<AskedBy>) -> Response {
         let tx = self.tx.clone();
-        tokio::task::spawn_blocking(move || forward(op, None, &tx))
+        tokio::task::spawn_blocking(move || forward(op, None, Origin::PairedMac(by), &tx))
             .await
             .unwrap_or_else(|_| internal("Allele did not answer"))
     }
@@ -189,7 +260,7 @@ pub struct Unavailable;
 #[cfg(test)]
 #[async_trait]
 impl RemoteDispatch for Unavailable {
-    async fn call(&self, _: Request) -> Response {
+    async fn call(&self, _: Request, _: Option<AskedBy>) -> Response {
         internal("remote dispatch is not available in this Allele")
     }
 }
@@ -223,6 +294,16 @@ impl HostName {
 
     pub fn set(&self, setting: Option<String>) {
         *self.setting.lock().unwrap_or_else(|p| p.into_inner()) = setting;
+    }
+
+    /// The name, if it is known without looking it up: a setting, or the
+    /// computer's name once a control stream has opened.
+    pub fn known(&self) -> Option<String> {
+        let setting = self.setting.lock().unwrap_or_else(|p| p.into_inner());
+        let computer = self.computer.get().cloned().flatten();
+        let named = setting.as_deref().is_some_and(|s| !s.trim().is_empty());
+        (named || computer.is_some())
+            .then(|| super::identity::resolve_machine_name(setting.as_deref(), computer))
     }
 
     pub async fn get(self: &Arc<Self>) -> String {
@@ -341,6 +422,70 @@ async fn refuse_protocol(peer: PeerId, mut stream: PeerStream, protocol: u32) ->
     }
 }
 
+/// What one control stream's requests wait for. Closed when it ends.
+#[derive(Clone)]
+struct Slots {
+    all: Arc<Semaphore>,
+    agents: Arc<Semaphore>,
+    offers: Arc<Semaphore>,
+}
+
+impl Default for Slots {
+    fn default() -> Self {
+        Self {
+            all: Arc::new(Semaphore::new(MAX_IN_FLIGHT)),
+            agents: Arc::new(Semaphore::new(MAX_BY_AGENTS)),
+            offers: Arc::new(Semaphore::new(MAX_OFFERS)),
+        }
+    }
+}
+
+type Slot = Vec<OwnedSemaphorePermit>;
+
+impl Slots {
+    fn wanted(&self, op: &Request, by: Option<AskedBy>) -> Vec<Arc<Semaphore>> {
+        let wanted = match (op, by) {
+            (Request::RunnerOffer { .. }, _) => vec![&self.offers],
+            (_, Some(AskedBy::Agent)) => vec![&self.agents, &self.all],
+            _ => vec![&self.all],
+        };
+        wanted.into_iter().cloned().collect()
+    }
+
+    /// A slot that is free now.
+    fn free(&self, op: &Request, by: Option<AskedBy>) -> Option<Slot> {
+        let wanted = self.wanted(op, by).into_iter();
+        wanted.map(|s| s.try_acquire_owned().ok()).collect()
+    }
+
+    /// Wait for a slot. `None` once the stream has ended.
+    async fn wait(&self, op: &Request, by: Option<AskedBy>) -> Option<Slot> {
+        let mut slot = Slot::new();
+        for semaphore in self.wanted(op, by) {
+            slot.push(semaphore.acquire_owned().await.ok()?);
+        }
+        Some(slot)
+    }
+
+    /// Give none any more: nothing that still waits may start when nobody
+    /// hears of it. What has a slot runs on.
+    fn close(&self) {
+        for semaphore in [&self.all, &self.agents, &self.offers] {
+            semaphore.close();
+        }
+    }
+}
+
+/// Closes the slots when the stream's task ends, however it ends: when the
+/// whole connection goes, the listener drops that task where it stands.
+struct ClosesSlots(Slots);
+
+impl Drop for ClosesSlots {
+    fn drop(&mut self) {
+        self.0.close();
+    }
+}
+
 async fn run(
     conn: &Arc<dyn PeerConnection>,
     stream: PeerStream,
@@ -381,7 +526,9 @@ async fn run(
         let _ = send.shutdown().await;
     });
 
-    let in_flight = Arc::new(Semaphore::new(MAX_IN_FLIGHT));
+    let slots = Slots::default();
+    let closes_slots = ClosesSlots(slots.clone());
+    let [open, open_by_agents] = [(); 2].map(|()| Arc::new(Semaphore::new(MAX_OPEN)));
     let mut status_push: Option<JoinHandle<()>> = None;
     // Say how the adds this stream asked for are going, and what the peer may
     // do when that changes. Stopped with the stream; the adds themselves
@@ -410,8 +557,8 @@ async fn run(
         let Ok(body) = body else {
             break Ended::Stream; // the client finished, or the stream broke
         };
-        let (id, op) = match wire::decode(&body) {
-            Ok(Frame::Request { id, op }) => (id, op),
+        let (id, by, op) = match wire::decode(&body) {
+            Ok(Frame::Request { id, by, op }) => (id, by, op),
             Ok(Frame::SubscribeStatus) => {
                 match subscribe_status(registry, peer, ctx, &out, &mut status_push).await {
                     Subscribed::Started | Subscribed::Refused => continue,
@@ -452,7 +599,7 @@ async fn run(
             },
         };
 
-        match admit(registry, peer, &op) {
+        match admit(registry, peer, &op, by) {
             Admission::Gone => break Ended::Connection(NOT_PAIRED.into()),
             Admission::Refused(result) => {
                 if out.send(Frame::Response { id, result }).await.is_err() {
@@ -460,23 +607,6 @@ async fn run(
                 }
             }
             Admission::Allowed => {
-                let Ok(permit) = Arc::clone(&in_flight).acquire_owned().await else {
-                    break Ended::Stream;
-                };
-                // The wait for a slot can be long (creates clone workspaces);
-                // a grant revoked meanwhile must stop this request too.
-                if !still_allowed(registry, peer, &op) {
-                    tracing::debug!(
-                        "remote: {} {} refused: grant changed while queued",
-                        peer.short(),
-                        op_name(&op)
-                    );
-                    let result = denied(&op, need(&op));
-                    if out.send(Frame::Response { id, result }).await.is_err() {
-                        break Ended::Stream;
-                    }
-                    continue;
-                }
                 if let Request::ProjectsAdd(request) = op {
                     let (result, asked) = match ctx.project_adds.ask(request) {
                         Ok(asked) => {
@@ -497,28 +627,57 @@ async fn run(
                     }
                     continue;
                 }
-                if let Request::ProjectsCheck { project } = op {
-                    let (out, asked) = (out.clone(), ctx.ready_checks.ask(&project));
-                    tokio::spawn(async move {
-                        let result = match asked.answer().await {
+                let open = match by {
+                    Some(AskedBy::Agent) => &open_by_agents,
+                    _ => &open,
+                };
+                let Ok(place) = Arc::clone(open).try_acquire_owned() else {
+                    let result = Response::Error {
+                        code: ErrorCode::CapacityExceeded,
+                        message: "too many requests at once; try again shortly".into(),
+                    };
+                    if out.send(Frame::Response { id, result }).await.is_err() {
+                        break Ended::Stream;
+                    }
+                    continue;
+                };
+                let (out, registry) = (out.clone(), registry.clone());
+                let (dispatch, checks) = (Arc::clone(&ctx.dispatch), ctx.ready_checks.clone());
+                let (slots, free) = (slots.clone(), slots.free(&op, by));
+                tokio::spawn(async move {
+                    let slot = match free {
+                        Some(slot) => slot,
+                        None => match slots.wait(&op, by).await {
+                            Some(slot) => slot,
+                            None => return,
+                        },
+                    };
+                    // The wait for a slot can be long (creates clone workspaces);
+                    // a grant revoked meanwhile must stop this request too.
+                    let result = if !still_allowed(&registry, peer, &op, by) {
+                        tracing::debug!(
+                            "remote: {} {} refused: grant changed while queued",
+                            peer.short(),
+                            op_name(&op)
+                        );
+                        denied(&op, need(&op, by))
+                    } else if let Request::ProjectsCheck { project } = op {
+                        match checks.ask(&project).answer().await {
                             Ok(readiness) => Response::ProjectChecked { readiness },
                             Err(message) => internal(&message),
-                        };
-                        let _ = out.send(Frame::Response { id, result }).await;
-                        drop(permit);
-                    });
-                    continue;
-                }
-                let (out, dispatch) = (out.clone(), Arc::clone(&ctx.dispatch));
-                tokio::spawn(async move {
-                    let result = redact(dispatch.call(localise(op)).await);
+                        }
+                    } else {
+                        let op = signed(localise(op), by, || registry.get(peer));
+                        redact(dispatch.call(op, by).await)
+                    };
                     let _ = out.send(Frame::Response { id, result }).await;
-                    drop(permit);
+                    drop((slot, place));
                 });
             }
         }
     };
 
+    drop(closes_slots);
     // Stop the screen streams first: their tasks hold the outbox open.
     drop(attachments);
     // The push holds an outbox sender and never finishes on its own; stop it
@@ -652,6 +811,7 @@ async fn push_status(
     registry: PeerRegistry,
     peer: PeerId,
 ) {
+    feed.first_list_due().await;
     loop {
         let sub = feed.subscribe();
         let mut deltas = sub.deltas;
@@ -699,7 +859,7 @@ enum Admission {
 
 /// Decide one request against the peer's grant as it is now, and write its
 /// one log line.
-fn admit(registry: &PeerRegistry, peer: PeerId, op: &Request) -> Admission {
+fn admit(registry: &PeerRegistry, peer: PeerId, op: &Request, by: Option<AskedBy>) -> Admission {
     let Some(trusted) = registry.get(peer) else {
         tracing::info!(
             "remote: {} {} refused: no longer paired",
@@ -708,13 +868,17 @@ fn admit(registry: &PeerRegistry, peer: PeerId, op: &Request) -> Admission {
         );
         return Admission::Gone;
     };
-    let need = need(op);
+    let need = need(op, by);
     let granted = allows(trusted.permissions, need);
     tracing::info!(
-        "remote: \u{201c}{}\u{201d} ({}) {} {}",
+        "remote: \u{201c}{}\u{201d} ({}) {}{} {}",
         trusted.machine_name,
         peer.short(),
         op_name(op),
+        match by {
+            Some(AskedBy::Agent) => " for an agent",
+            _ => "",
+        },
         if granted {
             "allowed"
         } else {
@@ -722,6 +886,8 @@ fn admit(registry: &PeerRegistry, peer: PeerId, op: &Request) -> Admission {
                 Need::View => "refused: needs view",
                 Need::Control => "refused: needs control",
                 Need::AddProjects => "refused: needs control and \u{201c}Add projects\u{201d}",
+                Need::Agents => "refused: its agents are not let in",
+                Need::Person => "refused: only a person may",
             }
         }
     );
@@ -732,10 +898,10 @@ fn admit(registry: &PeerRegistry, peer: PeerId, op: &Request) -> Admission {
     }
 }
 
-fn still_allowed(registry: &PeerRegistry, peer: PeerId, op: &Request) -> bool {
+fn still_allowed(registry: &PeerRegistry, peer: PeerId, op: &Request, by: Option<AskedBy>) -> bool {
     registry
         .permissions(peer)
-        .is_some_and(|p| allows(p, need(op)))
+        .is_some_and(|p| allows(p, need(op, by)))
 }
 
 fn denied(op: &Request, need: Need) -> Response {
@@ -743,6 +909,22 @@ fn denied(op: &Request, need: Need) -> Response {
         Need::View => "view",
         Need::Control => "control",
         Need::AddProjects => "control and \u{201c}Add projects\u{201d}",
+        Need::Agents => {
+            return Response::Error {
+                code: ErrorCode::PermissionDenied,
+                message: format!(
+                    "{}: the other Mac doesn't let agents on this Mac start or change \
+                     sessions there",
+                    op_name(op)
+                ),
+            }
+        }
+        Need::Person => {
+            return Response::Error {
+                code: ErrorCode::PermissionDenied,
+                message: format!("{} is for a person, not for an agent", op_name(op)),
+            }
+        }
     };
     Response::Error {
         code: ErrorCode::PermissionDenied,
@@ -860,13 +1042,21 @@ mod tests {
                 caller_session_id: None,
                 caller_reply_to: None,
                 group: None,
+                machine: None,
+                chain: Vec::new(),
+                session_id: None,
             }),
         ];
         for op in &view {
-            assert_eq!(need(op), Need::View, "{op:?}");
+            for by in [None, Some(AskedBy::Person), Some(AskedBy::Agent)] {
+                assert_eq!(need(op, by), Need::View, "{op:?} {by:?}");
+            }
         }
         for op in &control {
-            assert_eq!(need(op), Need::Control, "{op:?}");
+            for by in [None, Some(AskedBy::Person)] {
+                assert_eq!(need(op, by), Need::Control, "{op:?} {by:?}");
+            }
+            assert_eq!(need(op, Some(AskedBy::Agent)), Need::Agents, "{op:?}");
         }
     }
 
@@ -879,9 +1069,19 @@ mod tests {
             view: false,
             control: true,
             add_projects: false,
+            agents: false,
         };
         assert!(!allows(control_only, Need::View));
         assert!(allows(control_only, Need::Control));
+        assert!(!allows(control_only, Need::Agents));
+        let everything = PeerPermissions {
+            view: true,
+            control: true,
+            add_projects: true,
+            agents: true,
+        };
+        assert!(allows(everything, Need::Agents));
+        assert!(!allows(everything, Need::Person));
     }
 
     /// Captures formatted log lines for the duration of a closure.
@@ -931,7 +1131,7 @@ mod tests {
             ),
         ] {
             let lines = logged(|| {
-                admit(&registry, id, &op);
+                admit(&registry, id, &op, None);
             });
             assert_eq!(lines.len(), 1, "{lines:?}");
             let line = &lines[0];
@@ -952,13 +1152,86 @@ mod tests {
             caller_session_id: Some("a-local-session".into()),
             caller_reply_to: Some("uds:/tmp/cc-socks/1.sock".into()),
             group: Some("g".into()),
+            machine: Some("Studio".into()),
+            chain: Vec::new(),
+            session_id: None,
         });
         let Request::SessionsCreate(req) = localise(op) else {
             panic!("still a create");
         };
         assert_eq!(req.caller_session_id, None);
         assert_eq!(req.caller_reply_to, None);
+        assert_eq!(req.machine, None, "a third Mac is not this one's to ask");
         assert_eq!(req.group.as_deref(), Some("g"), "everything else kept");
+    }
+
+    /// It would ask every Mac that is paired with this one.
+    #[test]
+    fn no_paired_mac_gets_the_list_of_macs() {
+        let list = Request::MachinesList {
+            project: "p".into(),
+            caller_session_id: None,
+        };
+        for by in [Some(AskedBy::Agent), Some(AskedBy::Person), None] {
+            assert_eq!(need(&list, by), Need::Person, "{by:?}");
+        }
+    }
+
+    /// DEV-2199: the last link is on the Mac that sent it, whatever it says.
+    #[test]
+    fn a_creates_chain_ends_at_the_mac_that_sent_it() {
+        let link = |name: &str, machine: Option<&str>| Ancestor {
+            session_id: format!("id-{name}"),
+            name: name.into(),
+            machine: machine.map(str::to_string),
+        };
+        let through = |by, chain| {
+            let mut op = Request::SessionsCreate(create_with_chain(chain));
+            op = signed(op, by, || {
+                let id = crate::remote::LocalIdentity::ephemeral().id();
+                Some(crate::remote::peers::TrustedPeer::newly_paired(id, "Desk"))
+            });
+            match op {
+                Request::SessionsCreate(req) => req.chain,
+                other => panic!("{other:?}"),
+            }
+        };
+        let sent = vec![
+            link("Lead", None),
+            link("Tests", Some("Studio")),
+            link("Review\n", Some("Some other Mac")),
+        ];
+        let shown =
+            |chain: &[Ancestor]| -> Vec<String> { chain.iter().map(ToString::to_string).collect() };
+        let agent = Some(AskedBy::Agent);
+        let kept = through(agent, sent.clone());
+        assert_eq!(
+            shown(&kept),
+            ["Lead (Desk)", "Tests (Studio)", "Review (Desk)"]
+        );
+        assert_eq!(kept[2].session_id, "id-Review");
+        assert_eq!(shown(&through(agent, Vec::new())), ["an agent (Desk)"]);
+        for by in [Some(AskedBy::Person), None] {
+            assert!(through(by, sent.clone()).is_empty(), "{by:?}");
+        }
+        let long = (0..40).map(|n| link(&n.to_string(), None)).collect();
+        let long = through(agent, long);
+        assert_eq!((long.len(), long[15].name.as_str()), (16, "39"));
+    }
+
+    fn create_with_chain(chain: Vec<Ancestor>) -> crate::dispatch::protocol::CreateRequest {
+        crate::dispatch::protocol::CreateRequest {
+            session_id: None,
+            project: "p".into(),
+            name: "n".into(),
+            prompt: "x".into(),
+            orchestration: crate::session::Orchestration::Nothing,
+            caller_session_id: None,
+            caller_reply_to: None,
+            group: None,
+            machine: None,
+            chain,
+        }
     }
 
     #[test]

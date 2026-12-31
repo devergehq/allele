@@ -183,7 +183,7 @@ mod tests {
         let before = fx.update(cx, |state, _, _| state.projects.len());
         let answer = fx.update(cx, |state, window, cx| {
             let ask = Request::ProjectsAdd(request(URL));
-            crate::dispatch::handler::handle(ask, state, window, cx)
+            crate::dispatch::handler::handle(ask, None, state, window, cx)
         });
         assert!(
             matches!(
