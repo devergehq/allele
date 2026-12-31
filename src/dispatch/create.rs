@@ -98,7 +98,7 @@ pub(crate) fn spawn(
 /// With [`PROMPT_CONFIRM_TIMEOUT`] it stays under the socket's
 /// [`REPLY_TIMEOUT`](super::server::REPLY_TIMEOUT): a session started after its
 /// caller has given up would be started a second time by the caller.
-const HOLD_LIMIT: Duration = Duration::from_secs(150);
+pub(super) const HOLD_LIMIT: Duration = Duration::from_secs(150);
 
 /// Wait while macOS stands still. False if it still does after [`HOLD_LIMIT`].
 /// Only an agent's request waits. One without a calling session is a person's,
@@ -157,6 +157,30 @@ pub(super) async fn run(
         Err((code, message)) => return error(code, message),
     };
     confirmed(started, origin, this, cx).await
+}
+
+/// Wait until a session's folder is made, or making it has failed. False if it
+/// still isn't after `limit`; without one, it waits as long as it takes.
+pub(super) async fn folder_made(
+    session_id: &str,
+    limit: Option<Duration>,
+    this: &WeakEntity<AppState>,
+    cx: &mut AsyncApp,
+) -> bool {
+    let mut waited = Duration::ZERO;
+    loop {
+        let loading = update_in_main_window(this, cx, |state, _window, cx| {
+            observe(state, session_id, cx).is_some_and(|o| o.loading)
+        });
+        if !loading.unwrap_or(false) {
+            return true;
+        }
+        if limit.is_some_and(|limit| waited >= limit) {
+            return false;
+        }
+        cx.background_executor().timer(POLL_INTERVAL).await;
+        waited += POLL_INTERVAL;
+    }
 }
 
 /// Wait for what whoever asked is told about the session that was started.

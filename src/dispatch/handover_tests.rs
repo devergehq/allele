@@ -361,6 +361,17 @@ fn a_workspace_that_was_closed_meanwhile_catches_up(cx: &mut TestAppContext) {
         assert_eq!(to("free"), None);
         let again = cx.update(|cx| recall(&mut saved, &json, &states, cx));
         assert!(!again, "nothing more to write");
+        let sessions = saved.sessions.iter();
+        let sessions = sessions.map(crate::session_ops::session_from_persisted);
+        let reopened = window("beta", sessions.collect(), cx);
+        let mut twice = request(Some("old"));
+        twice.project = "beta".into();
+        let twice = ask(&reopened, &twice, "twin", cx);
+        assert_eq!(code(twice), ErrorCode::AlreadyHandedOver, "{place}");
+        reopened
+            .window
+            .update(cx, |_, window, _| window.remove_window())
+            .unwrap();
         if !place.contains("closed") {
             new.window
                 .update(cx, |_, window, _| window.remove_window())
@@ -464,6 +475,140 @@ fn a_new_agent_that_ends_at_once_is_reported_and_undone(cx: &mut TestAppContext)
             panic!("only the old one is left");
         };
         assert!(old.handover.is_empty());
+    });
+}
+
+/// Ask through `finish`, and keep what the caller is told.
+fn started(
+    fx: &Fixture,
+    cx: &mut TestAppContext,
+) -> std::rc::Rc<std::cell::RefCell<Option<Response>>> {
+    let answer = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let slot = answer.clone();
+    fx.update(cx, |state, _, cx| {
+        let request = request(Some("old"));
+        let started = begin(&request, state, cx, |state, _, name, _, _, _| {
+            placeholder(state, "new", name)
+        });
+        let started = started.expect("begun");
+        cx.spawn(async move |this, cx| {
+            *slot.borrow_mut() = Some(finish(started, Origin::ThisMac, &this, cx).await);
+        })
+        .detach();
+    });
+    cx.run_until_parked();
+    answer
+}
+
+fn pass(seconds: u64, cx: &mut TestAppContext) {
+    for _ in 0..seconds * 10 {
+        cx.executor().advance_clock(Duration::from_millis(100));
+        cx.run_until_parked();
+    }
+}
+
+/// The time for a large folder isn't taken from the time to take the prompt.
+#[gpui::test]
+fn a_slow_folder_does_not_hide_an_agent_that_ends(cx: &mut TestAppContext) {
+    for (seconds, answered) in [(130, false), (400, true)] {
+        let fx = window("alpha", vec![session("old", 0)], cx);
+        let answer = started(&fx, cx);
+        pass(seconds, cx);
+        assert_eq!(answer.borrow().is_some(), answered, "after {seconds}s");
+        if let Some(Response::Error { code, message }) = &*answer.borrow() {
+            assert_eq!(*code, ErrorCode::PromptDeliveryUnconfirmed);
+            assert!(message.contains("still being made"), "{message}");
+            assert!(!message.contains("alive"), "{message}");
+        }
+        arrive(&fx, "new", cx);
+        fx.update(cx, |state, _, _| {
+            state.projects[0].sessions[1].status = SessionStatus::Done;
+        });
+        pass(1, cx);
+        if !answered {
+            let Some(Response::Error { code, .. }) = &*answer.borrow() else {
+                panic!("not told");
+            };
+            assert_eq!(*code, ErrorCode::AgentExited);
+        }
+        hand_over(&fx, "old", "newer", cx);
+        fx.window
+            .update(cx, |_, window, _| window.remove_window())
+            .unwrap();
+        cx.run_until_parked();
+    }
+}
+
+/// It resumed the conversation of one that handed over. Its process says who
+/// it is, so the conversation's id must not make it that one.
+#[gpui::test]
+fn one_that_resumed_the_conversation_is_not_the_old_one(cx: &mut TestAppContext) {
+    use crate::terminal::{InitialFocus, ShellCommand, TerminalView};
+    use gpui::AppContext as _;
+    let fx = window("alpha", vec![session("old", 0), session("resumed", 0)], cx);
+    hand_over(&fx, "old", "new", cx);
+    let pid = fx.update(cx, |state, window, cx| {
+        let view = cx.new(|cx| {
+            let sleep = ShellCommand::with_args_env("/bin/sleep", vec!["60".into()], Vec::new());
+            let focus = InitialFocus::Leave;
+            TerminalView::new(window, cx, Some(sleep), None, 13.0, Vec::new(), focus)
+        });
+        let pid = view.read(cx).agent_pid().expect("it runs");
+        let resumed = &mut state.projects[0].sessions[1];
+        resumed.terminal_view = Some(view);
+        resumed.claude_session_id = Some("old".into());
+        pid
+    });
+    let address = format!("uds:/anywhere/{pid}.sock");
+    fx.update(cx, |state, _, cx| {
+        let by = |address: Option<&str>| handed_over(&[&*state], Some("old"), address, cx);
+        assert_eq!(by(Some(&address)), None);
+        assert!(by(None).is_some(), "and without it, it can be the old one");
+    });
+}
+
+/// It lands while the old one comes back from the archive, which takes as long
+/// as making its folder.
+#[gpui::test]
+fn a_restore_meanwhile_keeps_the_handover(cx: &mut TestAppContext) {
+    let fx = window("alpha", vec![session("old", 0)], cx);
+    let archive = |fx: &Fixture, cx: &mut TestAppContext| {
+        fx.update(cx, |state, window, cx| {
+            let cursor = SessionCursor {
+                project_idx: 0,
+                session_idx: 0,
+            };
+            state.remove_session(cursor, window, cx);
+        });
+    };
+    ask(&fx, &request(Some("old")), "new", cx).unwrap();
+    archive(&fx, cx);
+    // The restore has begun: this is the session it will bring back.
+    let restored = session("old", 0);
+    arrive(&fx, "new", cx);
+    fx.update(cx, |state, _, _| {
+        state.bring_back("alpha", restored);
+        assert!(state.projects[0].archives.is_empty());
+        let old = state.projects[0].sessions.last().unwrap();
+        assert_eq!(old.handover.to.as_ref().unwrap().session_id, "new");
+    });
+}
+
+/// Undone while the old one is in the archive: it can hand over once it's back.
+#[gpui::test]
+fn undone_in_the_archive_too(cx: &mut TestAppContext) {
+    let fx = window("alpha", vec![session("old", 0)], cx);
+    hand_over(&fx, "old", "new", cx);
+    fx.update(cx, |state, window, cx| {
+        let cursor = SessionCursor {
+            project_idx: 0,
+            session_idx: 0,
+        };
+        state.remove_session(cursor, window, cx);
+        state.projects[0].sessions[0].status = SessionStatus::Done;
+        assert!(undo(state, "new", window, cx));
+        let archives = &state.projects[0].archives;
+        assert!(archives.iter().all(|a| a.handover.is_empty()));
     });
 }
 

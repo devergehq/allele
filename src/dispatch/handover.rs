@@ -21,6 +21,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::mpsc::Sender;
+use std::time::Duration;
 
 use gpui::{App, AsyncApp, Context, WeakEntity, Window};
 
@@ -93,9 +94,50 @@ async fn run(
     finish(started, origin, this, cx).await
 }
 
-/// Wait for the new session to take its prompt. If its agent ends instead,
-/// undo the handover.
+/// How long the caller waits for the new session's folder. Its prompt has its
+/// own time after that, or a slow folder would use it up.
+const FOLDER_LIMIT: Duration = Duration::from_secs(240);
+
+// The caller hears before the socket gives up, or it would ask again.
+const _: () = assert!(
+    create::HOLD_LIMIT.as_secs()
+        + FOLDER_LIMIT.as_secs()
+        + create::PROMPT_CONFIRM_TIMEOUT.as_secs()
+        < super::server::REPLY_TIMEOUT.as_secs()
+);
+
+/// Wait for the new session's folder and for its agent to take the prompt. If
+/// the agent ends instead, undo the handover, also after the caller was told
+/// that the folder takes longer.
 async fn finish(
+    started: create::Started,
+    origin: Origin,
+    this: &WeakEntity<AppState>,
+    cx: &mut AsyncApp,
+) -> Response {
+    if create::folder_made(&started.session_id, Some(FOLDER_LIMIT), this, cx).await {
+        return settle(started, origin, this, cx).await;
+    }
+    let message = format!(
+        "\u{201c}{}\u{201d} (session_id {}) has your work, but its folder is still being made after \
+         {}s. Don't hand over again: Allele starts it when the folder is ready. If that fails, or \
+         its agent ends at once, the handover is undone and you can. allele_sessions_status says \
+         how it stands",
+        started.name,
+        started.session_id,
+        FOLDER_LIMIT.as_secs()
+    );
+    let this = this.clone();
+    cx.spawn(async move |cx| {
+        create::folder_made(&started.session_id, None, &this, cx).await;
+        settle(started, origin, &this, cx).await;
+    })
+    .detach();
+    error(ErrorCode::PromptDeliveryUnconfirmed, message)
+}
+
+/// [`finish`], once the folder is there.
+async fn settle(
     started: create::Started,
     origin: Origin,
     this: &WeakEntity<AppState>,
@@ -266,15 +308,14 @@ fn undo(state: &mut AppState, new: &str, window: &mut Window, cx: &mut Context<A
     session.handover.from = None;
     everywhere(state, cx, |state| {
         let mut changed = false;
-        for old in sessions_mut(state) {
-            if old
-                .handover
-                .to
-                .as_ref()
-                .is_some_and(|to| to.session_id == new)
-            {
-                old.handover.to = None;
-                changed = true;
+        for project in &mut state.projects {
+            let sessions = project.sessions.iter_mut().map(|s| &mut s.handover);
+            let archives = project.archives.iter_mut().map(|a| &mut a.handover);
+            for old in sessions.chain(archives) {
+                if old.to.as_ref().is_some_and(|to| to.session_id == new) {
+                    old.to = None;
+                    changed = true;
+                }
             }
         }
         changed
@@ -297,8 +338,11 @@ pub(super) fn handed_over(
     cx: &App,
 ) -> Option<String> {
     let sessions = callers(states, caller, reply_to, cx);
-    // As itself too: it can be archived by now.
-    let ids = sessions.iter().map(|s| s.id.as_str()).chain(caller);
+    // As it says itself only when no open session fits: it can be archived by
+    // now. Otherwise the id can be another session's, whose conversation it
+    // resumed.
+    let itself = caller.filter(|_| sessions.is_empty());
+    let ids = sessions.iter().map(|s| s.id.as_str()).chain(itself);
     ids.into_iter().find_map(|id| {
         let (to, starting) = successor(states, id)?;
         let (name, what) = (&to.name, to.session_id);
