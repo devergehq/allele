@@ -153,7 +153,7 @@ mod tests {
     /// What a paired Mac is told when it asks for the projects.
     fn sent(fixture: &Fixture, cx: &mut TestAppContext) -> Option<String> {
         let answer = fixture.update(cx, |state, window, cx| {
-            crate::dispatch::handler::handle(Request::ProjectsList, state, window, cx)
+            crate::dispatch::handler::handle(Request::ProjectsList, None, state, window, cx)
         });
         let Response::Projects { projects } = answer else {
             panic!("expected projects");

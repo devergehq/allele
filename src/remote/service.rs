@@ -48,7 +48,7 @@ use super::peers::TrustedPeer;
 use super::registry::PeerRegistry;
 use super::screen::ScreenSource;
 use super::transport::{PeerId, PeerTransport, TransportConfig};
-use crate::dispatch::protocol::{Request, Response};
+use crate::dispatch::protocol::{AskedBy, Request, Response};
 use crate::errors::{AlleleError, Result};
 use crate::platform::SecretStore;
 use crate::project_adds::ProjectAdds;
@@ -346,7 +346,8 @@ impl RemoteService {
     /// **For the human's UI only** — the New Session picker and the remote
     /// session menu. Nothing on `control.sock` or the MCP server reaches this
     /// (`tests/architecture.rs` checks), so an agent cannot start or remove
-    /// sessions on another Mac (DEV-1187).
+    /// sessions on another Mac (DEV-1187). So every call says that a person
+    /// asked (DEV-1194).
     ///
     /// Runs on the service's runtime; the returned future can be awaited from
     /// any executor. A host refusal (cap, unknown project, permission) is an
@@ -374,10 +375,16 @@ impl RemoteService {
                 return Err(CallError::Unreachable);
             };
             let (reply, answer) = oneshot::channel();
-            queue.try_send(OpCall { op, reply }).map_err(|e| match e {
-                tokio::sync::mpsc::error::TrySendError::Full(_) => CallError::Busy,
-                tokio::sync::mpsc::error::TrySendError::Closed(_) => CallError::Unreachable,
-            })?;
+            queue
+                .try_send(OpCall {
+                    op,
+                    by: AskedBy::Person,
+                    reply,
+                })
+                .map_err(|e| match e {
+                    tokio::sync::mpsc::error::TrySendError::Full(_) => CallError::Busy,
+                    tokio::sync::mpsc::error::TrySendError::Closed(_) => CallError::Unreachable,
+                })?;
             match tokio::time::timeout(deadline, answer).await {
                 Ok(Ok(result)) => result,
                 Ok(Err(_)) => Err(CallError::Dropped),

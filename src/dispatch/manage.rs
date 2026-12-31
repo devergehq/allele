@@ -2,7 +2,8 @@
 //! prompt (DEV-1382).
 //!
 //! Interrupt is **dispatched-only**, on the same line as discard: an agent may
-//! stop or remove only what agents created. A prompt reaches any session,
+//! stop or remove only what agents created. A person at a paired Mac may stop
+//! any session (DEV-1194). A prompt reaches any session,
 //! whoever started it (DEV-1805): talking to a session is not stopping it. What
 //! protects someone mid-thought in one is [`gate`], which types nothing while
 //! their text is unsent.
@@ -22,7 +23,7 @@ use gpui::{AsyncApp, WeakEntity};
 use crate::app_state::AppState;
 use crate::catch_up::facts::{TerminalAsk, WantsNow};
 use crate::dispatch::protocol::{
-    no_such_session, ErrorCode, InterruptedSession, Response, SessionState,
+    no_such_session, AskedBy, ErrorCode, InterruptedSession, Response, SessionState,
 };
 use crate::dispatch::{pty, queued, update_in_main_window};
 use crate::session::{AttentionKind, Session, SessionStatus};
@@ -63,12 +64,18 @@ const TYPING_SETTLE: Duration = Duration::from_secs(3);
 /// something else, and the Enter may have opened a menu that is still there.
 const ENTER_STARTS_TURN: Duration = Duration::from_secs(10);
 
-/// Look a session up and check it is ours to interrupt.
+/// Look a session up and check that whoever asks may interrupt it.
 ///
 /// Returns the session, or the response to send back.
-fn claim<'a>(state: &'a AppState, session_id: &str) -> Result<&'a Session, Response> {
+fn claim<'a>(
+    state: &'a AppState,
+    session_id: &str,
+    asked_by: Option<AskedBy>,
+) -> Result<&'a Session, Response> {
     let session = find(state, session_id)?;
-    managed(session)?;
+    if asked_by != Some(AskedBy::Person) {
+        managed(session)?;
+    }
     Ok(session)
 }
 
@@ -99,19 +106,25 @@ fn managed(session: &Session) -> Result<(), Response> {
 
 pub(crate) fn spawn_interrupt(
     session_id: String,
+    asked_by: Option<AskedBy>,
     reply: std::sync::mpsc::Sender<Response>,
     this: WeakEntity<AppState>,
     cx: &mut AsyncApp,
 ) {
     cx.spawn(async move |cx| {
-        let _ = reply.send(interrupt(session_id, &this, cx).await);
+        let _ = reply.send(interrupt(session_id, asked_by, &this, cx).await);
     })
     .detach();
 }
 
-async fn interrupt(session_id: String, this: &WeakEntity<AppState>, cx: &mut AsyncApp) -> Response {
+async fn interrupt(
+    session_id: String,
+    asked_by: Option<AskedBy>,
+    this: &WeakEntity<AppState>,
+    cx: &mut AsyncApp,
+) -> Response {
     let claimed = update_in_main_window(this, cx, |state, _w, cx| {
-        let (name, was) = match claim(state, &session_id) {
+        let (name, was) = match claim(state, &session_id, asked_by) {
             Ok(s) => (s.label.clone(), s.status),
             Err(r) => return Err(r),
         };
@@ -1300,7 +1313,7 @@ mod prompt_tests {
     use super::{claim, interrupt, prompt_session};
     use crate::app_state::fixture::Fixture;
     use crate::dispatch::hub::{Hub, View};
-    use crate::dispatch::protocol::{ErrorCode, Response};
+    use crate::dispatch::protocol::{AskedBy, ErrorCode, Response};
     use crate::dispatch::server::spawn_listener_with;
     use crate::dispatch::spawn_control_loop;
     use crate::session::{AttentionContext, AttentionKind, Session, SessionOrigin, SessionStatus};
@@ -1412,6 +1425,18 @@ mod prompt_tests {
             self.until(cx, || answer.borrow_mut().take())
         }
 
+        fn interrupted(&self, by: Option<AskedBy>, cx: &mut TestAppContext) -> Response {
+            let answer: Rc<RefCell<Option<Response>>> = Rc::default();
+            let slot = answer.clone();
+            self.fx.update(cx, |_state, _w, cx| {
+                cx.spawn(async move |this, cx| {
+                    *slot.borrow_mut() = Some(interrupt("by-hand".into(), by, &this, cx).await);
+                })
+                .detach();
+            });
+            self.until(cx, || answer.borrow_mut().take())
+        }
+
         /// Run the app until `answer` gives something.
         fn until<T>(&self, cx: &mut TestAppContext, mut answer: impl FnMut() -> Option<T>) -> T {
             for _ in 0..500 {
@@ -1469,7 +1494,7 @@ mod prompt_tests {
             assert_eq!(state.projects[0].sessions[0].turn, 1);
             // Stopping it is still not an agent's to do.
             assert!(matches!(
-                claim(state, "by-hand"),
+                claim(state, "by-hand", None),
                 Err(Response::Error {
                     code: ErrorCode::NotDispatched,
                     ..
@@ -1583,6 +1608,103 @@ mod prompt_tests {
         assert_eq!(taken["result"], "prompted", "{taken}");
         // As the client wrote it: Allele adds no line of its own.
         assert_eq!(rig.got(), PASTED);
+    }
+
+    /// DEV-1194, through the control loop: who asked reaches every operation it
+    /// changes. A cap of zero and a group name that is too long make a create
+    /// say how far it got, before any folder is made.
+    #[gpui::test]
+    fn the_control_loop_passes_on_who_asked(cx: &mut TestAppContext) {
+        use crate::dispatch::protocol::{CreateRequest, Request};
+        use crate::dispatch::server::ControlRequest;
+
+        let rig = Rig::new("who-asked", cx);
+        rig.fx.update(cx, |state, _w, _cx| {
+            state.user_settings.dispatch.max_sessions = 0;
+            state.user_settings.agents = vec![crate::settings::AgentConfig {
+                id: "stand-in".into(),
+                kind: crate::settings::AgentKind::Generic,
+                display_name: "Stand-in".into(),
+                path: Some("/bin/sh".into()),
+                extra_args: Vec::new(),
+                enabled: true,
+            }];
+        });
+        let senders = tempfile::tempdir().expect("a folder");
+        crate::senders::TEST_DIR.set(Some(senders.path().into()));
+        let (tx, rx) = channel();
+        let (_screens, screens_rx) = channel();
+        let (_conversations, conversations_rx) = channel();
+        cx.update(|cx| spawn_control_loop(rx, screens_rx, conversations_rx, cx));
+        let ask = |asked_by, request: Request, cx: &mut TestAppContext| {
+            let (reply, answer) = channel();
+            tx.send(ControlRequest {
+                request,
+                client: None,
+                asked_by,
+                reply,
+            })
+            .expect("the loop runs");
+            rig.until(cx, || answer.try_recv().ok())
+        };
+        let person = Some(AskedBy::Person);
+        let agent = Some(AskedBy::Agent);
+        let id = || "by-hand".to_string();
+
+        let create = || {
+            Request::SessionsCreate(CreateRequest {
+                project: "alpha".into(),
+                name: "worker".into(),
+                prompt: String::new(),
+                orchestration: Default::default(),
+                caller_session_id: None,
+                caller_reply_to: None,
+                group: Some("g".repeat(200)),
+            })
+        };
+        let refused = |answer| match answer {
+            Response::Error { code, .. } => Some(code),
+            _ => None,
+        };
+        assert_eq!(
+            refused(ask(agent, create(), cx)),
+            Some(ErrorCode::CapacityExceeded)
+        );
+        assert_eq!(
+            refused(ask(person, create(), cx)),
+            Some(ErrorCode::BadRequest)
+        );
+
+        rig.draw(&with_box(&[PLACEHOLDER], 2), cx);
+        let prompt = Request::SessionsPrompt {
+            session_id: id(),
+            prompt: "the build is green".into(),
+        };
+        let answer = ask(person, prompt, cx);
+        assert!(matches!(answer, Response::Prompted { .. }), "{answer:?}");
+        let recorded = std::fs::read_to_string(senders.path().join("by-hand.jsonl"));
+        let recorded = recorded.expect("a recorded sender");
+        let you = serde_json::to_value(crate::stream::Sender::You).unwrap();
+        let entry: serde_json::Value = serde_json::from_str(recorded.trim()).unwrap();
+        assert_eq!(entry["sender"], you);
+
+        rig.status(SessionStatus::ResponseReady, cx);
+        let interrupt = || Request::SessionsInterrupt { session_id: id() };
+        assert_eq!(
+            refused(ask(agent, interrupt(), cx)),
+            Some(ErrorCode::NotDispatched)
+        );
+        let answer = ask(person, interrupt(), cx);
+        assert!(matches!(answer, Response::Interrupted { .. }), "{answer:?}");
+
+        let discard = || Request::SessionsDiscard { session_id: id() };
+        assert_eq!(
+            refused(ask(agent, discard(), cx)),
+            Some(ErrorCode::NotDispatched)
+        );
+        let answer = ask(person, discard(), cx);
+        assert!(matches!(answer, Response::Discarded { .. }), "{answer:?}");
+        crate::senders::TEST_DIR.set(None);
     }
 
     #[gpui::test]
@@ -1788,27 +1910,36 @@ mod prompt_tests {
     #[gpui::test]
     fn interrupting_a_session_a_person_started_types_nothing(cx: &mut TestAppContext) {
         let rig = Rig::new("interrupt-human", cx);
-        let answer: Rc<RefCell<Option<Response>>> = Rc::default();
-        let slot = answer.clone();
-        rig.fx.update(cx, |_state, _w, cx| {
-            cx.spawn(async move |this, cx| {
-                *slot.borrow_mut() = Some(interrupt("by-hand".into(), &this, cx).await);
-            })
-            .detach();
-        });
-        let answer = rig.until(cx, || answer.borrow_mut().take());
-        assert!(
-            matches!(
-                answer,
-                Response::Error {
-                    code: ErrorCode::NotDispatched,
-                    ..
-                }
-            ),
-            "{answer:?}"
-        );
+        for by in [None, Some(AskedBy::Agent)] {
+            let answer = rig.interrupted(by, cx);
+            assert!(
+                matches!(
+                    answer,
+                    Response::Error {
+                        code: ErrorCode::NotDispatched,
+                        ..
+                    }
+                ),
+                "{answer:?}"
+            );
+        }
         std::thread::sleep(Duration::from_millis(100));
         assert_eq!(rig.got(), "", "Escape was pressed");
+    }
+
+    /// DEV-1194: they are this Mac's user, at another Mac.
+    #[gpui::test]
+    fn a_person_at_a_paired_mac_interrupts_it(cx: &mut TestAppContext) {
+        let rig = Rig::new("interrupt-person", cx);
+        let answer = rig.interrupted(Some(AskedBy::Person), cx);
+        assert!(matches!(answer, Response::Interrupted { .. }), "{answer:?}");
+        for _ in 0..500 {
+            if !rig.got().is_empty() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("nothing was pressed");
     }
 
     /// The scratch pad types without a key being pressed in the terminal, so

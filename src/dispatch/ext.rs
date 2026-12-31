@@ -226,7 +226,7 @@ pub(crate) fn handle(
             Ok(view) => status_of(&view, &session_id),
             Err(e) => error_line(contract::ErrorCode::Internal, &e),
         },
-        other => legacy_line(&forward(other, Some(conn.client.clone()), tx)),
+        other => legacy_line(&forward(other, Some(conn.client.clone()), None, tx)),
     })
 }
 

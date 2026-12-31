@@ -27,6 +27,11 @@ Changes on `master` awaiting the next tagged release.
 - **A session on another Mac has a Discard button on its row** (DEV-2204), as one on this Mac
   has. It asks under the row, and says that the session folder goes. It said "workspace",
   which now means the thing that holds your projects.
+- **What you do on a paired Mac from here counts as you, not as an agent** (DEV-1194). A
+  session you start there is an ordinary one: no "dispatched by an agent", no text added to
+  your prompt, and it doesn't count towards the limit for agents. Without a prompt it simply
+  opens. Interrupt and Discard work on every session there, also on one started by hand. It
+  doesn't take the keyboard from whoever is at that Mac. Both Macs need this version.
 - **The alert about a flood of permission checks says what to do** (DEV-2076): if it lasts
   more than ten minutes, save your work and restart the Mac.
 
@@ -38,6 +43,8 @@ Changes on `master` awaiting the next tagged release.
 - **A file path with spaces in it can be clicked in the Session tab** (DEV-2196), when it
   stands in quotes, or starts with `/` or `~/` and is set as code. In plain words nothing
   says where such a path ends.
+- **A first prompt that starts with a dash reaches Claude** (DEV-1194), such as a list. It
+  could be read as an option of the command.
 
 ## [0.30.0] - 2026-12-30
 

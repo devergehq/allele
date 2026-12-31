@@ -316,7 +316,7 @@ mod tests {
         let fx = Fixture::new(cx);
         let answer = fx.update(cx, |state, window, cx| {
             let project = "p".to_string();
-            handle(Request::ProjectsCheck { project }, state, window, cx)
+            handle(Request::ProjectsCheck { project }, None, state, window, cx)
         });
         assert!(
             matches!(

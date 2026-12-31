@@ -185,6 +185,13 @@ impl PeerRegistry {
         self.change_permissions(id, |p| p.add_projects = allowed)
     }
 
+    /// Let `id`'s agents in, or not. Read live, as `control` is. Only for tests
+    /// until the first agent can ask (DEV-1778).
+    #[cfg(test)]
+    pub fn set_agents(&self, id: PeerId, allowed: bool) -> Result<()> {
+        self.change_permissions(id, |p| p.agents = allowed)
+    }
+
     fn change_permissions(
         &self,
         id: PeerId,
