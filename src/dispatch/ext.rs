@@ -286,6 +286,9 @@ pub(crate) fn unreachable(session: &SessionEntry) -> Response {
     }
 }
 
+/// Longer than any start takes, in seconds.
+const STARTED_BY_NOW: u64 = 600;
+
 /// The answer about a session that a paired Mac listed and no longer does. Its
 /// feed doesn't say why, so this doesn't either.
 pub(crate) fn unlisted(session: &SessionEntry) -> Response {
@@ -296,12 +299,18 @@ pub(crate) fn unlisted(session: &SessionEntry) -> Response {
     let machine = session.machine.as_deref().unwrap_or("a paired Mac");
     // See `runner::placed::Row::unsure`.
     if session.state == contract::State::Unknown && session.started_at == 0 {
+        let so = if session.state_age_secs < STARTED_BY_NOW {
+            "It can still be starting: ask again in a few minutes, and look there before you \
+             start another"
+        } else {
+            "That was more than ten minutes ago, so it most likely didn't start, unless its \
+             workspace is closed there"
+        };
         return Response::Error {
             code: ErrorCode::SessionNotListed,
             message: format!(
                 "\u{201c}{}\u{201d} was asked for on {machine}, which gave no clear answer and \
-                 doesn't list it now. It can still be starting: ask again in a few minutes, and \
-                 look there before you start another",
+                 doesn't list it now. {so}",
                 session.name
             ),
         };

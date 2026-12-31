@@ -31,6 +31,9 @@ pub(crate) struct Row {
     /// The Mac's id, and what it was called.
     pub(crate) peer: String,
     pub(crate) machine: String,
+    /// Why Allele chose that Mac. Empty when the agent named it.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub(crate) why: String,
     /// In Unix seconds.
     pub(crate) at: u64,
     /// Its Mac was asked to start it and hasn't clearly said that it did.
@@ -46,8 +49,9 @@ impl Row {
     }
 
     /// What is known of it: that it was started, or without a time in
-    /// `started_at`, that it may have been.
-    pub(crate) fn entry(&self) -> SessionEntry {
+    /// `started_at`, that it may have been, and `state_age_secs` ago.
+    pub(crate) fn entry(&self, now: SystemTime) -> SessionEntry {
+        let now = now.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
         SessionEntry {
             session_id: self.session_id.clone(),
             name: self.name.clone(),
@@ -58,6 +62,7 @@ impl Row {
             depth: 1,
             machine: Some(self.machine.clone()),
             started_at: if self.unsure { 0 } else { self.at },
+            state_age_secs: now.saturating_sub(self.at),
             ..SessionEntry::default()
         }
     }
@@ -96,6 +101,13 @@ impl Placed {
         lock(&self.rows).clone()
     }
 
+    /// Why Allele chose the Mac that `session_id` is on.
+    pub(crate) fn why(&self, session_id: &str) -> Option<String> {
+        let rows = lock(&self.rows);
+        let row = rows.iter().find(|r| r.session_id == session_id)?;
+        (!row.why.is_empty()).then(|| row.why.clone())
+    }
+
     /// Known from now on; [`save`](Self::save) keeps it after a restart.
     pub(crate) fn note(&self, peer: PeerId, session: &crate::dispatch::protocol::CreatedSession) {
         self.keep(Row {
@@ -104,6 +116,7 @@ impl Placed {
             project: session.project.clone(),
             peer: peer.to_string(),
             machine: session.machine.clone().unwrap_or_default(),
+            why: session.chosen_because.clone().unwrap_or_default(),
             ..Row::default()
         });
     }
@@ -166,6 +179,7 @@ mod tests {
             reply_to: None,
             machine: Some("Desk".into()),
             missing_there: None,
+            chosen_because: None,
         }
     }
 

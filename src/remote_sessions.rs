@@ -624,6 +624,7 @@ mod tests {
                 reply_to: None,
                 machine: None,
                 missing_there: None,
+                chosen_because: None,
             }),
         });
         assert_eq!(failure_text("Desk", None, &created), None);

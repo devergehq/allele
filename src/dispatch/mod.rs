@@ -166,6 +166,22 @@ fn target(route: &Route, cx: &mut AsyncApp) -> Option<WeakEntity<AppState>> {
     })
 }
 
+/// Create a session on this Mac for a caller on this Mac, as the drain would
+/// (DEV-2200). For `runner::auto`, once it has chosen this one.
+pub(crate) async fn create_here(
+    request: protocol::CreateRequest,
+    cx: &mut AsyncApp,
+) -> protocol::Response {
+    let request = protocol::Request::SessionsCreate(request);
+    let window = target(&route_of(&request), cx);
+    match (request, window) {
+        (protocol::Request::SessionsCreate(request), Some(this)) => {
+            create::run(request, None, &this, cx).await
+        }
+        _ => no_window(),
+    }
+}
+
 /// The caller's window when it has the project, else the first window that
 /// does (most recently active first). `callers` is the caller's window and
 /// whether it has the project. Split out so the choice is testable without

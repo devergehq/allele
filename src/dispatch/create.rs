@@ -117,7 +117,7 @@ async fn may_start(request: &CreateRequest, asked_by: Option<AskedBy>, cx: &mut 
     true
 }
 
-async fn run(
+pub(super) async fn run(
     request: CreateRequest,
     asked_by: Option<AskedBy>,
     this: &WeakEntity<AppState>,
@@ -196,6 +196,7 @@ async fn confirmed(
                         reply_to: observed.reply_to,
                         machine: None,
                         missing_there: None,
+                        chosen_because: None,
                     }),
                 };
             }
@@ -217,7 +218,7 @@ async fn confirmed(
                 };
             }
             Ok(Some(_)) => continue,
-            Err(e) => return error(ErrorCode::Internal, e.to_string()),
+            Err(e) => return lost_sight(&started, &e),
         }
     }
 
@@ -265,6 +266,7 @@ async fn opened(started: Started, this: &WeakEntity<AppState>, cx: &mut AsyncApp
                         reply_to: observed.reply_to,
                         machine: None,
                         missing_there: None,
+                        chosen_because: None,
                     }),
                 }
             }
@@ -275,7 +277,7 @@ async fn opened(started: Started, this: &WeakEntity<AppState>, cx: &mut AsyncApp
                     format!("\u{201c}{}\u{201d} was not started{reason}", started.name),
                 );
             }
-            Err(e) => return error(ErrorCode::Internal, e.to_string()),
+            Err(e) => return lost_sight(&started, &e),
         }
     }
     error(
@@ -283,6 +285,22 @@ async fn opened(started: Started, this: &WeakEntity<AppState>, cx: &mut AsyncApp
         format!(
             "\u{201c}{}\u{201d} is still being set up. It shows in the sidebar when it is ready.",
             started.name
+        ),
+    )
+}
+
+/// Its window went while its caller waited. The session may well come back with
+/// its workspace. Until then it is in no window, so its status says "not found".
+fn lost_sight(started: &Started, why: &crate::errors::AlleleError) -> Response {
+    let Started {
+        session_id, name, ..
+    } = started;
+    error(
+        ErrorCode::Internal,
+        format!(
+            "\u{201c}{name}\u{201d} was started, with the id {session_id}, but then Allele lost \
+             sight of it: {why}. If its workspace was closed, allele_sessions_status doesn't find \
+             it until that is open again. Don't create it again before you have looked there"
         ),
     )
 }
@@ -515,7 +533,11 @@ fn check_id(
     let ours = uuid::Uuid::parse_str(id).is_ok_and(|uuid| uuid.to_string() == id);
     let has = |state: &AppState| {
         let mut starting = state.projects.iter().flat_map(|p| &p.loading_sessions);
-        find_session(state, id).is_some() || starting.any(|s| s.id == id)
+        // An archive is kept in git under its session's id.
+        let mut archived = state.projects.iter().flat_map(|p| &p.archives);
+        find_session(state, id).is_some()
+            || starting.any(|s| s.id == id)
+            || archived.any(|a| a.id == id)
     };
     let others = crate::open_windows::others(cx);
     if ours && !has(state) && !others.iter().any(|o| has(o.read(cx))) {
@@ -1205,11 +1227,48 @@ mod tests {
         assert!(message.ends_with("was not started."), "{message}");
     }
 
+    /// Its caller would create a second one, reading only that a window is gone.
+    #[test]
+    fn a_session_whose_window_went_is_not_reported_as_never_started() {
+        let started = Started {
+            session_id: "s1".into(),
+            name: "Worker".into(),
+            project: "app".into(),
+            claimed_status: SessionStatus::Suspended,
+        };
+        let why = crate::errors::AlleleError::Dispatch("main window is gone".into());
+        let Response::Error { code, message } = lost_sight(&started, &why) else {
+            panic!("not an error");
+        };
+        assert_eq!(
+            code,
+            ErrorCode::Internal,
+            "a paired Mac reads it as unclear"
+        );
+        for says in [
+            "was started",
+            "s1",
+            "main window is gone",
+            "until that is open again",
+            "Don't create it again",
+        ] {
+            assert!(message.contains(says), "{message}");
+        }
+    }
+
     /// It names files and folders here, so not everything goes.
     #[gpui::test]
     fn only_a_paired_macs_agent_chooses_the_id_and_only_a_free_one(cx: &mut TestAppContext) {
         let mut project = crate::project::Project::new("app".into(), "/src/app".into());
         let (taken, free) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4().to_string());
+        let archived = uuid::Uuid::new_v4().to_string();
+        project.archives.push(crate::state::ArchivedSession {
+            id: archived.clone(),
+            project_id: project.id.clone(),
+            label: String::new(),
+            archived_at: 0,
+            orchestration: None,
+        });
         project
             .loading_sessions
             .push(crate::project::LoadingSession {
@@ -1227,7 +1286,7 @@ mod tests {
         };
         assert_eq!(check(&free, cx), Ok(()));
         let shouted = free.to_uppercase();
-        for bad in [&*taken.to_string(), "", "../../x", &*shouted] {
+        for bad in [&*taken.to_string(), &*archived, "", "../../x", &*shouted] {
             assert_eq!(check(bad, cx), Err(ErrorCode::BadRequest), "{bad}");
         }
 

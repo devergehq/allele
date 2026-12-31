@@ -330,6 +330,9 @@ pub struct CreatedSession {
     /// have, because it was never pushed: commits, and files not committed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub missing_there: Option<String>,
+    /// Why Allele chose this Mac, when it was asked to (DEV-2200).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chosen_because: Option<String>,
 }
 
 /// One Mac in the answer to `machines_list`.

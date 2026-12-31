@@ -60,6 +60,7 @@ fn created() -> Answer {
             reply_to: Some("uds:/there.sock".into()),
             machine: Some("what that Mac claims".into()),
             missing_there: Some("the same".into()),
+            chosen_because: Some("the same".into()),
         }),
     })
 }
@@ -96,6 +97,7 @@ async fn the_mac_is_asked_first_and_then_starts_the_session() {
     assert_eq!(session.session_id, "new");
     assert_eq!(session.machine.as_deref(), Some("Desk"));
     assert_eq!((session.reply_to, session.missing_there), (None, None));
+    assert_eq!(session.chosen_because, None);
 
     let [Request::RunnerOffer { project: wanted }, Request::SessionsCreate(sent)] = &asked[..]
     else {
@@ -226,7 +228,6 @@ fn a_mac_is_named_by_its_name_or_its_id() {
     }
     let unknown = named("Dsk").unwrap_err();
     assert!(unknown.contains("Desk, Studio"), "{unknown}");
-    assert!(named("auto").unwrap_err().contains("can't choose"));
     // A paired Mac with this one's name is never taken for it, nor the reverse.
     assert!(super::named("Desk", Some("desk"), &peers).is_err());
 }
@@ -288,26 +289,33 @@ fn an_order_says_who_asks_and_what_the_project_is(cx: &mut gpui::TestAppContext)
         cx.update(|cx| order(request, &wanted, cx))
             .unwrap()
             .unwrap()
+            .1
     };
     let by_lead = order(&request(), cx);
     assert_eq!(by_lead.peer.machine_name, "Desk");
-    assert_eq!(by_lead.project, project(), "and no secret");
-    assert_eq!(by_lead.folder, Some("/clones/lead".into()));
+    assert_eq!(by_lead.job.project, project(), "and no secret");
+    assert_eq!(by_lead.job.folder, Some("/clones/lead".into()));
     let names = |order: &Order| -> Vec<String> {
-        order.request.chain.iter().map(|a| a.name.clone()).collect()
+        order
+            .job
+            .request
+            .chain
+            .iter()
+            .map(|a| a.name.clone())
+            .collect()
     };
     assert_eq!(names(&by_lead), ["Boss", "Lead"]);
 
     let mut unknown = request();
     unknown.caller_session_id = None;
     let by_shell = order(&unknown, cx);
-    assert_eq!(by_shell.folder, Some("/src/app".into()));
+    assert_eq!(by_shell.job.folder, Some("/src/app".into()));
     assert_eq!(names(&by_shell), ["an agent"], "a claimed chain is dropped");
 
     unknown.project = "only-there".into();
     let elsewhere = order(&unknown, cx);
-    assert_eq!(elsewhere.project.name, "only-there");
-    assert_eq!(elsewhere.folder, None);
+    assert_eq!(elsewhere.job.project.name, "only-there");
+    assert_eq!(elsewhere.job.folder, None);
 }
 
 /// Through the drain's own door: who may name a Mac, and what is kept.
@@ -361,19 +369,22 @@ fn only_a_request_from_here_names_another_mac(cx: &mut gpui::TestAppContext) {
 fn a_started_session_is_kept_with_its_mac(cx: &mut gpui::TestAppContext) {
     use crate::runner::placed::Placed;
     let remote = RemoteService::offline(&Default::default());
+    let why = "Allele chose Desk";
     let dir = tempfile::tempdir().expect("a folder");
     let file = dir.path().join("placed.json");
-    let mut services = AppServices::with_remote(remote.clone());
+    let mut services = AppServices::with_remote(remote);
     services.placed = std::sync::Arc::new(Placed::load(Some(file.clone())));
     cx.update(|cx| cx.set_global(services));
     let desk = peer("Desk");
     let id = desk.id;
     let order = Order {
-        remote,
         peer: desk,
-        project: project(),
-        folder: Some(dir.path().join("not a repository")),
-        request: request(),
+        job: Job {
+            project: project(),
+            folder: Some(dir.path().join("not a repository")),
+            request: request(),
+        },
+        why: Some(why.into()),
     };
     let (reply, answer) = std::sync::mpsc::channel();
     cx.update(|cx| {
@@ -388,12 +399,15 @@ fn a_started_session_is_kept_with_its_mac(cx: &mut gpui::TestAppContext) {
         panic!("not started");
     };
     assert!(session.missing_there.unwrap().contains("couldn't check"));
+    assert_eq!(session.chosen_because.as_deref(), Some(why));
     let rows = soon(cx, || {
         Some(Placed::load(Some(file.clone())).rows()).filter(|r| !r.is_empty())
     });
     assert_eq!(rows.len(), 1);
     assert_eq!((&*rows[0].session_id, &*rows[0].machine), ("new", "Desk"));
     assert_eq!(rows[0].peer, id.to_string());
+    let kept = Placed::load(Some(file)).why("new");
+    assert_eq!(kept.as_deref(), Some(why), "for the sidebar");
 }
 
 /// Every answer but a clear "not started" leaves a trace, and it is there
@@ -426,10 +440,12 @@ fn what_may_have_started_is_known_after_a_restart(cx: &mut gpui::TestAppContext)
         cx.update(|cx| cx.set_global(services));
         let order = Order {
             peer: remote.paired().remove(0),
-            remote: remote.clone(),
-            project: project(),
-            folder: None,
-            request: request(),
+            job: Job {
+                project: project(),
+                folder: None,
+                request: request(),
+            },
+            why: Some("Allele chose Desk".into()),
         };
         let (reply, told) = std::sync::mpsc::channel();
         let written = file.clone();
@@ -462,6 +478,8 @@ fn what_may_have_started_is_known_after_a_restart(cx: &mut gpui::TestAppContext)
         let found = unlisted.iter().find(|s| s.session_id == id);
         assert_eq!(found.is_some(), kept, "{says}");
         if let Some(session) = found {
+            let why = cx.update(|cx| crate::app_services::get(cx).placed.why(&id));
+            assert_eq!(why.as_deref(), Some("Allele chose Desk"));
             let (code, text) = code_and_text(crate::dispatch::ext::unlisted(session));
             assert_eq!(code, ErrorCode::MachineUnreachable);
             assert!(text.contains(says), "{text}");
@@ -474,8 +492,9 @@ fn what_may_have_started_is_known_after_a_restart(cx: &mut gpui::TestAppContext)
 fn the_socket_waits_longer_than_a_start_elsewhere_can_take() {
     let create = Request::SessionsCreate(request());
     let there = crate::remote::service::call_deadline(&create);
-    let whole = crate::runner::ANSWER_LIMIT + there + GIT_LIMIT;
-    assert!(whole < crate::dispatch::server::REPLY_TIMEOUT);
+    let named = crate::runner::ANSWER_LIMIT + there + GIT_LIMIT;
+    let chosen = crate::runner::ANSWER_LIMIT + auto::CHECKS_LIMIT + named;
+    assert!(chosen < crate::dispatch::server::REPLY_TIMEOUT);
 }
 
 /// Its Mac is connected and lists it, or doesn't.
@@ -500,6 +519,19 @@ fn an_unclear_start_is_settled_by_its_macs_list(cx: &mut gpui::TestAppContext) {
     let (code, text) = code_and_text(crate::dispatch::ext::unlisted(&unlisted[0]));
     assert_eq!(code, ErrorCode::SessionNotListed);
     assert!(text.contains("no clear answer"), "{text}");
+    assert!(text.contains("still be starting"), "{text}");
+    let mut later = unlisted[0].clone();
+    for (age, says) in [
+        (599, "still be starting"),
+        (600, "most likely didn't start"),
+    ] {
+        let row = placed.rows().remove(0);
+        later.state_age_secs = row
+            .entry(std::time::UNIX_EPOCH + Duration::from_secs(row.at + age))
+            .state_age_secs;
+        let (_, text) = code_and_text(crate::dispatch::ext::unlisted(&later));
+        assert!(text.contains(says), "{age}: {text}");
+    }
 
     let there = serde_json::from_value::<SessionEntry>(serde_json::json!({
         "id": "new", "label": "Worker", "project_id": "p", "project_name": "app", "status": "running",
