@@ -206,11 +206,17 @@ pub(crate) fn leave_feed_when_closed(cx: &mut Context<AppState>) {
 fn open(cx: &mut App, seed: Seed) -> WindowHandle<AppState> {
     let Seed {
         settings: loaded_settings,
-        state: loaded_state,
+        state: mut loaded_state,
         state_notice,
         workspace,
         state_repo,
     } = seed;
+    let recalled = match (paths::state_file(), paths::workspace_states_dir()) {
+        (Some(json), Some(dir)) => {
+            crate::dispatch::handover::recall(&mut loaded_state, &json, &dir, cx)
+        }
+        _ => false,
+    };
     let shows = match &workspace {
         Some(open) => Shows::Workspace(open.file.clone()),
         None => Shows::AllProjects,
@@ -797,7 +803,7 @@ fn open(cx: &mut App, seed: Seed) -> WindowHandle<AppState> {
                         sidebar_filter: String::new(),
                         pending_startup: None,
                         base_infra_status: None,
-                        state_dirty: false,
+                        state_dirty: recalled,
                         settings_dirty: false,
                         state_gate: Default::default(),
                         settings_gate: Default::default(),

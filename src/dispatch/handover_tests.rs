@@ -292,6 +292,84 @@ fn after_the_archive_it_is_still_once(cx: &mut TestAppContext) {
     }
 }
 
+/// The new one is archived, and the old one's own mark is missing.
+#[gpui::test]
+fn an_archived_successor_still_counts(cx: &mut TestAppContext) {
+    let fx = window("alpha", vec![session("old", 0)], cx);
+    hand_over(&fx, "old", "new", cx);
+    fx.update(cx, |state, window, cx| {
+        let cursor = SessionCursor {
+            project_idx: 0,
+            session_idx: 1,
+        };
+        state.remove_session(cursor, window, cx);
+        state.projects[0].sessions[0].handover.to = None;
+    });
+    let again = ask(&fx, &request(Some("old")), "twin", cx);
+    assert_eq!(code(again), ErrorCode::AlreadyHandedOver);
+    assert_eq!(helper(&fx, "old", cx), Err(ErrorCode::AlreadyHandedOver));
+}
+
+/// The old one's workspace was closed while the new one was made, so its file
+/// doesn't have the handover. It gets it when it opens again, wherever the new
+/// one is by then.
+#[gpui::test]
+fn a_workspace_that_was_closed_meanwhile_catches_up(cx: &mut TestAppContext) {
+    for place in ["closed", "archived in a closed one", "open", "archived"] {
+        let old = window("beta", vec![session("old", 0), session("free", 0)], cx);
+        let new = window("alpha", Vec::new(), cx);
+        ask(&new, &request(Some("old")), "new", cx).unwrap();
+        let mut saved = old.update(cx, |state, _, _| state.state_snapshot());
+        old.window
+            .update(cx, |_, window, _| window.remove_window())
+            .unwrap();
+        cx.run_until_parked();
+        drop(old);
+        arrive(&new, "new", cx);
+        if place.starts_with("archived") {
+            new.update(cx, |state, window, cx| {
+                let cursor = SessionCursor {
+                    project_idx: 0,
+                    session_idx: 0,
+                };
+                state.remove_session(cursor, window, cx);
+            });
+        }
+        let dir = tempfile::tempdir().expect("a folder");
+        let (json, states) = (dir.path().join("state.json"), dir.path().join("state"));
+        std::fs::create_dir(&states).unwrap();
+        // One that can't be read doesn't hide the others.
+        std::fs::write(states.join("a.json"), "{").unwrap();
+        if place.contains("closed") {
+            let snapshot = new.update(cx, |state, _, _| state.state_snapshot());
+            snapshot.save_to(&states.join("b.json")).unwrap();
+            new.window
+                .update(cx, |_, window, _| window.remove_window())
+                .unwrap();
+            cx.run_until_parked();
+        }
+
+        assert!(
+            cx.update(|cx| recall(&mut saved, &json, &states, cx)),
+            "{place}"
+        );
+        let to = |id: &str| {
+            let found = saved.sessions.iter().find(|s| s.id == id);
+            found.expect("saved").handover.to.clone()
+        };
+        assert_eq!(to("old").expect(place).session_id, "new");
+        assert_eq!(to("free"), None);
+        let again = cx.update(|cx| recall(&mut saved, &json, &states, cx));
+        assert!(!again, "nothing more to write");
+        if !place.contains("closed") {
+            new.window
+                .update(cx, |_, window, _| window.remove_window())
+                .unwrap();
+            cx.run_until_parked();
+        }
+    }
+}
+
 #[gpui::test]
 fn a_caller_allele_cannot_identify_is_refused(cx: &mut TestAppContext) {
     let mut twin = session("twin", 0);

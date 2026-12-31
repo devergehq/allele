@@ -16,7 +16,10 @@
 //! window. The claim is a [`Pending`] until the new session exists, and is then
 //! written on both sessions. Either end alone is enough to refuse a second one:
 //! they can sit in two windows, whose state is saved in two files.
+//! A window that was closed at that moment catches up when it opens ([`recall`]).
 
+use std::collections::HashMap;
+use std::path::Path;
 use std::sync::mpsc::Sender;
 
 use gpui::{App, AsyncApp, Context, WeakEntity, Window};
@@ -27,8 +30,9 @@ use super::{create, update_in_main_window};
 use crate::actions::SessionCursor;
 use crate::app_state::AppState;
 use crate::session::{
-    Orchestration, Predecessor, Session, SessionOrigin, SessionStatus, Successor,
+    Handover, Orchestration, Predecessor, Session, SessionOrigin, SessionStatus, Successor,
 };
+use crate::state::PersistedState;
 
 type Refusal = (ErrorCode, String);
 
@@ -322,6 +326,74 @@ pub(crate) fn refusal(request: &CreateRequest, cx: &mut App) -> Option<Response>
         .map(|message| error(ErrorCode::AlreadyHandedOver, message))
 }
 
+/// Write into `state`, a workspace about to open, the handovers that its file
+/// missed: its window was closed while the new session was being made. Looks at
+/// every open window and at the file of every workspace. `true` when something
+/// was missing.
+///
+/// A file that can't be read is left out, and logged: it must not keep someone
+/// from opening another workspace.
+pub(crate) fn recall(
+    state: &mut PersistedState,
+    state_json: &Path,
+    states_dir: &Path,
+    cx: &mut App,
+) -> bool {
+    let mut made: HashMap<String, Successor> = HashMap::new();
+    let mut note = |id: &str, name: &str, handover: &Handover| {
+        if let Some(from) = &handover.from {
+            let to = Successor {
+                session_id: id.to_string(),
+                name: name.to_string(),
+            };
+            made.insert(from.session_id.clone(), to);
+        }
+    };
+    let files = crate::state::state_files(state_json, states_dir).unwrap_or_else(|e| {
+        tracing::warn!("handovers: {} can't be read: {e}", states_dir.display());
+        vec![state_json.to_path_buf()]
+    });
+    for file in files {
+        match PersistedState::try_load_from(&file) {
+            Ok(saved) => {
+                for s in &saved.sessions {
+                    note(&s.id, &s.label, &s.handover);
+                }
+                for a in &saved.archived_sessions {
+                    note(&a.id, &a.label, &a.handover);
+                }
+            }
+            Err(e) => tracing::warn!("handovers: {e}"),
+        }
+    }
+    // What a window has not saved yet.
+    for window in crate::open_windows::states(cx) {
+        let Some(window) = window.upgrade() else {
+            continue;
+        };
+        for project in &window.read(cx).projects {
+            for s in &project.sessions {
+                note(&s.id, &s.label, &s.handover);
+            }
+            for a in &project.archives {
+                note(&a.id, &a.label, &a.handover);
+            }
+        }
+    }
+
+    let sessions = state.sessions.iter_mut().map(|s| (&s.id, &mut s.handover));
+    let archives = state.archived_sessions.iter_mut();
+    let archives = archives.map(|a| (&a.id, &mut a.handover));
+    let mut changed = false;
+    for (id, handover) in sessions.chain(archives) {
+        if handover.to.is_none() {
+            handover.to = made.get(id).cloned();
+            changed |= handover.to.is_some();
+        }
+    }
+    changed
+}
+
 /// The sessions a caller can be. By its process first: the conversation id it
 /// sends stops being its session's after `/clear`, and two sessions can hold
 /// one conversation.
@@ -351,17 +423,20 @@ fn callers<'a>(
 fn successor(states: &[&AppState], id: &str) -> Option<(Successor, bool)> {
     let projects = || states.iter().flat_map(|s| &s.projects);
     let sessions = || projects().flat_map(|p| &p.sessions);
-    let archives = projects().flat_map(|p| &p.archives);
+    let archives = || projects().flat_map(|p| &p.archives);
 
     let own = sessions().filter(|s| s.id == id).map(|s| &s.handover);
-    let own = own.chain(archives.filter(|a| a.id == id).map(|a| &a.handover));
+    let own = own.chain(archives().filter(|a| a.id == id).map(|a| &a.handover));
     let own = own.into_iter().find_map(|h| h.to.clone());
     let is_from = |from: &Predecessor| from.session_id == id;
     let by_the_new = || {
-        let new = sessions().find(|s| s.handover.from.as_ref().is_some_and(is_from))?;
+        let new = sessions().map(|s| (&s.id, &s.label, &s.handover));
+        let archived = archives().map(|a| (&a.id, &a.label, &a.handover));
+        let mut new = new.chain(archived);
+        let (id, name, _) = new.find(|(_, _, h)| h.from.as_ref().is_some_and(is_from))?;
         Some(Successor {
-            session_id: new.id.clone(),
-            name: new.label.clone(),
+            session_id: id.clone(),
+            name: name.clone(),
         })
     };
     if let Some(to) = own.or_else(by_the_new) {

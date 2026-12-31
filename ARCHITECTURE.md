@@ -497,7 +497,8 @@ chain of handovers could branch:
 - **The claim is made in the same foreground step as the check**, across every window, and is
   released when the new session doesn't start. It is saved only once that session exists.
 - **Both ends record it** (`Session::handover`), and either is enough to refuse. The record goes
-  along into the archive and into a sync bundle.
+  along into the archive and into a sync bundle. A workspace that opens takes over what its file
+  missed (`handover::recall`).
 - **It is not a kind of `SessionOrigin`.** An older Allele that met an unknown kind couldn't read
   `state.json`, and would start without sessions.
 - **The place in the cap goes along.** A session whose predecessor counted towards
