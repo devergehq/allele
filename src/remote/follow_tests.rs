@@ -10,6 +10,7 @@
 //! | the client resubscribes after the host drops, unaided | `a_dropped_host_is_resubscribed_without_user_action` |
 //! | while unreachable, the client shows when it last was | `a_dropped_host_is_resubscribed_without_user_action` |
 //! | a subscriber that lags gets a fresh snapshot | `a_lagging_subscriber_is_resynced_with_a_fresh_snapshot` |
+//! | the first list waits for a launch's windows, not for ever | `the_first_list_waits_until_every_window_is_open`, `a_window_that_never_opens_does_not_keep_the_list_back` |
 //! | the feed needs `view` | `a_peer_without_view_is_refused_the_feed` |
 //!
 //! Remote ops on the same stream (DEV-1168):
@@ -54,6 +55,7 @@ use crate::repositories::fakes::InMemoryPeersRepository;
 use crate::session::Orchestration;
 use crate::settings::RemoteSettings;
 use crate::status_feed::client::Reachability;
+use crate::status_feed::host::FIRST_LIST_WAIT;
 use crate::status_feed::model::{FeedStatus, SessionEntry};
 use crate::status_feed::{RemoteHostState, StatusFeed};
 use crate::terminal::mirror::MirrorTerm;
@@ -429,9 +431,21 @@ async fn raw_host(
     PeerStream,
     Arc<dyn PeerConnection>,
 ) {
+    raw_host_with(net, permissions, StatusFeed::new()).await
+}
+
+async fn raw_host_with(
+    net: &Arc<MemNet>,
+    permissions: PeerPermissions,
+    feed: StatusFeed,
+) -> (
+    StatusFeed,
+    PeerRegistry,
+    PeerStream,
+    Arc<dyn PeerConnection>,
+) {
     let host = net.endpoint();
     let laptop = net.endpoint();
-    let feed = StatusFeed::new();
     let registry = PeerRegistry::load(Arc::new(InMemoryPeersRepository::default()));
     let mut peer = TrustedPeer::newly_paired(laptop.local_id(), "Laptop");
     peer.permissions = permissions;
@@ -543,6 +557,47 @@ async fn a_lagging_subscriber_is_resynced_with_a_fresh_snapshot() {
         feed.subscribe().snapshot.sessions.as_slice(),
         "and the client ends where the host is"
     );
+}
+
+/// Whether the host stays silent for a few seconds. Needs the paused clock.
+async fn silent(stream: &mut PeerStream) -> bool {
+    let next = read_frame_within(&mut stream.recv, MAX_PEER_FRAME);
+    timeout(Duration::from_secs(5), next).await.is_err()
+}
+
+/// The network can be up before the windows are. An empty list then would say
+/// that every session is gone.
+#[tokio::test(start_paused = true)]
+async fn the_first_list_waits_until_every_window_is_open() {
+    let net = MemNet::new();
+    let view = PeerPermissions::NEW_PEER;
+    let (feed, _registry, mut stream, _conn) =
+        raw_host_with(&net, view, StatusFeed::starting()).await;
+    assert!(silent(&mut stream).await, "no window is open yet");
+    feed.publish_part(1, vec![entry("a", "one", FeedStatus::Idle)]);
+    assert!(silent(&mut stream).await, "another one is still to come");
+    feed.publish_part(2, vec![entry("b", "two", FeedStatus::Idle)]);
+    feed.windows_opened();
+    let Frame::StatusSnapshot { sessions, .. } = read(&mut stream).await else {
+        panic!("a subscription starts with a snapshot")
+    };
+    let ids: Vec<&str> = sessions.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(ids, ["a", "b"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_window_that_never_opens_does_not_keep_the_list_back() {
+    let net = MemNet::new();
+    let view = PeerPermissions::NEW_PEER;
+    let (feed, _registry, mut stream, _conn) =
+        raw_host_with(&net, view, StatusFeed::starting()).await;
+    tokio::time::sleep(FIRST_LIST_WAIT).await;
+    assert!(matches!(
+        read(&mut stream).await,
+        Frame::StatusSnapshot { .. }
+    ));
+    let next = timeout(Duration::from_secs(1), feed.first_list_due()).await;
+    assert!(next.is_ok(), "the next one doesn't wait again");
 }
 
 #[tokio::test]
@@ -867,4 +922,41 @@ async fn an_op_the_host_never_answers_times_out() {
         .call_within(desk.id, Request::ProjectsList, Duration::from_millis(200))
         .await;
     assert_eq!(answer, Err(CallError::TimedOut));
+}
+
+/// DEV-2193: an agent here is an agent there. Its refusal is not the person's.
+#[tokio::test]
+async fn an_agents_request_says_so_and_can_be_refused_alone() {
+    let net = MemNet::new();
+    let script = Arc::new(Script::default());
+    let (desk, laptop) = scripted_desk_and_laptop(&net, Arc::clone(&script)).await;
+    desk.svc.set_control(laptop.id, true).unwrap();
+    let prompt = || Request::SessionsPrompt {
+        session_id: "s".into(),
+        prompt: "go on".into(),
+    };
+    let _ = laptop.svc.call_for_agent(desk.id, prompt()).await;
+    let _ = laptop.svc.call(desk.id, prompt()).await;
+    let said: Vec<_> = script.asked.lock().unwrap().clone();
+    let [Request::SessionsPrompt { prompt: agents, .. }, Request::SessionsPrompt {
+        prompt: persons, ..
+    }] = &said[..]
+    else {
+        panic!("{said:?}");
+    };
+    assert!(agents.contains("on the paired Mac \"Laptop\""), "{agents}");
+    assert_eq!(persons, "go on");
+    let by = [Some(AskedBy::Agent), Some(AskedBy::Person)];
+    assert_eq!(*script.by.lock().unwrap(), by);
+
+    desk.svc.set_agents(laptop.id, false).unwrap();
+    let refused = laptop.svc.call_for_agent(desk.id, prompt()).await;
+    let denied = ErrorCode::PermissionDenied;
+    assert!(
+        matches!(refused, Ok(Response::Error { code, .. }) if code == denied),
+        "{refused:?}"
+    );
+    let _ = laptop.svc.call(desk.id, prompt()).await;
+    assert_eq!(script.asked.lock().unwrap().len(), 3, "the person's ran");
+    assert!(laptop.svc.hosts().grant(desk.id).unwrap().control);
 }

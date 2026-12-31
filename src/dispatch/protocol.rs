@@ -478,6 +478,13 @@ pub enum ErrorCode {
     /// `sessions_prompt`: suspended, done, or no agent input editor accepting a
     /// paste (DEV-1382).
     SessionNotLive,
+    /// The session is on a paired Mac that didn't answer (DEV-2193). It may well
+    /// be there, and may have done what was asked, so this is never
+    /// `session_not_found`.
+    MachineUnreachable,
+    /// A paired Mac listed the session and no longer does (DEV-2193): archived
+    /// or moved there, or its window is closed. Its work may still be there.
+    SessionNotListed,
 }
 
 /// The answer to any op naming a session Allele has no record of.

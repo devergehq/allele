@@ -12,10 +12,18 @@
 //!   changed while we were away as `missed`, separately, so a reconnect can
 //!   never look like fresh news — a session that was already AwaitingInput
 //!   before the drop is not a transition at all.
+//! - A session that leaves the list is remembered as [`unlisted`] until it is
+//!   listed again, so nobody reads its id as one that never was (DEV-2193).
+//!
+//! [`unlisted`]: RemoteHostState::unlisted
 
+use std::collections::HashSet;
 use std::time::SystemTime;
 
 use super::model::{FeedStatus, SessionEntry, StatusChange, StatusDelta, StatusSnapshot};
+
+/// Sessions remembered after a host stopped listing them. The oldest goes.
+const UNLISTED_MAX: usize = 200;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Reachability {
@@ -73,6 +81,7 @@ pub(crate) enum DeltaOutcome {
 #[derive(Debug, Clone)]
 pub(crate) struct RemoteHostState {
     sessions: Vec<SessionEntry>,
+    unlisted: Vec<SessionEntry>,
     /// The last applied sequence number while subscribed and in sync.
     seq: Option<u64>,
     reachability: Reachability,
@@ -90,6 +99,7 @@ impl RemoteHostState {
     pub(crate) fn new() -> Self {
         Self {
             sessions: Vec::new(),
+            unlisted: Vec::new(),
             seq: None,
             reachability: Reachability::Connecting,
             ever_synced: false,
@@ -100,6 +110,22 @@ impl RemoteHostState {
     /// Host sessions in host sidebar order. Last known while unreachable.
     pub(crate) fn sessions(&self) -> &[SessionEntry] {
         &self.sessions
+    }
+
+    /// Sessions this host listed once and no longer does. The feed doesn't say
+    /// why: discarded, moved, or in a window that was closed.
+    pub(crate) fn unlisted(&self) -> &[SessionEntry] {
+        &self.unlisted
+    }
+
+    /// Remember those of `were` that aren't listed now, and forget those that
+    /// are again.
+    fn note_unlisted(&mut self, were: Vec<SessionEntry>) {
+        self.unlisted.extend(were);
+        let listed: HashSet<&str> = self.sessions.iter().map(|s| s.id.as_str()).collect();
+        self.unlisted.retain(|s| !listed.contains(s.id.as_str()));
+        let over = self.unlisted.len().saturating_sub(UNLISTED_MAX);
+        self.unlisted.drain(..over);
     }
 
     pub(crate) fn session(&self, id: &str) -> Option<&SessionEntry> {
@@ -154,7 +180,8 @@ impl RemoteHostState {
                 })
                 .collect()
         };
-        self.sessions = snapshot.sessions;
+        let were = std::mem::replace(&mut self.sessions, snapshot.sessions);
+        self.note_unlisted(were);
         self.seq = Some(snapshot.seq);
         self.reachability = Reachability::Connected;
         self.ever_synced = true;
@@ -202,6 +229,7 @@ impl RemoteHostState {
                     }
                     None => {
                         self.sessions.push(session);
+                        self.note_unlisted(Vec::new());
                         None
                     }
                 };
@@ -209,7 +237,9 @@ impl RemoteHostState {
             }
             StatusChange::Removed { id } => {
                 // Removing what is already gone leaves the same end state.
-                self.sessions.retain(|s| s.id != id);
+                let at = self.sessions.iter().position(|s| s.id == id);
+                let gone = at.map(|at| self.sessions.remove(at));
+                self.note_unlisted(gone.into_iter().collect());
                 Ok(None)
             }
             StatusChange::Renamed { id, label } => {
@@ -290,6 +320,51 @@ mod tests {
 
     fn ids(h: &RemoteHostState) -> Vec<&str> {
         h.sessions().iter().map(|s| s.id.as_str()).collect()
+    }
+
+    fn unlisted(h: &RemoteHostState) -> Vec<&str> {
+        h.unlisted().iter().map(|s| s.id.as_str()).collect()
+    }
+
+    fn idle(ids: &[&str]) -> Vec<SessionEntry> {
+        ids.iter().map(|id| entry(id, FeedStatus::Idle)).collect()
+    }
+
+    /// A discard and a closed window look alike here.
+    #[test]
+    fn a_session_that_left_the_list_is_remembered_until_it_is_added_again() {
+        let mut h = connected(idle(&["a", "b", "c"]));
+        assert!(unlisted(&h).is_empty());
+        let change = |seq, change| StatusDelta { seq, change };
+        let removed = |id: &str| StatusChange::Removed { id: id.into() };
+        h.apply_delta(change(11, removed("a")), at(2));
+        h.apply_delta(change(12, removed("never-listed")), at(2));
+        assert_eq!((ids(&h), unlisted(&h)), (vec!["b", "c"], vec!["a"]));
+
+        let session = entry("a", FeedStatus::Running);
+        h.apply_delta(change(13, StatusChange::Added { session }), at(3));
+        assert_eq!((ids(&h), unlisted(&h)), (vec!["b", "c", "a"], vec![]));
+    }
+
+    /// Allele restarts there: at first no window is open, then one is.
+    #[test]
+    fn a_new_snapshot_says_who_left_and_who_is_back() {
+        let mut h = connected(idle(&["b", "c", "a"]));
+        h.connection_lost(at(4));
+        assert!(unlisted(&h).is_empty(), "nothing is known yet");
+        h.apply_snapshot(snap(1, Vec::new()), at(5));
+        assert_eq!(unlisted(&h), ["b", "c", "a"]);
+        h.apply_snapshot(snap(1, idle(&["c"])), at(6));
+        assert_eq!((ids(&h), unlisted(&h)), (vec!["c"], vec!["b", "a"]));
+    }
+
+    #[test]
+    fn only_so_many_that_left_are_remembered() {
+        let many: Vec<String> = (0..UNLISTED_MAX + 5).map(|n| format!("n{n}")).collect();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        let mut h = connected(idle(&many));
+        h.apply_snapshot(snap(1, Vec::new()), at(8));
+        assert_eq!(unlisted(&h), many[5..], "the oldest went");
     }
 
     // AC: a client's subscription receives every host session in the snapshot.

@@ -26,6 +26,11 @@ Changes on `master` awaiting the next tagged release.
   Mac that has control. Off, its agents can't start, stop or write to sessions here. You
   still can, from that Mac.
 
+- **Agents can work with sessions on your paired Macs** (DEV-2193). They see them in their
+  list, each with its Mac, and can check, prompt, interrupt and discard them. The other Mac
+  must give this one control and let its agents in. A prompt from there says which Mac it
+  came from.
+
 ### Changed
 - **A session on another Mac has a Discard button on its row** (DEV-2204), as one on this Mac
   has. It asks under the row, and says that the session folder goes. It said "workspace",
@@ -46,6 +51,11 @@ Changes on `master` awaiting the next tagged release.
 - **A file path with spaces in it can be clicked in the Session tab** (DEV-2196), when it
   stands in quotes, or starts with `/` or `~/` and is set as code. In plain words nothing
   says where such a path ends.
+- **Quitting Allele no longer empties its list on a paired Mac** (DEV-2193). The other Mac
+  keeps showing the last known sessions, marked as unreachable, also while Allele starts
+  again. The Mac that quits needs this version.
+- **An interrupted session no longer shows as running on a paired Mac** (DEV-2193). It did
+  until something else happened in its workspace. The Mac it runs on needs this version.
 - **A first prompt that starts with a dash reaches Claude** (DEV-1194), such as a list. It
   could be read as an option of the command.
 

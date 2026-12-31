@@ -124,7 +124,11 @@ pub(crate) fn tool_definitions() -> Value {
                  A session finds its own address by looking up its own session_id here; \
                  ListAgents does not list self. Each session also carries its `group` — \
                  the sidebar group it sits in, or null — so a dispatcher can tell its own \
-                 workers apart without keeping a map of session ids to the work it sent.",
+                 workers apart without keeping a map of session ids to the work it sent. \
+                 Sessions on the user's paired Macs are listed too, each with its `machine`; \
+                 the other tools here work on them by session_id, but SendMessage doesn't, so \
+                 they have no `reply_to`. `unreachable` means that Mac isn't connected and \
+                 the state is the last known.",
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
         },
         {
@@ -135,7 +139,11 @@ pub(crate) fn tool_definitions() -> Value {
                  human acts; `state_age_secs` says how long it has been that way. `reply_to` \
                  is a `uds:` address usable directly as SendMessage's `to` — use it instead \
                  of resolving `name`, which addresses the process name rather than this one. \
-                 `group` is the sidebar group the session sits in, or null.",
+                 `group` is the sidebar group the session sits in, or null. `machine` is the \
+                 paired Mac it is on, absent for this one. The error machine_unreachable \
+                 means that Mac isn't connected, not that the session is gone. \
+                 session_not_listed means that Mac no longer lists it: look there before \
+                 you start another.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

@@ -344,10 +344,8 @@ impl RemoteService {
     /// follower already holds (DEV-1168).
     ///
     /// **For the human's UI only** — the New Session picker and the remote
-    /// session menu. Nothing on `control.sock` or the MCP server reaches this
-    /// (`tests/architecture.rs` checks), so an agent cannot start or remove
-    /// sessions on another Mac (DEV-1187). So every call says that a person
-    /// asked (DEV-1194).
+    /// session menu — so every call says that a person asked (DEV-1194). What
+    /// an agent asks goes through [`Self::call_for_agent`].
     ///
     /// Runs on the service's runtime; the returned future can be awaited from
     /// any executor. A host refusal (cap, unknown project, permission) is an
@@ -361,10 +359,33 @@ impl RemoteService {
         self.call_within(peer, op, deadline)
     }
 
+    /// [`Self::call`] for an agent on this Mac (DEV-2193), which the host may
+    /// refuse where it lets the person. `crate::runner::route` is its only
+    /// caller. A refusal here says nothing about what the person may do, so it
+    /// must not go into the host's grant.
+    pub(crate) fn call_for_agent(
+        &self,
+        peer: PeerId,
+        op: Request,
+    ) -> impl Future<Output = std::result::Result<Response, CallError>> + Send + 'static {
+        let deadline = call_deadline(&op);
+        self.send(peer, AskedBy::Agent, op, deadline)
+    }
+
     /// [`Self::call`] with an explicit deadline.
     pub(crate) fn call_within(
         &self,
         peer: PeerId,
+        op: Request,
+        deadline: Duration,
+    ) -> impl Future<Output = std::result::Result<Response, CallError>> + Send + 'static {
+        self.send(peer, AskedBy::Person, op, deadline)
+    }
+
+    fn send(
+        &self,
+        peer: PeerId,
+        by: AskedBy,
         op: Request,
         deadline: Duration,
     ) -> impl Future<Output = std::result::Result<Response, CallError>> + Send + 'static {
@@ -376,11 +397,7 @@ impl RemoteService {
             };
             let (reply, answer) = oneshot::channel();
             queue
-                .try_send(OpCall {
-                    op,
-                    by: AskedBy::Person,
-                    reply,
-                })
+                .try_send(OpCall { op, by, reply })
                 .map_err(|e| match e {
                     tokio::sync::mpsc::error::TrySendError::Full(_) => CallError::Busy,
                     tokio::sync::mpsc::error::TrySendError::Closed(_) => CallError::Unreachable,

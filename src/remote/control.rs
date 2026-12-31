@@ -47,7 +47,7 @@ use super::screen::{Attachments, Handled, ScreenSource};
 use super::transport::{PeerConnection, PeerId, PeerStream};
 use super::wire::{self, write_frame, Frame, StreamRefusal, MAX_PEER_FRAME, PROTOCOL_VERSION};
 use crate::dispatch::protocol::{AskedBy, ErrorCode, Request, Response};
-use crate::dispatch::server::{forward, ControlRequest};
+use crate::dispatch::server::{forward, ControlRequest, Origin};
 use crate::project_adds::{AddUpdate, Asked, ProjectAdds};
 use crate::ready::ReadyChecks;
 use crate::status_feed::StatusFeed;
@@ -181,6 +181,24 @@ fn localise(op: Request) -> Request {
     }
 }
 
+/// A prompt from a paired Mac's agent, with that Mac in its first line.
+fn signed(
+    op: Request,
+    by: Option<AskedBy>,
+    peer: impl FnOnce() -> Option<crate::remote::peers::TrustedPeer>,
+) -> Request {
+    match (op, by) {
+        (Request::SessionsPrompt { session_id, prompt }, Some(AskedBy::Agent)) => {
+            let mac = peer().map_or_else(String::new, |p| p.machine_name);
+            Request::SessionsPrompt {
+                session_id,
+                prompt: crate::stream::on_paired_mac(&prompt, &mac),
+            }
+        }
+        (op, _) => op,
+    }
+}
+
 // ── the seam to the dispatch handler ──────────────────────────────────────
 
 /// Answers one dispatch request. Production sends it to the `control.sock`
@@ -208,7 +226,7 @@ impl RemoteDispatch for ControlQueue {
     /// at most [`MAX_IN_FLIGHT`] and [`MAX_OFFERS`] threads per connection.
     async fn call(&self, op: Request, by: Option<AskedBy>) -> Response {
         let tx = self.tx.clone();
-        tokio::task::spawn_blocking(move || forward(op, None, by, &tx))
+        tokio::task::spawn_blocking(move || forward(op, None, Origin::PairedMac(by), &tx))
             .await
             .unwrap_or_else(|_| internal("Allele did not answer"))
     }
@@ -618,7 +636,8 @@ async fn run(
                             Err(message) => internal(&message),
                         }
                     } else {
-                        redact(dispatch.call(localise(op), by).await)
+                        let op = signed(localise(op), by, || registry.get(peer));
+                        redact(dispatch.call(op, by).await)
                     };
                     let _ = out.send(Frame::Response { id, result }).await;
                     drop((slot, place));
@@ -761,6 +780,7 @@ async fn push_status(
     registry: PeerRegistry,
     peer: PeerId,
 ) {
+    feed.first_list_due().await;
     loop {
         let sub = feed.subscribe();
         let mut deltas = sub.deltas;

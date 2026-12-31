@@ -223,13 +223,18 @@ fn spawn_control_loop(
             while let Ok(server::ControlRequest {
                 request,
                 client,
-                asked_by,
+                origin,
                 reply,
             }) = rx.try_recv()
             {
+                let asked_by = origin.asked_by();
                 // It looks in every window itself, and asks git.
                 if let protocol::Request::RunnerOffer { project } = request {
                     crate::runner::app::spawn(project, asked_by, reply, cx);
+                    continue;
+                }
+                // A session on a paired Mac is that Mac's to answer for.
+                if crate::runner::route::forward(&request, origin, &reply, cx) {
                     continue;
                 }
                 let route = route_of(&request);
@@ -258,6 +263,9 @@ fn spawn_control_loop(
                         protocol::Request::SessionsPrompt { session_id, prompt } => {
                             let from = match asked_by {
                                 Some(protocol::AskedBy::Person) => crate::stream::Sender::You,
+                                Some(protocol::AskedBy::Agent) => {
+                                    crate::stream::Sender::on_paired_mac(&prompt)
+                                }
                                 _ => crate::stream::Sender::of_client(client.as_deref(), &prompt),
                             };
                             manage::spawn_prompt(session_id, prompt, from, reply, this, cx);
@@ -412,10 +420,14 @@ fn spawn_control_loop(
                         Some(so_far) => ext::merge_views(so_far, view),
                     });
                 }
-                let view = match merged {
+                let mut view = match merged {
                     Some(view) => view,
                     None => cx.update(|cx| ext::empty_view(cx)),
                 };
+                if with_archives {
+                    (view.elsewhere, view.unlisted) =
+                        cx.update(|cx| crate::runner::route::sessions(cx));
+                }
                 hub.publish(view, std::time::Instant::now());
             }
         }
@@ -458,7 +470,7 @@ mod tests {
             .send(server::ControlRequest {
                 request: protocol::Request::RunnerOffer { project },
                 client: None,
-                asked_by: Some(protocol::AskedBy::Agent),
+                origin: server::Origin::PairedMac(Some(protocol::AskedBy::Agent)),
                 reply,
             })
             .unwrap();

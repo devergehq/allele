@@ -64,6 +64,12 @@ pub(crate) struct View {
     /// Archived sessions as `state: archived` entries. Only filled when a
     /// [`Hub::query`] asked for it, since only `sessions_status` reads it.
     pub archived: Vec<SessionEntry>,
+    /// Sessions on paired Macs (DEV-2193), filled as `archived` is. The stream
+    /// never has them.
+    pub elsewhere: Vec<SessionEntry>,
+    /// Sessions that paired Macs listed and no longer do, filled as `archived`
+    /// is.
+    pub unlisted: Vec<SessionEntry>,
     /// Ids with an archive row, so a vanished session can be reported as
     /// `archived` rather than `closed`.
     pub archived_ids: HashSet<String>,

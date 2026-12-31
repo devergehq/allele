@@ -58,9 +58,27 @@ pub struct ControlRequest {
     pub request: Request,
     /// The id the client gave in its `hello`, if it said one.
     pub client: Option<String>,
-    /// Who on a paired Mac asked, if one did and said so (DEV-1194).
-    pub asked_by: Option<AskedBy>,
+    pub origin: Origin,
     pub reply: Sender<Response>,
+}
+
+/// Where a request came from. The side that received it says so, because what
+/// the request says can be missing: an older Allele doesn't say who asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    /// This Mac's own socket.
+    ThisMac,
+    /// A paired Mac, and who there asked, if it said so (DEV-1194).
+    PairedMac(Option<AskedBy>),
+}
+
+impl Origin {
+    pub fn asked_by(self) -> Option<AskedBy> {
+        match self {
+            Self::ThisMac => None,
+            Self::PairedMac(by) => by,
+        }
+    }
 }
 
 /// A remote screen stream (DEV-1165) asking the foreground drain for a
@@ -333,7 +351,7 @@ fn serve(stream: UnixStream, tx: Sender<ControlRequest>, hub: &'static Hub) {
         }
 
         let response = match serde_json::from_str::<Request>(&line) {
-            Ok(request) => forward(request, None, None, &tx),
+            Ok(request) => forward(request, None, Origin::ThisMac, &tx),
             Err(e) => err(
                 ErrorCode::BadRequest,
                 format!("could not parse request: {e}"),
@@ -354,7 +372,7 @@ fn serve(stream: UnixStream, tx: Sender<ControlRequest>, hub: &'static Hub) {
 pub(crate) fn forward(
     request: Request,
     client: Option<String>,
-    asked_by: Option<AskedBy>,
+    origin: Origin,
     tx: &Sender<ControlRequest>,
 ) -> Response {
     let (reply_tx, reply_rx) = channel::<Response>();
@@ -362,7 +380,7 @@ pub(crate) fn forward(
         .send(ControlRequest {
             request,
             client,
-            asked_by,
+            origin,
             reply: reply_tx,
         })
         .is_err()
