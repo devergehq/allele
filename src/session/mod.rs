@@ -7,9 +7,12 @@ use std::time::{Duration, Instant, SystemTime};
 
 use crate::terminal::TerminalView;
 
+mod handover;
 pub(crate) mod keep_awake;
 /// What closing an idle session would lose, and "Put N to rest" (DEV-1260).
 pub(crate) mod rest;
+
+pub use handover::{Handover, Predecessor, Successor};
 
 /// How much of the project's orchestration a session runs (DEV-415).
 ///
@@ -185,6 +188,14 @@ impl SessionOrigin {
             SessionOrigin::Human => None,
             SessionOrigin::Dispatched { by_label, .. } => Some(by_label.as_str()),
         }
+    }
+}
+
+impl Session {
+    /// Whether it counts towards `max_sessions`.
+    pub fn counts_as_dispatched(&self) -> bool {
+        let counted = |from: &Predecessor| from.counted;
+        self.origin.is_dispatched() || self.handover.from.as_ref().is_some_and(counted)
     }
 }
 
@@ -836,6 +847,8 @@ pub struct Session {
     pub conversation_choice_explicit: bool,
     /// Who started this session. See [`SessionOrigin`].
     pub origin: SessionOrigin,
+    /// Whether it was handed its work, and whether it handed it on.
+    pub handover: Handover,
     /// Transient: LLM-generated naming suggestions awaiting user selection
     /// (only populated in Interactive naming mode).
     pub naming_suggestions: Option<Vec<String>>,
@@ -955,6 +968,7 @@ impl Session {
             orchestration,
             conversation_choice_explicit: false,
             origin: SessionOrigin::default(),
+            handover: Handover::default(),
             naming_suggestions: None,
             last_pre_tool_use: None,
             running_tools: Vec::new(),
@@ -1033,6 +1047,7 @@ impl Session {
             orchestration,
             conversation_choice_explicit: false,
             origin: SessionOrigin::default(),
+            handover: Handover::default(),
             naming_suggestions: None,
             last_pre_tool_use: None,
             running_tools: Vec::new(),

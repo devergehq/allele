@@ -239,6 +239,45 @@ pub(crate) fn tool_definitions() -> Value {
             },
         },
         {
+            "name": "allele_sessions_hand_over",
+            "description":
+                "Pass the work of this session on to a new one that takes its place. Not for \
+                 getting help: use allele_sessions_create for that. The new session starts at \
+                 the top level, as if the user had started it: it belongs to the user, reports \
+                 to them and not to you, and gets your prompt exactly as you write it. A \
+                 session can do this ONCE, and afterwards it can't start any more sessions, \
+                 helpers included, so start or finish those first. Your session stays open \
+                 until the user closes it. The new one gets its own workspace from the project, \
+                 without your uncommitted changes: commit first, and name the branch and what \
+                 is left to do in the prompt. It starts on this Mac only. If starting it \
+                 fails, you can try again. already_handed_over names the session that has the \
+                 work; caller_not_known means Allele can't tell which session you are.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project": { "type": "string", "description": "Project name or id." },
+                    "name": { "type": "string", "description": "Requested session name." },
+                    "prompt": {
+                        "type": "string",
+                        "description": "What the new session takes over. Point at a file or \
+                                        a page rather than pasting a long brief.",
+                    },
+                    "orchestration": {
+                        "type": "string",
+                        "enum": ["full", "startup_only", "nothing"],
+                        "description": "How much of the project's setup to run. Defaults to \
+                                        what this session runs.",
+                    },
+                    "group": {
+                        "type": "string",
+                        "description": "Optional sidebar group, as in allele_sessions_create.",
+                    },
+                },
+                "required": ["project", "name", "prompt"],
+                "additionalProperties": false,
+            },
+        },
+        {
             "name": "allele_sessions_discard",
             "description":
                 "Discard an allele session that was created by an agent, freeing a slot \
@@ -432,8 +471,8 @@ fn call_tool_through(
             "op": "sessions_discard",
             "session_id": args.get("session_id").and_then(Value::as_str).unwrap_or_default(),
         }),
-        "allele_sessions_create" => {
-            let mut v = json!({ "op": "sessions_create" });
+        "allele_sessions_create" | "allele_sessions_hand_over" => {
+            let mut v = json!({ "op": name.trim_start_matches("allele_") });
             if let (Some(obj), Some(a)) = (v.as_object_mut(), args.as_object()) {
                 for (k, val) in a {
                     obj.insert(k.clone(), val.clone());
@@ -452,15 +491,15 @@ fn call_tool_through(
                 // Allele resolves the id against its own records and reads the
                 // depth from there — naming a session cannot grant a depth
                 // that session does not have.
-                if let Ok(id) = std::env::var("CLAUDE_CODE_SESSION_ID") {
-                    obj.insert("caller_session_id".into(), json!(id));
-                }
+                let id = std::env::var("CLAUDE_CODE_SESSION_ID").ok();
+                obj.insert("caller_session_id".into(), json!(id));
                 // The address the new session will be told to reply to. Absent
                 // when this process was not started by a Claude session, or
                 // when the socket named by the environment is not bound — in
                 // which case the worker is told it has no way back rather than
                 // being handed a path that will fail at send time. See DEV-440.
                 obj.insert("caller_reply_to".into(), json!(super::address::from_env()));
+                obj.insert("op".into(), json!(name.trim_start_matches("allele_")));
             }
             v
         }
@@ -633,7 +672,7 @@ fn round_trip(request: &Value) -> Result<Value, String> {
 
 /// Allele took `request` and quit, or hung up, before it answered.
 fn no_answer(request: &Value, error: &str) -> String {
-    let create = request["op"] == "sessions_create";
+    let create = request["op"] == "sessions_create" || request["op"] == "sessions_hand_over";
     let after = if create {
         super::server::MAY_HAVE_STARTED
     } else {
@@ -838,7 +877,7 @@ mod tests {
                 | "allele_sessions_discard"
                 | "allele_sessions_interrupt" => json!({ "session_id": "x" }),
                 "allele_sessions_prompt" => json!({ "session_id": "x", "prompt": "go" }),
-                "allele_sessions_create" => {
+                "allele_sessions_create" | "allele_sessions_hand_over" => {
                     json!({ "project": "p", "name": "n", "prompt": "go" })
                 }
                 _ => json!({}),
@@ -946,6 +985,28 @@ mod tests {
                 .expect("properties");
             assert!(!props.keys().any(|k| k.contains("session")), "{name}");
             assert_eq!(tool["inputSchema"]["additionalProperties"], false);
+        }
+    }
+
+    /// Who hands over comes from this process, never from the arguments, or a
+    /// session could use up another one's handover (DEV-2171).
+    #[test]
+    fn a_handover_is_always_the_calling_sessions_own() {
+        let sent = std::cell::RefCell::new(Value::Null);
+        let send = |request: &Value| {
+            *sent.borrow_mut() = request.clone();
+            Ok(json!({ "result": "error" }))
+        };
+        for name in ["allele_sessions_hand_over", "allele_sessions_create"] {
+            let params = json!({ "name": name, "arguments": {
+                "project": "p", "name": "n", "prompt": "go", "op": "sessions_discard",
+                "caller_session_id": "forged", "caller_reply_to": "uds:/forged.sock",
+            }});
+            call_tool_through(&params, &send).expect("an answer");
+            let sent = sent.borrow();
+            assert!(!sent.to_string().contains("forged"), "{sent}");
+            assert_eq!(sent["prompt"], "go");
+            assert_eq!(sent["op"], name.trim_start_matches("allele_"));
         }
     }
 }

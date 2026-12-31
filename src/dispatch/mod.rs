@@ -26,6 +26,7 @@ pub(crate) mod admission;
 pub(crate) mod create;
 pub(crate) mod ext;
 pub(crate) mod handler;
+pub(crate) mod handover;
 pub(crate) mod hub;
 pub(crate) mod manage;
 pub(crate) mod mcp;
@@ -132,6 +133,10 @@ fn route_of(request: &protocol::Request) -> Route {
         | R::SessionsInterrupt { session_id }
         | R::SessionsPrompt { session_id, .. } => Route::Session(session_id.clone()),
         R::SessionsCreate(req) => Route::Project {
+            project: req.project.clone(),
+            caller: req.caller_session_id.clone(),
+        },
+        R::SessionsHandOver(req) => Route::Project {
             project: req.project.clone(),
             caller: req.caller_session_id.clone(),
         },
@@ -269,6 +274,7 @@ fn spawn_control_loop(
                 if matches!(
                     request,
                     protocol::Request::SessionsCreate(_)
+                        | protocol::Request::SessionsHandOver(_)
                         | protocol::Request::SessionsInterrupt { .. }
                         | protocol::Request::SessionsPrompt { .. }
                 ) {
@@ -279,6 +285,9 @@ fn spawn_control_loop(
                     match request {
                         protocol::Request::SessionsCreate(req) => {
                             create::spawn(req, origin, reply, this, cx);
+                        }
+                        protocol::Request::SessionsHandOver(req) => {
+                            handover::spawn(req, origin, reply, this, cx);
                         }
                         protocol::Request::SessionsInterrupt { session_id } => {
                             manage::spawn_interrupt(session_id, asked_by, reply, this, cx);

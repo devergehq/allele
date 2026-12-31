@@ -480,6 +480,7 @@ impl AppState {
         if let Some(project) = self.projects.get_mut(project_idx) {
             project.loading_sessions.retain(|l| l.id != session_id);
         }
+        self.pending_handovers.remove(session_id);
         if self.pending_dispatch_origins.remove(session_id).is_some() {
             self.failed_creates
                 .insert(session_id.to_string(), why.clone());
@@ -766,6 +767,7 @@ impl AppState {
                 // The session branch, stale-runtime sweep and marker were all
                 // handled in the background task above (DEV-755).
                 let Some(project) = this.projects.get_mut(project_idx) else {
+                    this.pending_handovers.remove(&session_id);
                     if clone_succeeded {
                         delete_clone_in_background(cx, clone_path);
                     }
@@ -922,6 +924,9 @@ impl AppState {
                 if let Some(origin) = this.pending_dispatch_origins.remove(&session.id) {
                     session.origin = origin;
                 }
+                // In the same step as the session itself, so that no save has
+                // one without the other (DEV-2171).
+                crate::dispatch::handover::landed(this, &mut session, cx);
                 // Same for the sidebar group (DEV-853) — and for the same
                 // reason: the clone lands asynchronously, so the group cannot be
                 // set by the call that asked for it. The name was already
@@ -1636,6 +1641,7 @@ impl AppState {
             label: removed_label.clone(),
             archived_at: now,
             orchestration: Some(removed.orchestration),
+            handover: removed.handover.clone(),
         });
 
         // Register Chrome-tab cleanup as a hook on the PTY: when the
@@ -2396,7 +2402,7 @@ impl AppState {
 /// Build a `Suspended` live [`Session`] from a pulled `PersistedSession`,
 /// mirroring the startup rehydration path. Shared by first-pull insert and
 /// newer-revision replace.
-fn session_from_persisted(persisted: &crate::state::PersistedSession) -> Session {
+pub(crate) fn session_from_persisted(persisted: &crate::state::PersistedSession) -> Session {
     let mut session = Session::suspended_from_persisted(
         persisted.id.clone(),
         persisted.label.clone(),
@@ -2416,6 +2422,7 @@ fn session_from_persisted(persisted: &crate::state::PersistedSession) -> Session
     session.branch_name = persisted.branch_name.clone();
     session.branch_locked = persisted.branch_locked;
     session.origin = persisted.origin.clone();
+    session.handover = persisted.handover.clone();
     // `session.group` is deliberately left `None`: a pulled session arrives
     // ungrouped (DEV-853), and `SessionBundleMeta::to_persisted` already drops
     // the field on the way in. Stated here so this reads as a decision rather
@@ -2441,6 +2448,7 @@ fn replace_preserving_local(
 ) -> Session {
     let mut replacement = session_from_persisted(pulled);
     replacement.group = existing.group.clone();
+    replacement.handover = replacement.handover.or(&existing.handover);
     replacement
 }
 

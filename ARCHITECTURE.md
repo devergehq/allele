@@ -445,15 +445,15 @@ create a clone under the old root.
 
 ### 4.8 Dispatch admission: depth before capacity, both from settings
 
-`dispatch::admission::admit` is the only gate on `sessions.create`, and it
-checks two independent limits (DEV-415):
+`dispatch::admission::admit` is the gate on `sessions.create` (a handover, below, has its
+own), and it checks two independent limits (DEV-415):
 
 - **Depth** — how deep dispatch may nest. A human's session is depth 0,
   what it dispatches is depth 1, and so on. Default **1**: a human's
   session may dispatch, its workers may not.
 - **Cap** — dispatched sessions that exist at once, counted globally across
   every dispatcher and depth. Default **20**. Human-started sessions are
-  never counted.
+  never counted, and neither is what they hand over to.
 
 Both are configurable in `settings.json` (DEV-600), for machines whose owner
 runs orchestrators that need workers to dispatch a helper of their own:
@@ -483,6 +483,29 @@ What must stay true whatever the configuration:
 These bound *dispatch* recursion by an agent following its own rules. They
 are not a security control — a session with a shell can reach processes and
 files allele cannot see; see DEV-419.
+
+**A handover replaces a session, so it starts at depth 0** (`sessions_hand_over`, DEV-2171,
+`dispatch::handover`). The new session is the user's own: `SessionOrigin::Human`, its prompt as
+it was written, nobody to report to. `admit` doesn't see it. What must stay true instead, or a
+chain of handovers could branch:
+
+- **At most one successor, and then no more sessions.** Every way to start one asks
+  `handover::handed_over` first: a create here, a create for another Mac (also just before it is
+  sent), a second handover. A new way has to ask too.
+- **An unknown or ambiguous caller is refused.** A create takes an unknown caller for the
+  user's; a handover may not.
+- **The claim is made in the same foreground step as the check**, across every window, and is
+  released when the new session doesn't start. It is saved only once that session exists.
+- **Both ends record it** (`Session::handover`), and either is enough to refuse. The record goes
+  along into the archive and into a sync bundle. A workspace that opens takes over what its file
+  missed (`handover::recall`).
+- **It is not a kind of `SessionOrigin`.** An older Allele that met an unknown kind couldn't read
+  `state.json`, and would start without sessions.
+- **The place in the cap goes along.** A session whose predecessor counted towards
+  `max_sessions` counts too. Otherwise a helper could hand over and be discarded, again and
+  again, and leave a session behind each time that counts nowhere. The handover itself isn't
+  refused by a full cap, only by `max_depth: 0`, which turns off every start by an agent.
+- **It stays on this Mac**, and a paired Mac can't ask for one.
 
 **A paired Mac acts as its user when they click, and as an agent only when an
 agent asks** (DEV-1194). The Allele that sends a request says which, in the frame

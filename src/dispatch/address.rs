@@ -117,6 +117,21 @@ pub(crate) fn for_session(session: &crate::session::Session, cx: &gpui::App) -> 
     for_pid(pid)
 }
 
+/// Whether `address`, as a caller sent it, is of the agent process this session
+/// runs. By the process id alone: the caller read the folder from its own
+/// environment, which this app doesn't share.
+pub(crate) fn is_of(address: &str, session: &crate::session::Session, cx: &gpui::App) -> bool {
+    let terminal = session.terminal_view.as_ref();
+    let pid = terminal.and_then(|t| t.read(cx).agent_pid());
+    pid.is_some_and(|pid| names_process(address, pid))
+}
+
+fn names_process(address: &str, pid: u32) -> bool {
+    let file = address.strip_prefix("uds:").map(Path::new);
+    file.and_then(Path::file_name)
+        .is_some_and(|name| name == format!("{pid}.sock").as_str())
+}
+
 /// The block prepended to a dispatched session's first prompt so it knows how
 /// to reach whoever dispatched it (DEV-440).
 ///
@@ -276,5 +291,17 @@ mod tests {
         let composed = compose_dispatch_prompt(None, "do the thing");
         assert!(composed.ends_with("do the thing"));
         assert!(composed.contains("no reply address"));
+    }
+
+    /// The caller and this app can see the socket folder under two names.
+    #[test]
+    fn an_address_names_its_process_whatever_the_folder() {
+        for address in ["uds:/tmp/cc-socks/42.sock", "uds:/Volumes/x/42.sock"] {
+            assert!(names_process(address, 42), "{address}");
+            assert!(!names_process(address, 4), "{address}");
+        }
+        for other in ["/tmp/42.sock", "uds:", "", "uds:/tmp/142.sock"] {
+            assert!(!names_process(other, 42), "{other}");
+        }
     }
 }

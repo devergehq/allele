@@ -13,6 +13,14 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+### Added
+- **A session can hand its work over** (DEV-2171), with the new agent tool
+  `allele_sessions_hand_over`. The new session starts at the top level, as if you had started
+  it, so a chain of handovers no longer stops at `dispatch.max_depth`. A session can do this
+  once, and starts no more sessions afterwards. Both sessions stay on this Mac, and the old one
+  stays open until you close it. A session that takes over from an agent's helper still counts
+  towards `dispatch.max_sessions`.
+
 ### Fixed
 - **A session you interrupt before Claude has answered anything no longer stays "working"**
   (DEV-1851). Claude Code then puts your prompt back in its input box and tells nobody, so the

@@ -50,6 +50,7 @@ pub fn handle(
         Request::RunnerOffer { .. }
         | Request::MachinesList { .. }
         | Request::SessionsCreate(_)
+        | Request::SessionsHandOver(_)
         | Request::SessionsInterrupt { .. }
         | Request::SessionsPrompt { .. } => Response::Error {
             code: ErrorCode::Internal,

@@ -346,12 +346,12 @@ pub(crate) const SETTINGS: &[SettingDoc] = &[
     doc(
         "dispatch.max_depth",
         "integer",
-        "Deepest nesting a dispatched session may be created at. `1`: a human's session may dispatch, its workers may not. `0` turns dispatch off.",
+        "Deepest nesting a dispatched session may be created at. `1`: a human's session may dispatch, its workers may not. `0` turns dispatch off, handovers included. Otherwise a session can hand its work over at any depth.",
     ),
     doc(
         "dispatch.max_sessions",
         "integer",
-        "Maximum dispatched sessions that exist at once, across all dispatchers. Human-started sessions are not counted.",
+        "Maximum dispatched sessions that exist at once, across all dispatchers. Human-started sessions are not counted. One that took over from a dispatched session is.",
     ),
     // Remote
     doc("remote", "object", "Multi-machine identity and transport (Settings → Machines)."),
