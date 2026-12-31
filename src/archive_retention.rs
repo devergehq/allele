@@ -327,6 +327,7 @@ mod tests {
             label: format!("label {id}"),
             archived_at,
             orchestration: None,
+            handover: Default::default(),
         }
     }
 

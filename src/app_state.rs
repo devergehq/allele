@@ -432,6 +432,12 @@ pub(crate) struct AppState {
     /// neither the keyboard nor the selection.
     pub(crate) pending_dispatch_origins:
         std::collections::HashMap<String, crate::session::SessionOrigin>,
+    /// Handovers whose new session is still being made, by its id (DEV-2171).
+    /// They count as done for the session that hands over. Nothing is saved
+    /// before the new session exists, so a restart in between leaves the old
+    /// one free to try again.
+    pub(crate) pending_handovers:
+        std::collections::HashMap<String, crate::dispatch::handover::Pending>,
     /// Why a dispatched session could not be made, by session id, until its
     /// request is answered. The banner holds one text, which may be about
     /// another session (DEV-1194).
@@ -910,6 +916,7 @@ mod tests {
             label: "archived".into(),
             archived_at: 0,
             orchestration: None,
+            handover: Default::default(),
         }
     }
 
@@ -1238,6 +1245,7 @@ pub(crate) mod fixture {
                     settings_window: None,
                     main_window: None,
                     pending_dispatch_origins: Default::default(),
+                    pending_handovers: Default::default(),
                     failed_creates: Default::default(),
                     pending_session_groups: Default::default(),
                     workspace: None,

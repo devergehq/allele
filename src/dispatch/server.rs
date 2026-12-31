@@ -380,7 +380,10 @@ pub(crate) fn forward(
     tx: &Sender<ControlRequest>,
 ) -> Response {
     let (reply_tx, reply_rx) = channel::<Response>();
-    let create = matches!(request, Request::SessionsCreate(_));
+    let create = matches!(
+        request,
+        Request::SessionsCreate(_) | Request::SessionsHandOver(_)
+    );
     if tx
         .send(ControlRequest {
             request,
@@ -548,7 +551,7 @@ mod tests {
             ),
             (
                 r#"{"op":"subscribe","topics":["sessions"]}"#,
-                "{\"result\":\"error\",\"code\":\"bad_request\",\"message\":\"could not parse request: unknown variant `subscribe`, expected one of `projects_list`, `projects_add`, `projects_check`, `runner_offer`, `machines_list`, `sessions_list`, `sessions_status`, `sessions_create`, `sessions_discard`, `sessions_suspend`, `sessions_resume`, `sessions_interrupt`, `sessions_prompt`, `decisions_post`, `decisions_list`, `decisions_withdraw` at line 1 column 17\"}\n",
+                "{\"result\":\"error\",\"code\":\"bad_request\",\"message\":\"could not parse request: unknown variant `subscribe`, expected one of `projects_list`, `projects_add`, `projects_check`, `runner_offer`, `machines_list`, `sessions_list`, `sessions_status`, `sessions_create`, `sessions_hand_over`, `sessions_discard`, `sessions_suspend`, `sessions_resume`, `sessions_interrupt`, `sessions_prompt`, `decisions_post`, `decisions_list`, `decisions_withdraw` at line 1 column 17\"}\n",
             ),
             (
                 "{not json",

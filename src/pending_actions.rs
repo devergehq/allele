@@ -749,6 +749,7 @@ impl AppState {
                 let label = entry.label.clone();
                 let archived_at = entry.archived_at;
                 let orchestration = entry.orchestration();
+                let handover = entry.handover.clone();
                 let source_path = project.source_path.clone();
                 let project_name = project.name.clone();
                 let cleanup_paths = project
@@ -822,7 +823,7 @@ impl AppState {
                         //    entry and its ref now the work lives in the clone.
                         //    Found by id: the lists may have moved meanwhile.
                         let now = std::time::SystemTime::now();
-                        let session = session_from_archive(
+                        let mut session = session_from_archive(
                             session_id.clone(),
                             label,
                             archived_at,
@@ -832,20 +833,9 @@ impl AppState {
                         )
                         .with_agent_id(agent_id)
                         .with_branch_name(Some(branch));
+                        session.handover = handover;
 
-                        if let Some(project) = this
-                            .projects
-                            .iter_mut()
-                            .find(|p| p.name == project_name_for_ui)
-                        {
-                            project.sessions.push(session);
-                            let _ = git::delete_ref(
-                                &project.source_path,
-                                &git::archive_ref_name(&session_id),
-                            );
-                            project.archives.retain(|a| a.id != session_id);
-                            info!("Restored archived session {session_id} as a suspended session");
-                        }
+                        this.bring_back(&project_name_for_ui, session);
                         this.mark_state_dirty();
                         cx.notify();
                     });
@@ -853,6 +843,23 @@ impl AppState {
                 .detach();
             }
         }
+    }
+
+    /// Put a restored session back in its project, in the place of its archive
+    /// entry and the entry's ref. The handover is the entry's as it is now: one
+    /// can have been written, or undone, while the folder was made (DEV-2171).
+    pub(crate) fn bring_back(&mut self, project: &str, mut session: Session) {
+        let Some(project) = self.projects.iter_mut().find(|p| p.name == project) else {
+            return;
+        };
+        let session_id = session.id.clone();
+        if let Some(entry) = project.archives.iter().find(|a| a.id == session_id) {
+            session.handover = entry.handover.clone();
+        }
+        project.sessions.push(session);
+        let _ = git::delete_ref(&project.source_path, &git::archive_ref_name(&session_id));
+        project.archives.retain(|a| a.id != session_id);
+        info!("Restored archived session {session_id} as a suspended session");
     }
 
     pub(crate) fn handle_drawer_action(
@@ -1829,6 +1836,7 @@ mod tests {
             label: id.into(),
             archived_at: 0,
             orchestration: None,
+            handover: Default::default(),
         }
     }
 

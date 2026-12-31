@@ -119,6 +119,8 @@ pub fn need(op: &Request, by: Option<AskedBy>) -> Need {
         Request::DecisionsList { .. } => Need::View,
         // It would ask every Mac that is paired with this one.
         Request::MachinesList { .. } => Need::Person,
+        // Its session would be on the Mac that asks, which does this itself.
+        Request::SessionsHandOver(_) => Need::Person,
         Request::DecisionsPost(_) | Request::DecisionsWithdraw { .. } => Need::Control,
     };
     match (need, by) {
@@ -159,6 +161,7 @@ pub fn op_name(op: &Request) -> &'static str {
         Request::SessionsList => "sessions_list",
         Request::SessionsStatus { .. } => "sessions_status",
         Request::SessionsCreate(_) => "sessions_create",
+        Request::SessionsHandOver(_) => "sessions_hand_over",
         Request::SessionsInterrupt { .. } => "sessions_interrupt",
         Request::SessionsPrompt { .. } => "sessions_prompt",
         Request::SessionsDiscard { .. } => "sessions_discard",
@@ -1323,6 +1326,18 @@ mod tests {
                 result: Response::Error { message, .. },
             } => assert!(message.contains("too large"), "{message}"),
             other => panic!("{other:?}"),
+        }
+    }
+
+    /// Its session is on the Mac that asks (DEV-2171).
+    #[test]
+    fn no_paired_mac_may_ask_for_a_handover() {
+        let op: Request = serde_json::from_value(serde_json::json!({
+            "op": "sessions_hand_over", "project": "web", "name": "next", "prompt": "go",
+        }))
+        .unwrap();
+        for by in [None, Some(AskedBy::Agent), Some(AskedBy::Person)] {
+            assert_eq!(need(&op, by), Need::Person, "{by:?}");
         }
     }
 }
