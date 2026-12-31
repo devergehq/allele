@@ -488,6 +488,55 @@ fn what_may_have_started_is_known_after_a_restart(cx: &mut gpui::TestAppContext)
     }
 }
 
+/// It handed its work over while the other Mac was asked whether it had room
+/// (DEV-2171).
+#[gpui::test]
+fn a_caller_that_hands_over_meanwhile_starts_nothing_there(cx: &mut gpui::TestAppContext) {
+    use crate::session::Successor;
+    let now = std::time::SystemTime::now();
+    let mut old = crate::session::Session::suspended_from_persisted(
+        "lead".into(),
+        "Lead".into(),
+        now,
+        now,
+        Duration::ZERO,
+        None,
+        Default::default(),
+    );
+    old.handover.to = Some(Successor {
+        session_id: "next".into(),
+        name: "Next".into(),
+    });
+    let mut web = crate::project::Project::new("web".into(), "/nowhere/web".into());
+    web.sessions.push(old);
+    let _fx = crate::app_state::fixture::Fixture::with_projects(vec![web], cx);
+    let order = Order {
+        peer: peer("Desk"),
+        job: Job {
+            project: project(),
+            folder: None,
+            request: CreateRequest {
+                caller_session_id: Some("lead".into()),
+                ..request()
+            },
+        },
+        why: None,
+    };
+    let (reply, answer) = std::sync::mpsc::channel();
+    cx.update(|cx| {
+        cx.spawn(async move |cx| {
+            let ask = |op| {
+                assert!(!matches!(op, Request::SessionsCreate(_)), "it was sent");
+                ready(offer(Some("p"), None))
+            };
+            let _ = reply.send(carry_out(order, ask, cx).await);
+        })
+        .detach();
+    });
+    let (code, _) = code_and_text(soon(cx, || answer.try_recv().ok()));
+    assert_eq!(code, ErrorCode::AlreadyHandedOver);
+}
+
 /// Or the agent hears "didn't answer in time" while the session starts.
 #[test]
 fn the_socket_waits_longer_than_a_start_elsewhere_can_take() {
