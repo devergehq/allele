@@ -13,6 +13,12 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+### Added
+- **Suspend and resume a session on another Mac** (DEV-2205). Its row has a Suspend button
+  next to Discard, and opening a suspended one starts it again on that Mac. It works for
+  every session there, also one started by hand. Agents can't do either. Both Macs need this
+  version. Not yet tried between two real Macs.
+
 ## [0.32.0] - 2026-12-31
 
 ### Added

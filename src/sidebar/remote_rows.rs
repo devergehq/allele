@@ -13,7 +13,7 @@ use crate::actions::{DraggedRow, SessionAction, SidebarAction};
 use crate::app_state::AppState;
 use crate::icon::{icon, name as icons};
 use crate::remote::tag::{MachineTag, TagColor};
-use crate::remote_sessions::{RemoteSessionAction, RemoteSessionKey};
+use crate::remote_sessions::{Manage, RemoteManage, RemoteSessionAction, RemoteSessionKey};
 use crate::session::SessionStatus;
 use crate::sidebar::machines::{self, MachineLink, MachineView, RemoteSessionView};
 use crate::sidebar::placement::{Placement, Starting};
@@ -548,7 +548,14 @@ pub(super) fn render_remote_session_row(
         )
         // Before the tag, so the tags of all rows stay in one column.
         .when(manageable, |row| {
-            row.child(discard_button(discard_key.clone(), hover_group, cx))
+            let suspend = RemoteManage {
+                what: Manage::Suspend,
+                key: discard_key.clone(),
+                label: session.label.clone(),
+                host_name: machine.name.clone(),
+            };
+            let suspended = session.status == SessionStatus::Suspended;
+            row.child(row_buttons(suspend, suspended, hover_group, cx))
         })
         .child(tag_chip(&machine.tag, stale).debug_selector({
             let kind = if stale { "offline-tag" } else { "tag" };
@@ -628,12 +635,13 @@ pub(super) fn render_remote_session_row(
         let (label, host_name) = (session.label.clone(), machine.name.clone());
         move |this: &mut AppState, cx: &mut Context<AppState>| {
             this.remote_ui.confirming_discard = None;
-            let action = RemoteSessionAction::Discard {
+            let discard = RemoteManage {
+                what: Manage::Discard,
                 key: discard_key.clone(),
                 label: label.clone(),
                 host_name: host_name.clone(),
             };
-            this.queue_remote(action, cx);
+            this.queue_remote(RemoteSessionAction::Manage(discard), cx);
         }
     };
     div()
@@ -664,42 +672,61 @@ pub(super) fn remote_discard_prompt(host: &str) -> String {
     )
 }
 
-/// The bin on a row whose Mac lets this one control its sessions, shown on
-/// hover as on a local row. It only asks; the strip under the row discards.
-fn discard_button(
-    key: RemoteSessionKey,
+/// Suspend and Discard on a row whose Mac lets this one control its sessions,
+/// shown on hover as on a local row. Suspend acts at once, as it does there.
+/// Discard only asks; the strip under the row discards.
+fn row_buttons(
+    suspend: RemoteManage,
+    suspended: bool,
     hover_group: String,
     cx: &mut Context<AppState>,
 ) -> impl IntoElement {
-    let session_id = key.session_id.clone();
-    div()
-        .id(SharedString::from(format!(
-            "remote-discard-{}-{session_id}",
-            key.peer.short()
-        )))
-        .flex_shrink_0()
-        .invisible()
-        .group_hover(hover_group, |s| s.visible())
-        .cursor_pointer()
-        .p(px(4.0))
-        .rounded(px(6.0))
-        .hover(|s| s.bg(theme().bg_raised))
-        .child(icon(icons::TRASH, 13.0, theme().text_ghost))
-        .debug_selector(move || drawn_as(format!("discard-{session_id}")))
-        .tooltip(|_window, cx| {
-            cx.new(|_| SimpleTooltip {
-                text: "Discard session".into(),
-            })
-            .into()
-        })
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |this: &mut AppState, _event, _window, cx| {
+    let key = suspend.key.clone();
+    let button = |name: &'static str, glyph: &'static str, tip: &'static str| {
+        let session_id = key.session_id.clone();
+        div()
+            .id(SharedString::from(format!(
+                "remote-{name}-{}-{session_id}",
+                key.peer.short()
+            )))
+            .cursor_pointer()
+            .p(px(4.0))
+            .rounded(px(6.0))
+            .hover(|s| s.bg(theme().bg_raised))
+            .child(icon(glyph, 13.0, theme().text_ghost))
+            .debug_selector(move || drawn_as(format!("{name}-{session_id}")))
+            .tooltip(move |_window, cx| cx.new(|_| SimpleTooltip { text: tip.into() }).into())
+    };
+    let discard = button("discard", icons::TRASH, "Discard session").on_mouse_down(
+        MouseButton::Left,
+        cx.listener({
+            let key = key.clone();
+            move |this: &mut AppState, _event, _window, cx| {
                 cx.stop_propagation();
                 this.remote_ui.confirming_discard = Some(key.clone());
                 cx.notify();
+            }
+        }),
+    );
+    let suspend = (!suspended).then(|| {
+        button("suspend", icons::X, "Suspend session").on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this: &mut AppState, _event, _window, cx| {
+                cx.stop_propagation();
+                this.queue_remote(RemoteSessionAction::Manage(suspend.clone()), cx);
             }),
         )
+    });
+    div()
+        .flex_shrink_0()
+        .invisible()
+        .group_hover(hover_group, |s| s.visible())
+        .flex()
+        .flex_row()
+        .gap(px(2.0))
+        .items_center()
+        .children(suspend)
+        .child(discard)
 }
 
 /// Make `row` a landing place for the rows that may join `onto`: any row of

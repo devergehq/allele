@@ -924,6 +924,8 @@ pub(crate) fn call_deadline(op: &Request) -> Duration {
         | Request::ProjectsList
         | Request::SessionsList
         | Request::SessionsStatus { .. }
+        | Request::SessionsSuspend { .. }
+        | Request::SessionsResume { .. }
         | Request::MachinesList { .. }
         | Request::SessionsHandOver(_)
         | Request::SessionsInterrupt { .. } => Duration::from_secs(30),

@@ -453,6 +453,11 @@ mod tests {
         assert!(spawn_listener_at(path.clone(), tx), "binds");
         std::thread::spawn(move || {
             while let Ok(req) = rx.recv() {
+                assert_eq!(
+                    req.origin,
+                    Origin::ThisMac,
+                    "nobody on the socket is a person"
+                );
                 let _ = req.reply.send(responder(req.request));
             }
         });
@@ -546,7 +551,7 @@ mod tests {
             ),
             (
                 r#"{"op":"subscribe","topics":["sessions"]}"#,
-                "{\"result\":\"error\",\"code\":\"bad_request\",\"message\":\"could not parse request: unknown variant `subscribe`, expected one of `projects_list`, `projects_add`, `projects_check`, `runner_offer`, `machines_list`, `sessions_list`, `sessions_status`, `sessions_create`, `sessions_hand_over`, `sessions_discard`, `sessions_interrupt`, `sessions_prompt`, `decisions_post`, `decisions_list`, `decisions_withdraw` at line 1 column 17\"}\n",
+                "{\"result\":\"error\",\"code\":\"bad_request\",\"message\":\"could not parse request: unknown variant `subscribe`, expected one of `projects_list`, `projects_add`, `projects_check`, `runner_offer`, `machines_list`, `sessions_list`, `sessions_status`, `sessions_create`, `sessions_hand_over`, `sessions_discard`, `sessions_suspend`, `sessions_resume`, `sessions_interrupt`, `sessions_prompt`, `decisions_post`, `decisions_list`, `decisions_withdraw` at line 1 column 17\"}\n",
             ),
             (
                 "{not json",

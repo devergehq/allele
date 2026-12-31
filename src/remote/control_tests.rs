@@ -404,6 +404,124 @@ async fn an_agents_request_needs_its_own_switch() {
     }
 }
 
+/// DEV-2205, from the other Mac's frame to the session here: with every grant
+/// on, an agent there still can't suspend, resume, interrupt or discard what a
+/// person started. The person there can, over the same stream.
+#[gpui::test]
+fn a_paired_macs_agent_leaves_a_persons_session_alone(cx: &mut gpui::TestAppContext) {
+    use crate::session::{Session, SessionStatus};
+    use std::time::SystemTime;
+
+    let now = SystemTime::now();
+    let mut session = Session::suspended_from_persisted(
+        "by-hand".into(),
+        "By hand".into(),
+        now,
+        now,
+        Duration::ZERO,
+        None,
+        Orchestration::Nothing,
+    );
+    session.status = SessionStatus::Running;
+    let mut project = crate::project::Project::new("alpha".into(), "/nowhere/alpha".into());
+    project.sessions.push(session);
+    let fx = crate::app_state::fixture::Fixture::with_projects(vec![project], cx);
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (_screens, screens_rx) = std::sync::mpsc::channel();
+    let (_conversations, conversations_rx) = std::sync::mpsc::channel();
+    cx.update(|cx| {
+        crate::dispatch::spawn_control_loop(rx, screens_rx, conversations_rx, cx);
+    });
+
+    // The other Mac, on a runtime of its own: it asks, and hands on the answer.
+    let (asks, mut asked) = tokio::sync::mpsc::unbounded_channel::<(AskedBy, Request)>();
+    let (answers, answered) = std::sync::mpsc::channel();
+    let laptop = std::thread::spawn(move || {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async move {
+            let net = MemNet::new();
+            let queue = Arc::new(ControlQueue::new(tx));
+            let host = Host::start_with(&net, queue, Arc::new(Script::default()));
+            let everything = PeerPermissions {
+                view: true,
+                control: true,
+                add_projects: true,
+                agents: true,
+            };
+            let (_laptop, conn) = host.peer(&net, everything).await;
+            let (mut stream, _) = hello(&conn, 1).await;
+            let mut id = 0;
+            while let Some((by, op)) = asked.recv().await {
+                id += 1;
+                let answer = call_by(&mut stream, id, Some(by), op).await;
+                answers.send(answer).unwrap();
+            }
+        });
+    });
+    let ask = |by, op, cx: &mut gpui::TestAppContext| {
+        asks.send((by, op)).unwrap();
+        for _ in 0..500 {
+            cx.executor().advance_clock(Duration::from_millis(20));
+            cx.run_until_parked();
+            if let Ok(answer) = answered.try_recv() {
+                return answer;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("no answer");
+    };
+    let status = |cx: &mut gpui::TestAppContext| {
+        fx.update(cx, |state, _, _| {
+            state.projects[0].sessions.first().map(|s| s.status)
+        })
+    };
+    let session_id = || "by-hand".to_string();
+    let suspend = || Request::SessionsSuspend {
+        session_id: session_id(),
+    };
+    let resume = || Request::SessionsResume {
+        session_id: session_id(),
+    };
+    let interrupt = || Request::SessionsInterrupt {
+        session_id: session_id(),
+    };
+    let discard = || Request::SessionsDiscard {
+        session_id: session_id(),
+    };
+
+    for (op, why) in [
+        (suspend(), ErrorCode::PermissionDenied),
+        (resume(), ErrorCode::PermissionDenied),
+        (interrupt(), ErrorCode::NotDispatched),
+        (discard(), ErrorCode::NotDispatched),
+    ] {
+        let answer = ask(AskedBy::Agent, op, cx);
+        assert!(
+            matches!(&answer, Response::Error { code, .. } if *code == why),
+            "{answer:?}"
+        );
+        assert_eq!(status(cx), Some(SessionStatus::Running));
+    }
+
+    // It has no terminal here, so this gets as far as looking for one.
+    let answer = ask(AskedBy::Person, interrupt(), cx);
+    assert!(
+        matches!(&answer, Response::Error { code: ErrorCode::Internal, message }
+            if message.contains("no terminal")),
+        "{answer:?}"
+    );
+    let answer = ask(AskedBy::Person, suspend(), cx);
+    assert!(matches!(answer, Response::Suspended { .. }), "{answer:?}");
+    assert_eq!(status(cx), Some(SessionStatus::Suspended));
+    let answer = ask(AskedBy::Person, discard(), cx);
+    assert!(matches!(answer, Response::Discarded { .. }), "{answer:?}");
+    assert_eq!(status(cx), None);
+
+    drop(asks);
+    laptop.join().unwrap();
+}
+
 /// As on `control.sock` (§7.9), whatever the grant.
 #[tokio::test]
 async fn an_agent_never_adds_a_project() {

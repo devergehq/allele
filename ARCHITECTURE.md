@@ -512,11 +512,11 @@ agent asks** (DEV-1194). The Allele that sends a request says which, in the fram
 around it (`by` in `remote::wire::Frame::Request`), never inside the request, so
 nothing on `control.sock` can claim to be a person.
 
-| `by` | Needs | New session | Interrupt and discard |
-|---|---|---|---|
-| `person` | `control` | An ordinary one: no "dispatched by", nothing added to the prompt, outside depth and cap | Every session |
-| `agent` | `control` and `agents` | Dispatched, at the depth of a caller Allele doesn't know, and counted in this Mac's cap | Only sessions that agents started |
-| left out (an older Allele) | `control` | As for an agent | As for an agent |
+| `by` | Needs | New session | Interrupt and discard | Suspend and resume (DEV-2205) |
+|---|---|---|---|---|
+| `person` | `control` | An ordinary one: no "dispatched by", nothing added to the prompt, outside depth and cap | Every session | Every session |
+| `agent` | `control` and `agents` | Dispatched, at the depth of a caller Allele doesn't know, and counted in this Mac's cap | Only sessions that agents started | Never |
+| left out (an older Allele) | `control` | As for an agent | As for an agent | Never |
 
 - `agents` is on until someone turns it off for that Mac in Settings → Machines, also
   for a Mac paired before it existed (`remote::peers::AGENTS_BY_DEFAULT`). It never gives
@@ -551,6 +551,8 @@ nothing on `control.sock` can claim to be a person.
   Mac writes its own name for the sender's Mac into it (`session::chain_from`). It is shown
   and logged; the limits count on each Mac by itself.
 - An agent there can't add a project, whatever the grant (§7.9).
+- `control.sock` can't suspend or resume a session either. Resuming asks nothing on this
+  Mac: a session that would need an answer here stays suspended, and the other Mac says why.
 - A person's session is parked in `pending_dispatch_origins` as `Human`. That
   keeps the keyboard and the selection of whoever is at this Mac where they are.
 - A paired Mac's agent is refused at once while macOS stands still. An agent here

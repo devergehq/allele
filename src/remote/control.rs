@@ -111,6 +111,8 @@ pub fn need(op: &Request, by: Option<AskedBy>) -> Need {
         | Request::SessionsCreate(_)
         | Request::SessionsInterrupt { .. }
         | Request::SessionsPrompt { .. }
+        | Request::SessionsSuspend { .. }
+        | Request::SessionsResume { .. }
         | Request::SessionsDiscard { .. } => Need::Control,
         // A paired machine has no session here to ask as; `localise` strips
         // the caller, so these are refused whatever the grant (DEV-1267).
@@ -122,6 +124,15 @@ pub fn need(op: &Request, by: Option<AskedBy>) -> Need {
         Request::DecisionsPost(_) | Request::DecisionsWithdraw { .. } => Need::Control,
     };
     match (need, by) {
+        // As the handler says too, for whoever doesn't say who asks (DEV-2205).
+        (_, Some(AskedBy::Agent))
+            if matches!(
+                op,
+                Request::SessionsSuspend { .. } | Request::SessionsResume { .. }
+            ) =>
+        {
+            Need::Person
+        }
         (Need::Control, Some(AskedBy::Agent)) => Need::Agents,
         // As on `control.sock`: adding a project is not for agents (§7.9).
         (Need::AddProjects, Some(AskedBy::Agent)) => Need::Person,
@@ -154,6 +165,8 @@ pub fn op_name(op: &Request) -> &'static str {
         Request::SessionsInterrupt { .. } => "sessions_interrupt",
         Request::SessionsPrompt { .. } => "sessions_prompt",
         Request::SessionsDiscard { .. } => "sessions_discard",
+        Request::SessionsSuspend { .. } => "sessions_suspend",
+        Request::SessionsResume { .. } => "sessions_resume",
         Request::DecisionsPost(_) => "decisions_post",
         Request::DecisionsList { .. } => "decisions_list",
         Request::DecisionsWithdraw { .. } => "decisions_withdraw",
@@ -1060,6 +1073,18 @@ mod tests {
                 assert_eq!(need(op, by), Need::Control, "{op:?} {by:?}");
             }
             assert_eq!(need(op, Some(AskedBy::Agent)), Need::Agents, "{op:?}");
+        }
+        let session_id = || "s".to_string();
+        for op in [
+            Request::SessionsSuspend {
+                session_id: session_id(),
+            },
+            Request::SessionsResume {
+                session_id: session_id(),
+            },
+        ] {
+            assert_eq!(need(&op, Some(AskedBy::Person)), Need::Control, "{op:?}");
+            assert_eq!(need(&op, Some(AskedBy::Agent)), Need::Person, "{op:?}");
         }
     }
 

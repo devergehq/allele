@@ -8,7 +8,7 @@ use gpui::*;
 
 use crate::actions::SessionAction;
 use crate::app_state::AppState;
-use crate::remote_sessions::{RemoteMenu, RemoteSessionAction};
+use crate::remote_sessions::{Manage, RemoteManage, RemoteMenu, RemoteSessionAction};
 use crate::theme::theme;
 
 impl AppState {
@@ -103,9 +103,10 @@ impl AppState {
 }
 
 fn interrupt(menu: &RemoteMenu) -> RemoteSessionAction {
-    RemoteSessionAction::Interrupt {
+    RemoteSessionAction::Manage(RemoteManage {
+        what: Manage::Interrupt,
         key: menu.key.clone(),
         label: menu.label.clone(),
         host_name: menu.host_name.clone(),
-    }
+    })
 }

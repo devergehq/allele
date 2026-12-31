@@ -202,6 +202,8 @@ pub(crate) fn handle(
         // Refused by the handler, whatever the connection was granted.
         Request::ProjectsAdd(_)
         | Request::ProjectsCheck { .. }
+        | Request::SessionsSuspend { .. }
+        | Request::SessionsResume { .. }
         | Request::SessionsCreate(_)
         | Request::SessionsHandOver(_)
         | Request::SessionsDiscard { .. }

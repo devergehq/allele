@@ -1,11 +1,13 @@
-//! Starting, interrupting and discarding sessions on a paired Mac (DEV-1168,
-//! proposal §3.8).
+//! Starting, interrupting, suspending, resuming and discarding sessions on a
+//! paired Mac (DEV-1168, DEV-2205, proposal §3.8).
 //!
 //! ```text
 //!   New Session picker ── RemoteCreate ──► sessions_create ─┐
 //!   remote row menu ──── Interrupt ──────► sessions_interrupt ├─► RemoteService::call
 //!   its button, too ─┴── Discard ────────► sessions_discard ─┘   (the follower's
 //!                                                                 control stream)
+//!   row button ───────── Suspend ────────► sessions_suspend
+//!   open, if suspended ─ Resume ─────────► sessions_resume
 //!   answer ─► Created: select the new row (attach is DEV-1167)
 //!          └► error:   the warning banner, as a local create's error is
 //! ```
@@ -32,6 +34,7 @@ use crate::remote::PeerId;
 use crate::remote_adds::RemoteAdd;
 use crate::sidebar::row_order::Missing;
 use crate::status_feed::client::Reachability;
+use crate::status_feed::model::FeedStatus;
 use crate::sync::identity::{resolve, Candidate};
 use crate::sync::ProjectIdentity;
 
@@ -58,16 +61,50 @@ pub(crate) struct RemoteCreate {
 pub(crate) enum RemoteSessionAction {
     Create(RemoteCreate),
     Add(RemoteAdd),
-    Interrupt {
-        key: RemoteSessionKey,
-        label: String,
-        host_name: String,
-    },
-    Discard {
-        key: RemoteSessionKey,
-        label: String,
-        host_name: String,
-    },
+    Manage(RemoteManage),
+}
+
+/// Something to do to a session that is already there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RemoteManage {
+    pub what: Manage,
+    pub key: RemoteSessionKey,
+    /// The session and its Mac, as the banner names them if it fails.
+    pub label: String,
+    pub host_name: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Manage {
+    Interrupt,
+    Suspend,
+    Resume,
+    Discard,
+}
+
+impl Manage {
+    fn request(self, session_id: String) -> Request {
+        match self {
+            Manage::Interrupt => Request::SessionsInterrupt { session_id },
+            Manage::Suspend => Request::SessionsSuspend { session_id },
+            Manage::Resume => Request::SessionsResume { session_id },
+            Manage::Discard => Request::SessionsDiscard { session_id },
+        }
+    }
+
+    fn verb(self) -> &'static str {
+        match self {
+            Manage::Interrupt => "interrupt",
+            Manage::Suspend => "suspend",
+            Manage::Resume => "resume",
+            Manage::Discard => "discard",
+        }
+    }
+
+    /// Whether a tab here has nothing left to show once it is done.
+    fn closes_tab(self) -> bool {
+        matches!(self, Manage::Suspend | Manage::Discard)
+    }
 }
 
 /// A remote session's right-click menu.
@@ -221,7 +258,7 @@ pub(crate) fn same_project(projects: &[ProjectSummary], local: &ProjectIdentity)
     resolve(local, &candidates).and_then(|id| projects.iter().position(|p| p.id == id))
 }
 
-/// Whether a remote row offers Interrupt and Discard: the host is live and
+/// Whether a remote row offers Interrupt, Suspend and Discard: the host is live and
 /// granted this Mac `control`. A `view`-only Mac sees no menu at all.
 pub(crate) fn can_manage(connected: bool, grant: Option<PeerPermissions>) -> bool {
     connected && grant.is_some_and(|g| g.control)
@@ -258,6 +295,31 @@ pub(crate) fn failure_text(
         Ok(Response::Error { message, .. }) => Some(format!("{host}: {message}")),
         Ok(_) => None,
     }
+}
+
+/// [`failure_text`] for what a row's buttons and menu ask. An older Allele
+/// can't read some of it.
+pub(crate) fn manage_failure_text(
+    what: Manage,
+    host: &str,
+    label: &str,
+    result: &Result<Response, CallError>,
+) -> Option<String> {
+    let too_old = match result {
+        Ok(Response::Error {
+            code: ErrorCode::BadRequest,
+            message,
+        }) => message.contains("unknown variant"),
+        _ => false,
+    };
+    if too_old {
+        return Some(format!(
+            "Allele on {host} is too old to {} \u{201c}{label}\u{201d} from here. Update it there \
+             first.",
+            what.verb()
+        ));
+    }
+    failure_text(host, Some(label), result)
 }
 
 /// [`failure_text`] for a create. A create the host never answered may still
@@ -345,26 +407,7 @@ impl AppState {
         match action {
             RemoteSessionAction::Create(create) => self.create_remote_session(create, cx),
             RemoteSessionAction::Add(add) => self.add_remote_project(add, cx),
-            RemoteSessionAction::Interrupt {
-                key,
-                label,
-                host_name,
-            } => {
-                let op = Request::SessionsInterrupt {
-                    session_id: key.session_id.clone(),
-                };
-                self.manage_remote_session(key, label, host_name, op, cx);
-            }
-            RemoteSessionAction::Discard {
-                key,
-                label,
-                host_name,
-            } => {
-                let op = Request::SessionsDiscard {
-                    session_id: key.session_id.clone(),
-                };
-                self.manage_remote_session(key, label, host_name, op, cx);
-            }
+            RemoteSessionAction::Manage(manage) => self.manage_remote_session(manage, cx),
         }
     }
 
@@ -404,27 +447,60 @@ impl AppState {
         .detach();
     }
 
-    fn manage_remote_session(
-        &mut self,
-        key: RemoteSessionKey,
-        label: String,
-        host_name: String,
-        op: Request,
-        cx: &mut Context<Self>,
-    ) {
-        let discarding = matches!(op, Request::SessionsDiscard { .. });
-        let answer = self.remote.call(key.peer, op);
+    /// Start a session on another Mac again if it is suspended there, as a
+    /// click on a suspended session of this Mac does (DEV-2205).
+    pub(crate) fn resume_if_suspended(&mut self, key: RemoteSessionKey, cx: &mut Context<Self>) {
+        let feeds = self.remote.hosts();
+        let Some(host) = feeds.get(key.peer) else {
+            return;
+        };
+        let connected = host.reachability() == Reachability::Connected;
+        let Some(session) = host.session(&key.session_id) else {
+            return;
+        };
+        if session.status != FeedStatus::Suspended || !can_manage(connected, feeds.grant(key.peer))
+        {
+            return;
+        }
+        let label = session.label.clone();
+        let host_name = self
+            .remote
+            .paired()
+            .into_iter()
+            .find(|p| p.id == key.peer)
+            .map_or_else(|| key.peer.short(), |p| p.machine_name);
+        let manage = RemoteManage {
+            what: Manage::Resume,
+            key,
+            label,
+            host_name,
+        };
+        self.manage_remote_session(manage, cx);
+    }
+
+    fn manage_remote_session(&mut self, manage: RemoteManage, cx: &mut Context<Self>) {
+        let RemoteManage {
+            what,
+            key,
+            label,
+            host_name,
+        } = manage;
+        let request = what.request(key.session_id.clone());
+        let answer = self.remote.call(key.peer, request);
         cx.spawn(async move |this, cx| {
             let result = answer.await;
             let _ = this.update(cx, |this, cx| {
-                if discarding && matches!(result, Ok(Response::Discarded { .. })) {
-                    // Its tab, if open, has nothing left to show.
+                let done = matches!(
+                    result,
+                    Ok(Response::Discarded { .. } | Response::Suspended { .. })
+                );
+                if done && what.closes_tab() {
                     this.remote_tabs.close_session(key.peer, &key.session_id);
                 }
                 this.note_grant(key.peer, &result);
                 // Success needs no message: the row's status (or its
                 // disappearing) arrives on the feed.
-                if let Some(text) = failure_text(&host_name, Some(&label), &result) {
+                if let Some(text) = manage_failure_text(what, &host_name, &label, &result) {
                     this.pull_warning = Some(text);
                 }
                 cx.notify();
@@ -642,5 +718,22 @@ mod tests {
         ui.finish(a);
         let left: Vec<_> = ui.starting.iter().map(|s| s.text.as_str()).collect();
         assert_eq!(left, ["Starting \u{201c}two\u{201d}…"]);
+    }
+
+    #[test]
+    fn an_older_allele_is_named_as_too_old() {
+        // What it answers to a request it can't read: serde's own words.
+        let why = serde_json::from_str::<Request>(r#"{"op":"sessions_from_the_future"}"#)
+            .expect_err("not an op")
+            .to_string();
+        let unread = Ok(Response::Error {
+            code: ErrorCode::BadRequest,
+            message: why,
+        });
+        for (what, verb) in [(Manage::Suspend, "suspend"), (Manage::Resume, "resume")] {
+            let text = manage_failure_text(what, "Desk", "fix tests", &unread).unwrap();
+            assert!(text.contains("too old to"), "{text}");
+            assert!(text.contains(verb), "{text}");
+        }
     }
 }

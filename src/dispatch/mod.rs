@@ -130,6 +130,8 @@ fn route_of(request: &protocol::Request) -> Route {
         R::ProjectsAdd(_) | R::ProjectsCheck { .. } => Route::Session(String::new()),
         R::SessionsStatus { session_id }
         | R::SessionsDiscard { session_id }
+        | R::SessionsSuspend { session_id }
+        | R::SessionsResume { session_id }
         | R::SessionsInterrupt { session_id }
         | R::SessionsPrompt { session_id, .. } => Route::Session(session_id.clone()),
         R::SessionsCreate(req) => Route::Project {
@@ -233,7 +235,7 @@ fn merge_list(into: protocol::Response, next: protocol::Response) -> protocol::R
 /// Accept and per-connection reads happen on `server`'s own threads because
 /// `UnixListener` is blocking; this is the other end, where a `&mut Window`
 /// exists and session creation is therefore possible.
-fn spawn_control_loop(
+pub(crate) fn spawn_control_loop(
     rx: Receiver<server::ControlRequest>,
     screens: Receiver<server::ScreenLookup>,
     conversations: Receiver<server::ConversationCall>,
@@ -492,6 +494,9 @@ mod tests {
         let (requests, rx) = std::sync::mpsc::channel();
         let (_screens, screens) = std::sync::mpsc::channel();
         let (_conversations, conversations) = std::sync::mpsc::channel();
+        // The hub is shared by all tests, so the loop may have to answer another
+        // test's subscriber. Without a window that takes the services.
+        cx.update(|cx| crate::app_services::pair_for_test(cx, "Desk", &[]));
         cx.update(|cx| spawn_control_loop(rx, screens, conversations, cx));
         let (reply, answer) = std::sync::mpsc::channel();
         let project = crate::sync::meta::ProjectIdentity {
