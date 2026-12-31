@@ -422,10 +422,18 @@ mod tests {
         relay_url: &RelayUrl,
         book: &Arc<MemoryLookup>,
     ) -> IrohTransport {
+        bind_with(identity, &config(relay_url), book).await
+    }
+
+    async fn bind_with(
+        identity: &LocalIdentity,
+        config: &TransportConfig,
+        book: &Arc<MemoryLookup>,
+    ) -> IrohTransport {
         let builder = Endpoint::builder(presets::Minimal)
             .ca_tls_config(CaTlsConfig::insecure_skip_verify())
             .address_lookup(Arc::clone(book));
-        let t = IrohTransport::bind_from(builder, identity, &config(relay_url))
+        let t = IrohTransport::bind_from(builder, identity, config)
             .await
             .unwrap();
         assert!(t.wait_online(Duration::from_secs(10)).await, "never online");
@@ -739,5 +747,144 @@ mod tests {
 
         client_rt.block_on(link.shutdown());
         server_rt.block_on(server.shutdown());
+    }
+
+    /// The other Mac: it echoes, and keeps its own link to `me`, as Allele does.
+    fn start_paired(
+        identity: &LocalIdentity,
+        me: PeerId,
+        config: &TransportConfig,
+        book: &Arc<MemoryLookup>,
+    ) -> (Runtime, Arc<IrohTransport>, PeerLink) {
+        let server_rt = rt();
+        let server = server_rt.block_on(async {
+            let s = Arc::new(bind_with(identity, config, book).await);
+            serve_echo(Arc::clone(&s));
+            s
+        });
+        let policy = ReconnectPolicy::default();
+        let link = PeerLink::spawn(server_rt.handle(), Arc::clone(&server) as _, me, policy);
+        (server_rt, server, link)
+    }
+
+    /// A Mac that restarts and connects to us before we notice keeps its old
+    /// address chosen here, and our dials go nowhere (DEV-2206). The first
+    /// half shows that this happens, the second that `unstick` ends it.
+    ///
+    /// iroh chooses a new address when a path changes, not when a connection
+    /// dies. A new connection's paths change for some seconds (8 s after the
+    /// restart, when measured), and iroh gives up a silent path after 15 s. The
+    /// old connection must die between the two, or iroh helps itself. With the
+    /// app's idle timeout that is a matter of luck, so this test has its own.
+    ///
+    /// On a busy machine it can still miss, so it runs by hand:
+    /// `cargo test --bin Allele a_peer_that_reconnects_first -- --ignored`.
+    /// The rules themselves are tested in `unstick`.
+    #[test]
+    #[ignore = "45 s, and it depends on iroh's own timers"]
+    fn a_peer_that_reconnects_first_can_be_reached_again() {
+        use crate::remote::peers::TrustedPeer;
+        use crate::remote::registry::PeerRegistry;
+        use crate::remote::unstick;
+        use crate::repositories::fakes::InMemoryPeersRepository;
+
+        let _ = tracing_subscriber::fmt().with_test_writer().try_init();
+        let client_rt = rt();
+        let (_map, relay_url, _relay) = client_rt
+            .block_on(iroh::test_utils::run_relay_server())
+            .unwrap();
+        let book = Arc::new(MemoryLookup::new());
+        let mut config = config(&relay_url);
+        config.heartbeat.idle_timeout = Duration::from_secs(11);
+        let me = LocalIdentity::ephemeral();
+        let client = Arc::new(client_rt.block_on(bind_with(&me, &config, &book)));
+        let me = client.local_id();
+        let other = LocalIdentity::ephemeral();
+
+        let registry = PeerRegistry::load(Arc::new(InMemoryPeersRepository::default()));
+        registry
+            .add_paired(TrustedPeer::newly_paired(other.id(), "Desk"))
+            .unwrap();
+        // Every connection the other Mac makes to us, in order.
+        let (arrived, mut arrivals) = mpsc::unbounded_channel();
+        client_rt.spawn({
+            let (client, registry) = (Arc::clone(&client), registry.clone());
+            async move {
+                let on = std::sync::atomic::AtomicBool::new(true);
+                while let Some(conn) = client.accept().await {
+                    registry.admit(&conn, &on);
+                    let _ = arrived.send(Arc::clone(&conn));
+                    let registry = registry.clone();
+                    tokio::spawn(async move {
+                        conn.closed().await;
+                        registry.release(&conn);
+                    });
+                }
+            }
+        });
+
+        let (server_rt, server, their_link) = start_paired(&other, me, &config, &book);
+        let link = PeerLink::spawn(
+            client_rt.handle(),
+            Arc::clone(&client) as _,
+            other.id(),
+            ReconnectPolicy::default(),
+        );
+        let within = |secs| Duration::from_secs(secs);
+        let first = client_rt.block_on(async {
+            let first = link.wait_connected().await.unwrap();
+            assert_eq!(echo(&*first, b"one").await, b"one");
+            let theirs = tokio::time::timeout(within(10), arrivals.recv()).await;
+            theirs.expect("they connect to us too").unwrap();
+            first
+        });
+
+        kill(server_rt, server);
+        // Its connection must not say goodbye either.
+        std::mem::forget(their_link);
+        let (server_rt, server, their_link) = start_paired(&other, me, &config, &book);
+
+        client_rt.block_on(async {
+            let stuck = tokio::time::timeout(within(10), arrivals.recv()).await;
+            let stuck = stuck.expect("the restarted Mac connects to us").unwrap();
+            assert!(
+                !first.is_closed(),
+                "it must connect before we notice, or this shows nothing"
+            );
+            first.closed().await;
+
+            // Without the repair: longer than a whole dial and its waits.
+            tokio::time::sleep(within(20)).await;
+            assert!(
+                link.connection().is_none(),
+                "the fault doesn't show: our dial got through"
+            );
+            assert!(!stuck.is_closed(), "they are still connected to us");
+            assert!(stuck.path().is_none(), "the sign of the fault");
+
+            let started = Instant::now();
+            tokio::spawn(unstick::watch(
+                link.subscribe(),
+                link.redial(),
+                registry.clone(),
+                other.id(),
+                within(2),
+            ));
+            let conn = tokio::time::timeout(within(20), link.wait_connected())
+                .await
+                .expect("still not reached")
+                .unwrap();
+            eprintln!("reached again after {:?}", started.elapsed());
+            assert_eq!(echo(&*conn, b"two").await, b"two");
+            assert!(stuck.is_closed());
+
+            let again = tokio::time::timeout(within(10), arrivals.recv()).await;
+            again.expect("they connect to us again").unwrap();
+        });
+
+        client_rt.block_on(link.shutdown());
+        server_rt.block_on(their_link.shutdown());
+        server_rt.block_on(server.shutdown());
+        client_rt.block_on(client.shutdown());
     }
 }
