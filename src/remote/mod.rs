@@ -69,6 +69,7 @@ pub mod service;
 // Test-only: the file gates itself with `#![cfg(test)]`.
 pub(crate) mod testing;
 pub mod transport;
+mod unstick;
 pub mod viewer;
 // Test-only: the file gates itself with `#![cfg(test)]`.
 mod viewer_tests;

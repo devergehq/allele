@@ -74,7 +74,6 @@ pub enum LinkState {
 }
 
 impl LinkState {
-    #[allow(dead_code)] // first caller: a wake / network-change observer (follow-up to DEV-1162)
     pub fn is_connected(&self) -> bool {
         matches!(self, Self::Connected(_))
     }
@@ -100,8 +99,6 @@ impl fmt::Debug for LinkState {
 
 enum Command {
     /// Drop the current connection (or the current wait) and dial again now.
-    #[allow(dead_code)]
-    // first caller: a wake / network-change observer (follow-up to DEV-1162)
     Reconnect,
     Shutdown,
 }
@@ -182,10 +179,27 @@ impl PeerLink {
         let _ = self.commands.send(Command::Reconnect);
     }
 
+    /// [`Self::reconnect_now`] for a task that must not keep the link going.
+    pub(super) fn redial(&self) -> Redial {
+        Redial(self.commands.downgrade())
+    }
+
     /// Stop the link, close its connection, and wait for it to finish.
     pub async fn shutdown(self) {
         let _ = self.commands.send(Command::Shutdown);
         let _ = self.task.await;
+    }
+}
+
+/// Asks a [`PeerLink`] to dial again now. Weak, because a link stops when the
+/// last sender of its commands is gone.
+pub(super) struct Redial(mpsc::WeakUnboundedSender<Command>);
+
+impl Redial {
+    pub(super) fn now(&self) {
+        if let Some(commands) = self.0.upgrade() {
+            let _ = commands.send(Command::Reconnect);
+        }
     }
 }
 

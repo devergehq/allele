@@ -163,6 +163,7 @@ impl AppState {
             } else {
                 "Creating session folder…".into()
             },
+            archiving: false,
         });
         cx.notify();
 
@@ -500,7 +501,8 @@ impl AppState {
     /// follow the session afterwards used to snapshot the project's session
     /// list and diff it once this returned, which silently claimed a different
     /// session's id whenever anything else was mid-provisioning. The id is
-    /// minted here, so it is handed back here (DEV-601).
+    /// minted here, so it is handed back here (DEV-601). Only a paired Mac's
+    /// agent brings its own, as `session_id` (DEV-2199).
     pub(crate) fn add_session_to_project_with_details(
         &mut self,
         project_idx: usize,
@@ -509,6 +511,7 @@ impl AppState {
         explicit_agent_id: Option<String>,
         initial_prompt: Option<String>,
         orchestration: crate::session::Orchestration,
+        session_id: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<String> {
@@ -545,7 +548,7 @@ impl AppState {
         )
         .cloned();
 
-        let session_id = uuid::Uuid::new_v4().to_string();
+        let session_id = session_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
         let default_label = match &agent {
             Some(a) => format!("{} {session_count}", a.display_name),
             None => format!("Shell {session_count}"),
@@ -596,6 +599,7 @@ impl AppState {
             } else {
                 "Creating session folder…".into()
             },
+            archiving: false,
         });
         cx.notify();
 
@@ -1552,6 +1556,7 @@ impl AppState {
             session.operation_error = None;
             session.set_status(SessionStatus::Running);
             session.last_active = std::time::SystemTime::now();
+            session.launched_at = Some(session.last_active);
             // Pin the resolved agent so subsequent resumes pick up the
             // same adapter even if the global default changes. Leaves a
             // previously-stored id alone when nothing could be resolved.
@@ -1713,6 +1718,7 @@ impl AppState {
                 id: placeholder_id.clone(),
                 label: format!("{removed_label} (archiving)"),
                 status: "Archiving session folder…".into(),
+                archiving: true,
             });
         }
 

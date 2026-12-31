@@ -260,6 +260,17 @@ impl RemoteSessionView {
             .update(cx, |pane, _| pane.set_titles(host_name, can_control));
     }
 
+    /// Whether its agent's process ended there.
+    pub fn set_ended(&mut self, ended: bool, cx: &mut Context<Self>) {
+        self.conversation
+            .update(cx, |pane, cx| pane.set_ended(ended, cx));
+    }
+
+    #[cfg(test)]
+    pub fn has_ended(&self, cx: &App) -> bool {
+        self.conversation.read(cx).ended
+    }
+
     #[cfg(test)]
     pub fn host_name(&self) -> &str {
         &self.host_name

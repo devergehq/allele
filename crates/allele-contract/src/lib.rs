@@ -315,6 +315,18 @@ pub enum ErrorCode {
     /// `sessions_prompt`: no agent process, or no input editor accepting a
     /// paste, to type into.
     SessionNotLive,
+    /// The session is on a paired Mac that didn't answer. It may well be
+    /// there, and may have done what was asked: never take this as gone.
+    MachineUnreachable,
+    /// A paired Mac listed the session and no longer does: it was archived or
+    /// moved there, or its workspace is closed. Its work may still be there.
+    SessionNotListed,
+    /// `sessions_create`: the named Mac answered that it takes no session now.
+    /// Nothing was started, there or on another Mac.
+    MachineRefused,
+    /// `sessions_create`: the session started, but its agent's process ended
+    /// before it was seen to take its prompt. The session is there, as done.
+    AgentExited,
     #[serde(other)]
     Unknown,
 }
@@ -350,9 +362,24 @@ pub struct SessionEntry {
     pub parent: Option<String>,
     /// The dispatcher's label at dispatch time, for display.
     pub dispatched_by: Option<String>,
+    /// Who started whom up to this session, the first one first, each with its
+    /// Mac when that isn't this one: `["Lead (Desk)", "Tests"]`. For display:
+    /// `depth` and the limits count on this Mac only.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub chain: Vec<String>,
     /// The session's messaging address (`uds:<path>`), when Allele can find
     /// one bound.
     pub reply_to: Option<String>,
+    /// The paired Mac this session is on, by the name that Mac gave. Absent
+    /// for a session on this one. Only `sessions_list` and `sessions_status`
+    /// carry such sessions; the stream has this Mac's alone. Of what follows
+    /// from the sidebar there, `turn`, `parent`, `dispatched_by`, `reply_to`
+    /// and `started_at` aren't known here.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
+    /// With `machine`: that Mac can't be reached, and this is the last known.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unreachable: bool,
     /// When the session was created, in Unix seconds. Set once.
     pub started_at: u64,
     /// When the session was archived, in Unix seconds. Only with

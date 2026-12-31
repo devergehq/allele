@@ -246,6 +246,11 @@ pub fn peers_file() -> Option<PathBuf> {
     allele_dir().map(|d| d.join("peers.json"))
 }
 
+/// Which sessions agents here started on a paired Mac (DEV-2199).
+pub fn placed_file() -> Option<PathBuf> {
+    allele_dir().map(|d| d.join("placed.json"))
+}
+
 /// The decision list (DEV-1267). Private to Allele.
 pub fn decisions_file() -> Option<PathBuf> {
     allele_dir().map(|d| d.join("decisions.json"))

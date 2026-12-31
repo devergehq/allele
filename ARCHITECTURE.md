@@ -96,6 +96,7 @@ src/
 ├── hook_events.rs          # apply_hook_event + trigger_auto_naming
 ├── project_adds/           # adding a project because a paired Mac asked (DEV-2030)
 ├── ready/                  # a project's own check whether this Mac can work on it (DEV-2031)
+├── runner/                 # can this Mac take a session, how busy is it (DEV-1778), and an agent's way to a paired Mac (DEV-2193)
 ├── remote/                 # multi-machine transport (DEV-1159)
 │   ├── identity.rs         # per-data-root secret key (Keychain) + machine name
 │   ├── transport.rs        # PeerTransport / PeerConnection seam, PeerId, config
@@ -494,12 +495,38 @@ nothing on `control.sock` can claim to be a person.
 | `agent` | `control` and `agents` | Dispatched, at the depth of a caller Allele doesn't know, and counted in this Mac's cap | Only sessions that agents started | Never |
 | left out (an older Allele) | `control` | As for an agent | As for an agent | Never |
 
-- `agents` is on, also for a Mac paired before it existed
-  (`remote::peers::AGENTS_BY_DEFAULT`). No agent can ask yet; the switch to turn it
-  off comes with the first that can (DEV-1778). It never gives more than
-  the pairing does: without `control` it counts for nothing.
+- `agents` is on until someone turns it off for that Mac in Settings → Machines, also
+  for a Mac paired before it existed (`remote::peers::AGENTS_BY_DEFAULT`). It never gives
+  more than the pairing does: without `control` it counts for nothing.
+- **A Mac says beforehand whether it would take a session** (`runner_offer`, DEV-1778),
+  with the checks a create makes (`dispatch::create::room`, `agent_set_up`) and how busy
+  it is. That reserves nothing: the create is checked again. An older Allele answers
+  `bad_request`, which is how another Mac knows that it can't tell an agent from a person.
 - An agent may send a prompt to any session, whoever started it, as on this Mac
-  (`sessions_prompt`).
+  (`sessions_prompt`). The receiving Mac writes into its first line which Mac it came
+  from, with its own name for that Mac (`stream::on_paired_mac`).
+- **One way leads from an agent here to a paired Mac** (DEV-2193): `runner::route`, which
+  only the drain may take, and only for a request made on this Mac. So nothing is passed on
+  to a third one. Where a request was made comes from the side that received it
+  (`dispatch::server::Origin`), because an older Allele doesn't say who asked. A Mac that
+  doesn't answer is `machine_unreachable`, and a session that its Mac listed and no longer
+  does is `session_not_listed`: archived or moved there, or in a window that was closed.
+  Neither is ever `session_not_found`, or a dispatcher would start a second worker. What
+  was listed is remembered until this Allele restarts.
+- **An agent may name the Mac for a new session** (`machine`, DEV-2199, `runner::start`).
+  That Mac is asked for an offer first, for the project's id there and its refusal, and then
+  once to start it. A create without an answer may have worked, so it is never sent again, and
+  a failed one never moves to another Mac. What was started where is kept in `placed.json`,
+  so that such a session isn't `session_not_found` after a restart either.
+- **Or Allele chooses it** (`auto`, DEV-2200, `runner::auto`). Every Mac is asked for an offer
+  at once. One that refuses or has no room is left out, and a missing measurement only puts a
+  Mac further back. The least busy processor wins, not the lowest load, because load counts
+  programs that wait for the disk. What is on its way to a Mac counts too, so a burst spreads
+  out. The ready check runs on the winner only, if the last one is over an hour old. After
+  that it is as if the agent had named the Mac.
+- **A create carries who started whom** (`SessionOrigin::Dispatched::chain`). The receiving
+  Mac writes its own name for the sender's Mac into it (`session::chain_from`). It is shown
+  and logged; the limits count on each Mac by itself.
 - An agent there can't add a project, whatever the grant (§7.9).
 - `control.sock` can't suspend or resume a session either. Resuming asks nothing on this
   Mac: a session that would need an answer here stays suspended, and the other Mac says why.
@@ -912,7 +939,7 @@ the first one after a lost connection, follows it. It is cloned into a temporary
 folder and renamed when complete.
 
 **A ready check runs outside any session** (DEV-2031), so `projects_check` is refused
-on `control.sock` too. A paired Mac needs `control`. `ready` runs the project's own
+on `control.sock` too; a create with `auto` asks for one itself. A paired Mac needs `control`. `ready` runs the project's own
 command on a thread, one per project, and kills its process group after 60 seconds.
 What it can't find out is "not ready", never a pass. Only the reason and the time go
 to another Mac; the output stays in a file that only this user can read.

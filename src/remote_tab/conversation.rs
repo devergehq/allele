@@ -141,6 +141,37 @@ pub fn prompt_complaint(host: &str, result: &Response) -> Option<String> {
     }
 }
 
+/// What stands over the conversation, and whether it offers the screen.
+///
+/// An ended session is said even while the stream is live: one that ended
+/// before its first turn has no conversation, and the pane would be blank
+/// (DEV-2211). Its screen is still there and shows why.
+fn banner(host: &str, phase: ConversationPhase, ended: bool) -> Option<(String, bool)> {
+    Some(match phase {
+        ConversationPhase::Live if ended => (format!("This session has ended on {host}."), true),
+        ConversationPhase::Live => return None,
+        ConversationPhase::Connecting => (format!("Connecting to {host}…"), false),
+        ConversationPhase::Unreachable => (
+            format!(
+                "{host} is unreachable. Showing what arrived; it carries on by itself when it's \
+                 back."
+            ),
+            false,
+        ),
+        ConversationPhase::Unavailable(message) => (
+            format!("{host} isn't showing this conversation: {message}"),
+            true,
+        ),
+        ConversationPhase::Unsupported => (
+            format!(
+                "Allele on {host} is too old to show the conversation here. Update Allele on \
+                 {host}; its screen still works."
+            ),
+            true,
+        ),
+    })
+}
+
 /// What the pane asks the tab to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ConversationEvent {
@@ -172,6 +203,8 @@ pub struct ConversationPane {
     pub(super) compose: Entity<ComposeBar>,
     /// The host said, in its hello, that this Mac holds `control`.
     pub(super) can_control: bool,
+    /// Its agent's process ended there, as the session list says.
+    pub(super) ended: bool,
     /// Whether the side panel belongs on screen: this tab is, the user wants
     /// the panel and there is room.
     pub(super) panel_shown: bool,
@@ -285,6 +318,7 @@ impl ConversationPane {
             _shown: Task::ready(()),
             compose,
             can_control: false,
+            ended: false,
             panel_shown: false,
             panel_ui: Default::default(),
             panel_widest: 0.0,
@@ -333,6 +367,13 @@ impl ConversationPane {
         )
         .detach();
         rich
+    }
+
+    pub fn set_ended(&mut self, ended: bool, cx: &mut Context<Self>) {
+        if self.ended != ended {
+            self.ended = ended;
+            cx.notify();
+        }
     }
 
     pub fn set_titles(&mut self, host_name: &str, can_control: bool) {
@@ -668,27 +709,10 @@ impl ConversationPane {
         }
     }
 
-    /// Over the conversation, when the stream is not live: why, keeping
-    /// what arrived on screen.
+    /// Over the conversation, when the session ended or the stream is not
+    /// live: why, keeping what arrived on screen.
     fn render_banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let host = &self.host_name;
-        let (text, show_screen): (String, bool) = match self.conversation.phase() {
-            ConversationPhase::Live => return None,
-            ConversationPhase::Connecting => (format!("Connecting to {host}…"), false),
-            ConversationPhase::Unreachable => (
-                format!("{host} is unreachable. Showing what arrived; it carries on by itself when it's back."),
-                false,
-            ),
-            ConversationPhase::Unavailable(message) => {
-                (format!("{host} isn't showing this conversation: {message}"), true)
-            }
-            ConversationPhase::Unsupported => (
-                format!(
-                    "Allele on {host} is too old to show the conversation here. Update Allele on {host}; its screen still works."
-                ),
-                true,
-            ),
-        };
+        let (text, show_screen) = banner(&self.host_name, self.conversation.phase(), self.ended)?;
         let text = match self.conversation.live_until() {
             Some(at) => format!(
                 "{text} This is from {}.",
@@ -912,7 +936,7 @@ impl Render for ConversationPane {
 #[cfg(test)]
 mod tests {
     // Named imports, not `super::*`: gpui's glob shadows `#[test]`.
-    use super::{compose_lock, prompt_complaint, Lock};
+    use super::{banner, compose_lock, prompt_complaint, ConversationPhase, Lock};
     use crate::catch_up::facts::{TerminalAsk, WantsNow};
     use crate::dispatch::protocol::{ErrorCode, Response};
 
@@ -922,6 +946,16 @@ mod tests {
             purpose: "run a command".into(),
             target: Some("cargo test".into()),
         }
+    }
+
+    /// One that ended before its first turn was a blank pane (DEV-2211).
+    #[test]
+    fn an_ended_session_says_so_and_offers_its_screen() {
+        let said = banner("Desk", ConversationPhase::Live, true);
+        assert_eq!(said, Some(("This session has ended on Desk.".into(), true)));
+        assert_eq!(banner("Desk", ConversationPhase::Live, false), None);
+        let (text, _) = banner("Desk", ConversationPhase::Unreachable, true).unwrap();
+        assert!(text.contains("unreachable"), "what was last heard is old");
     }
 
     #[test]

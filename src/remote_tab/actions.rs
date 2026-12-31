@@ -7,6 +7,7 @@ use crate::actions::PendingAction;
 use crate::app_state::AppState;
 use crate::remote::PeerId;
 use crate::remote_sessions::RemoteSessionKey;
+use crate::status_feed::model::FeedStatus;
 
 /// What a remote-tab gesture asks for.
 #[derive(Debug)]
@@ -169,7 +170,14 @@ impl AppState {
             let view = tab.view.clone();
             let (host, label) = self.remote_titles(&key);
             let can_control = self.remote_can_control(key.peer);
-            view.update(cx, |v, cx| v.set_titles(&host, &label, can_control, cx));
+            let host_state = hosts.get(key.peer);
+            let ended = host_state
+                .and_then(|h| h.session(&key.session_id).map(|s| s.status))
+                .is_some_and(|status| status == FeedStatus::Done);
+            view.update(cx, |v, cx| {
+                v.set_titles(&host, &label, can_control, cx);
+                v.set_ended(ended, cx);
+            });
         }
         let fits = self.shows_session_panel(width);
         let widest = crate::session_panel::widest(width, self.user_settings.font_size);
@@ -292,6 +300,38 @@ mod tests {
         });
         assert_eq!(count, 0);
         assert!(!shown);
+    }
+
+    /// The sidebar knew that it had ended, and the open tab didn't (DEV-2211).
+    #[gpui::test]
+    fn an_open_tab_hears_that_its_session_ended(cx: &mut TestAppContext) {
+        use crate::status_feed::model::{FeedStatus, SessionEntry};
+        let fx = Fixture::new(cx);
+        let peer = paired(&fx, cx);
+        fx.dispatch(open(peer, "s-1"), cx);
+        for (seq, status, ended) in [(1, FeedStatus::Running, false), (2, FeedStatus::Done, true)] {
+            let entry = SessionEntry {
+                id: "s-1".into(),
+                label: "Fix it".into(),
+                project_id: "p".into(),
+                project_name: "alpha".into(),
+                git_remote: None,
+                group: None,
+                status,
+                attention: None,
+                dispatched: true,
+                last_activity_ms: 0,
+            };
+            let heard = fx.update(cx, |state, _w, cx| {
+                let sessions = vec![entry];
+                let list = crate::status_feed::StatusSnapshot { seq, sessions };
+                state.remote.hosts().snapshot(peer, list);
+                state.settle_remote_tabs(1500.0, cx);
+                let tab = state.remote_tabs.shown().expect("shown");
+                tab.view.read(cx).has_ended(cx)
+            });
+            assert_eq!(heard, ended, "{status:?}");
+        }
     }
 
     #[gpui::test]

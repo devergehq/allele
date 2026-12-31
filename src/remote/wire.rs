@@ -681,6 +681,9 @@ mod tests {
                 caller_session_id: None,
                 caller_reply_to: None,
                 group: None,
+                machine: None,
+                chain: Vec::new(),
+                session_id: None,
             }),
         };
         let json = serde_json::to_vec(&frame).unwrap();

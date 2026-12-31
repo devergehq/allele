@@ -3,6 +3,7 @@ mod grid_element;
 pub mod grid_source;
 pub mod input_box;
 pub mod keymap;
+pub(crate) mod last_lines;
 pub mod mirror;
 pub mod path_decor;
 pub mod pty_terminal;

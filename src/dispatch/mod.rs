@@ -41,10 +41,14 @@ use gpui::{App, AsyncApp, Context, WeakEntity, Window};
 use crate::app_state::AppState;
 use crate::errors::{AlleleError, Result};
 
+/// Why a window's state is gone. Closing one window looks the same from here as
+/// quitting, and an agent reads this (DEV-2211).
+const WINDOW_GONE: &str = "its window was closed, or Allele is quitting";
+
 /// Run `f` on the GPUI foreground thread with main-window access.
 ///
 /// `this` is the weak handle every `cx.spawn` closure already receives.
-/// Returns `Err` if the window is gone (app shutting down) or if the handle
+/// Returns `Err` if the window is gone ([`WINDOW_GONE`]) or if the handle
 /// has not been stashed yet — both of which a dispatch caller must surface
 /// as a failed request rather than a hang.
 #[allow(dead_code)] // first consumer lands with the control socket
@@ -55,7 +59,7 @@ pub(crate) fn update_in_main_window<R>(
 ) -> Result<R> {
     let handle = this
         .read_with(cx, |state, _cx| state.main_window)
-        .map_err(|_| AlleleError::Dispatch("app is shutting down".into()))?
+        .map_err(|_| AlleleError::Dispatch(WINDOW_GONE.into()))?
         .ok_or_else(|| AlleleError::Dispatch("main window handle not stashed yet".into()))?;
 
     handle
@@ -118,7 +122,9 @@ enum Route {
 fn route_of(request: &protocol::Request) -> Route {
     use protocol::Request as R;
     match request {
-        R::ProjectsList | R::SessionsList => Route::All,
+        R::ProjectsList | R::SessionsList | R::RunnerOffer { .. } | R::MachinesList { .. } => {
+            Route::All
+        }
         // Refused whichever window it reaches.
         R::ProjectsAdd(_) | R::ProjectsCheck { .. } => Route::Session(String::new()),
         R::SessionsStatus { session_id }
@@ -164,6 +170,22 @@ fn target(route: &Route, cx: &mut AsyncApp) -> Option<WeakEntity<AppState>> {
         }
         Route::All => crate::open_windows::lead(cx),
     })
+}
+
+/// Create a session on this Mac for a caller on this Mac, as the drain would
+/// (DEV-2200). For `runner::auto`, once it has chosen this one.
+pub(crate) async fn create_here(
+    request: protocol::CreateRequest,
+    cx: &mut AsyncApp,
+) -> protocol::Response {
+    let request = protocol::Request::SessionsCreate(request);
+    let window = target(&route_of(&request), cx);
+    match (request, window) {
+        (protocol::Request::SessionsCreate(request), Some(this)) => {
+            create::run(request, server::Origin::ThisMac, &this, cx).await
+        }
+        _ => no_window(),
+    }
 }
 
 /// The caller's window when it has the project, else the first window that
@@ -225,10 +247,21 @@ pub(crate) fn spawn_control_loop(
             while let Ok(server::ControlRequest {
                 request,
                 client,
-                asked_by,
+                origin,
                 reply,
             }) = rx.try_recv()
             {
+                let asked_by = origin.asked_by();
+                // It looks in every window itself, and asks git.
+                if let protocol::Request::RunnerOffer { project } = request {
+                    crate::runner::app::spawn(project, asked_by, reply, cx);
+                    continue;
+                }
+                // A session on a paired Mac is that Mac's to answer for, and so
+                // is one to start there.
+                if crate::runner::route::forward(&request, origin, &reply, cx) {
+                    continue;
+                }
                 let route = route_of(&request);
 
                 // Creation, interrupt and follow-up prompts all wait on the
@@ -247,7 +280,7 @@ pub(crate) fn spawn_control_loop(
                     };
                     match request {
                         protocol::Request::SessionsCreate(req) => {
-                            create::spawn(req, asked_by, reply, this, cx);
+                            create::spawn(req, origin, reply, this, cx);
                         }
                         protocol::Request::SessionsInterrupt { session_id } => {
                             manage::spawn_interrupt(session_id, asked_by, reply, this, cx);
@@ -255,6 +288,9 @@ pub(crate) fn spawn_control_loop(
                         protocol::Request::SessionsPrompt { session_id, prompt } => {
                             let from = match asked_by {
                                 Some(protocol::AskedBy::Person) => crate::stream::Sender::You,
+                                Some(protocol::AskedBy::Agent) => {
+                                    crate::stream::Sender::on_paired_mac(&prompt)
+                                }
                                 _ => crate::stream::Sender::of_client(client.as_deref(), &prompt),
                             };
                             manage::spawn_prompt(session_id, prompt, from, reply, this, cx);
@@ -409,10 +445,14 @@ pub(crate) fn spawn_control_loop(
                         Some(so_far) => ext::merge_views(so_far, view),
                     });
                 }
-                let view = match merged {
+                let mut view = match merged {
                     Some(view) => view,
                     None => cx.update(|cx| ext::empty_view(cx)),
                 };
+                if with_archives {
+                    (view.elsewhere, view.unlisted) =
+                        cx.update(|cx| crate::runner::route::sessions(cx));
+                }
                 hub.publish(view, std::time::Instant::now());
             }
         }
@@ -437,6 +477,36 @@ mod tests {
             }
             div()
         }
+    }
+
+    /// It is answered by [`crate::runner`], which looks in every window.
+    #[gpui::test]
+    fn an_offer_is_answered_without_a_window(cx: &mut TestAppContext) {
+        let (requests, rx) = std::sync::mpsc::channel();
+        let (_screens, screens) = std::sync::mpsc::channel();
+        let (_conversations, conversations) = std::sync::mpsc::channel();
+        cx.update(|cx| spawn_control_loop(rx, screens, conversations, cx));
+        let (reply, answer) = std::sync::mpsc::channel();
+        let project = crate::sync::meta::ProjectIdentity {
+            name: "app".into(),
+            git_remote: None,
+        };
+        requests
+            .send(server::ControlRequest {
+                request: protocol::Request::RunnerOffer { project },
+                client: None,
+                origin: server::Origin::PairedMac(Some(protocol::AskedBy::Agent)),
+                reply,
+            })
+            .unwrap();
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(20));
+        cx.run_until_parked();
+        let Ok(protocol::Response::RunnerOffer { offer }) = answer.try_recv() else {
+            panic!("no offer");
+        };
+        let why = offer.refusal.unwrap();
+        assert!(why.contains("no workspace open"), "{why}");
     }
 
     #[test]

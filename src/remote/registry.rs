@@ -108,6 +108,13 @@ impl PeerRegistry {
         self.lock().live.get(&id).map_or(0, Vec::len)
     }
 
+    /// `id`'s connections to this machine that are still open.
+    pub(super) fn open_connections(&self, id: PeerId) -> Vec<Arc<dyn PeerConnection>> {
+        let inner = self.lock();
+        let conns = inner.live.get(&id).into_iter().flatten();
+        conns.filter(|c| !c.is_closed()).cloned().collect()
+    }
+
     /// If the connection's peer is trusted and `allow` (the *Allow remote
     /// connections* switch) is on, register the connection as open and return
     /// the peer. Atomic with [`PeerRegistry::remove`] and
@@ -185,9 +192,7 @@ impl PeerRegistry {
         self.change_permissions(id, |p| p.add_projects = allowed)
     }
 
-    /// Let `id`'s agents in, or not. Read live, as `control` is. Only for tests
-    /// until the first agent can ask (DEV-1778).
-    #[cfg(test)]
+    /// Let `id`'s agents use this Mac, or stop it. Read live, as `control` is.
     pub fn set_agents(&self, id: PeerId, allowed: bool) -> Result<()> {
         self.change_permissions(id, |p| p.agents = allowed)
     }
