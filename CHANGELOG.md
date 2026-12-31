@@ -17,6 +17,8 @@ Changes on `master` awaiting the next tagged release.
 - **The permission card goes away when you answer it** (DEV-2255). After Allow or Reject in the
   Session tab, Claude got the answer but the card stayed there with its buttons, so it looked as
   if nothing had happened.
+- **The permission card shows the real risk of a command** (DEV-2257). For Claude sessions the
+  badge never saw the command, so `rm -rf` was marked medium instead of high.
 
 ## [0.33.0] - 2027-01-01
 

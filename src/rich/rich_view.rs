@@ -792,15 +792,14 @@ impl RichView {
     /// a permission prompt. Replaces any prior permission block.
     pub fn push_permission_request(
         &mut self,
-        tool_name: Option<String>,
+        request: Option<PermissionRequest>,
         summary: Option<String>,
-        input: Option<serde_json::Value>,
         cx: &mut Context<Self>,
     ) {
         let old_count = self.conversation.document.block_count();
         self.conversation
             .document
-            .push_permission_request(tool_name, summary, input);
+            .push_permission_request(request, summary);
         let new_count = self.conversation.document.block_count();
         self.sync_list_state(old_count, new_count);
         cx.notify();
@@ -809,6 +808,16 @@ impl RichView {
     #[cfg(test)]
     pub fn shows_permission_card(&self) -> bool {
         self.conversation.document.has_permission_block()
+    }
+
+    /// What the card on screen says about the request.
+    #[cfg(test)]
+    pub fn carded_request(&self) -> Option<PermissionRequest> {
+        let mut blocks = self.conversation.document.blocks().iter();
+        blocks.find_map(|b| match &b.kind {
+            BlockKind::PermissionRequest { request, .. } => request.clone(),
+            _ => None,
+        })
     }
 
     /// Remove the permission request block. Called by the parent when
@@ -1326,15 +1335,10 @@ fn render_block(
         BlockKind::AwaitingResponse => {
             wrapper = wrapper.child(render_awaiting(font_size));
         }
-        BlockKind::PermissionRequest {
-            tool_name,
-            summary,
-            input,
-        } => {
+        BlockKind::PermissionRequest { request, summary } => {
             wrapper = wrapper.child(render_permission_request(
-                tool_name.as_deref(),
+                request.as_ref(),
                 summary.as_deref(),
-                input.as_ref(),
                 font_size,
                 cx,
             ));
@@ -2934,19 +2938,13 @@ fn render_notice(
 // ── Permission request ────────────────────────────────────────────
 
 fn render_permission_request(
-    tool_name: Option<&str>,
+    request: Option<&PermissionRequest>,
     summary: Option<&str>,
-    input: Option<&serde_json::Value>,
     font_size: f32,
     cx: &mut Context<RichView>,
 ) -> Div {
-    // DEV-34: build the normalized request so the card can show purpose,
-    // target, and an assessed risk level rather than a bare tool name.
-    let request = tool_name
-        .map(|name| PermissionRequest::from_tool(name, input.unwrap_or(&serde_json::Value::Null)));
-
-    let label = match tool_name {
-        Some(name) => format!("{name} wants permission"),
+    let label = match request {
+        Some(request) => format!("{} wants permission", request.tool_name),
         None => "Permission requested".to_string(),
     };
 
@@ -2983,11 +2981,11 @@ fn render_permission_request(
                     .font_weight(FontWeight::BOLD)
                     .child(label),
             )
-            .children(request.as_ref().map(|r| risk_badge(r.risk, font_size))),
+            .children(request.map(|r| risk_badge(r.risk, font_size))),
     );
 
     // Purpose line ("run a shell command", "modify a file", …).
-    if let Some(req) = request.as_ref() {
+    if let Some(req) = request {
         card = card.child(
             div()
                 .w_full()
@@ -3341,7 +3339,7 @@ mod replace_tests {
             view.expanded_rails.insert(5);
             view.unread.mark_viewed(12);
             view.unread_baselined = true;
-            view.push_permission_request(Some("Bash".into()), None, None, cx);
+            view.push_permission_request(None, None, cx);
 
             view.replace(conversation(0..100), Some(80), cx);
 
