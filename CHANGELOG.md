@@ -13,6 +13,8 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+## [0.33.1] - 2027-01-01
+
 ### Fixed
 - **Long prompts reach a session on another Mac** (DEV-2263). The message box refused anything
   over 4,000 characters, a limit meant for agents. It is gone for both: a prompt is now only
@@ -1225,7 +1227,8 @@ merge batch. Core proof-of-concept complete and runnable.
   browser with merge/delete actions.
 - Per-session drawer terminal panel and auto-naming of sessions from the first prompt.
 
-[Unreleased]: https://github.com/devergehq/allele/compare/v0.33.0...HEAD
+[Unreleased]: https://github.com/devergehq/allele/compare/v0.33.1...HEAD
+[0.33.1]: https://github.com/devergehq/allele/compare/v0.33.0...v0.33.1
 [0.33.0]: https://github.com/devergehq/allele/compare/v0.32.0...v0.33.0
 [0.32.0]: https://github.com/devergehq/allele/compare/v0.31.0...v0.32.0
 [0.31.0]: https://github.com/devergehq/allele/compare/v0.30.0...v0.31.0
