@@ -14,6 +14,8 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 Changes on `master` awaiting the next tagged release.
 
 ### Fixed
+- **A session that already waits for permission shows its card when you open it** (DEV-2258).
+  The card only came if the session was on screen when Claude asked.
 - **The permission card goes away when you answer it** (DEV-2255). After Allow or Reject in the
   Session tab, Claude got the answer but the card stayed there with its buttons, so it looked as
   if nothing had happened.

@@ -1062,6 +1062,33 @@ mod permission_card_tests {
         });
     }
 
+    /// The conversation is only drawn once you look at the session, which is
+    /// after the prompt came (DEV-2258).
+    #[gpui::test]
+    fn a_session_that_already_waits_shows_its_card_when_opened(cx: &mut TestAppContext) {
+        use crate::session::AttentionKind::{Permission, Question};
+        for (kind, shows) in [(Permission, true), (Question, false)] {
+            let fx = on_screen(cx);
+            fx.update(cx, |state, _w, cx| {
+                state.rich.view = None;
+                state.rich.shows = None;
+                let session = &mut state.projects[0].sessions[0];
+                session.status = SessionStatus::AwaitingInput;
+                session.attention_context = Some(crate::session::AttentionContext {
+                    kind,
+                    tool_name: Some("Bash".into()),
+                    tool_input_summary: None,
+                    message: None,
+                    request: None,
+                    menu: None,
+                    prompt_id: crate::session::next_prompt_id(),
+                });
+                let view = state.ensure_rich_view(cx).unwrap();
+                assert_eq!(view.read(cx).shows_permission_card(), shows, "{kind:?}");
+            });
+        }
+    }
+
     /// The status stays the same, so nothing else would take the card away.
     #[gpui::test]
     fn the_card_goes_when_the_same_wait_is_for_something_else(cx: &mut TestAppContext) {

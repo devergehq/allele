@@ -610,6 +610,8 @@ impl AppState {
         view.update(cx, |view, cx| view.set_files_root(cwd, cx));
         self.rich.view = Some(view);
         self.rich.shows = Some(shows);
+        // It may have asked while another session was on screen (DEV-2258).
+        self.sync_permission_card(active, cx);
         self.rich.view.clone()
     }
 
