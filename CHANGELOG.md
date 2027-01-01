@@ -13,6 +13,12 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+### Added
+- **Open files from a session on another Mac** (DEV-2198). Click a file in its conversation and
+  it comes over, wherever it is on that Mac. Markdown and other text show in the tab, pictures
+  open in your image app, and anything else is shown in Finder. It needs control of that Mac,
+  files go up to 32 MB, and both Macs need this version.
+
 ## [0.33.1] - 2027-01-01
 
 ### Fixed

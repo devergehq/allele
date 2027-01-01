@@ -377,7 +377,7 @@ impl AppState {
 
     /// The clone (or, before provisioning, the source tree) of the session with
     /// this Allele id — the same root the Reader uses for an active session.
-    fn session_workspace_root(&self, session_id: &str) -> Option<PathBuf> {
+    pub(crate) fn session_workspace_root(&self, session_id: &str) -> Option<PathBuf> {
         self.projects.iter().find_map(|p| {
             p.sessions.iter().find(|s| s.id == session_id).map(|s| {
                 s.clone_path
@@ -468,14 +468,14 @@ impl AppState {
 
 /// A picture by its name, and a file. Not SVG: that can hold scripts, and
 /// opens in a browser.
-fn is_picture(path: &Path) -> bool {
+pub(crate) fn is_picture(path: &Path) -> bool {
     let ending = path.extension().and_then(|e| e.to_str()).unwrap_or("");
     let known = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "tiff", "heic"];
     known.iter().any(|k| ending.eq_ignore_ascii_case(k)) && path.is_file()
 }
 
 /// `~/x` as the shell reads it.
-fn with_home(path: PathBuf) -> PathBuf {
+pub(crate) fn with_home(path: PathBuf) -> PathBuf {
     match (path.strip_prefix("~"), dirs::home_dir()) {
         (Ok(rest), Some(home)) => home.join(rest),
         _ => path,

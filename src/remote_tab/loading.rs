@@ -164,6 +164,7 @@ mod tests {
             fresh: true,
             panel: false,
             files: false,
+            fetch: true,
             bytes,
         }
     }

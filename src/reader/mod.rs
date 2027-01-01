@@ -1033,7 +1033,7 @@ fn apply_find_bg(
 }
 
 /// True for files the Reader renders as Markdown by default.
-fn is_markdown(path: &std::path::Path) -> bool {
+pub(crate) fn is_markdown(path: &std::path::Path) -> bool {
     matches!(
         path.extension()
             .and_then(|e| e.to_str())

@@ -148,6 +148,15 @@ fn every_conversation_frame_round_trips_through_json() {
             panel: true,
             bytes: Some(9),
             files: true,
+            fetch: true,
+        },
+        Frame::RequestFile {
+            id: "a".into(),
+            path: "~/loaf.md".into(),
+        },
+        Frame::FileRefused {
+            id: "a".into(),
+            message: "it isn't there".into(),
         },
         Frame::WatchPanel { on: true },
         Frame::ConversationPanel { panel: panel() },
@@ -520,6 +529,7 @@ impl Host {
             "s-1".into(),
             SessionLook {
                 transcript: Some(path.clone()),
+                root: Some(dir.path().into()),
                 agent: AgentKind::Claude,
                 status: status(finished(), None),
             },
@@ -1255,6 +1265,81 @@ fn an_older_hosts_messages_still_read() {
     // A newer one may know more about a panel than this one does.
     let facts: PanelFacts = serde_json::from_str(r#"{"ended":true,"weather":"rain"}"#).unwrap();
     assert!(facts.ended && facts.made.is_none());
+}
+
+impl Watching {
+    /// What comes of asking for `path`.
+    async fn fetched(&self, path: &str) -> std::result::Result<PathBuf, String> {
+        self.until("the offer", |r| r.offers_fetch()).await;
+        self.remote.fetch(path).unwrap();
+        self.came().await
+    }
+
+    async fn came(&self) -> std::result::Result<PathBuf, String> {
+        let came = std::cell::RefCell::new(Vec::new());
+        self.until("the file", |r| {
+            came.borrow_mut().extend(r.take_fetched());
+            !came.borrow().is_empty()
+        })
+        .await;
+        came.into_inner().remove(0).file
+    }
+}
+
+/// DEV-2198: a file the session names arrives whole, also from outside its
+/// folder, and a later one that isn't there says so.
+#[tokio::test]
+async fn a_file_the_session_names_comes_over() {
+    let net = MemNet::new();
+    let host = Host::start(&net);
+    let (_laptop, conn, _control) = host.peer(&net, CONTROL).await;
+    let watching = Watching::start(conn);
+
+    let elsewhere = tempfile::tempdir().unwrap();
+    let report = elsewhere.path().join("report.md");
+    let bytes: Vec<u8> = (0..1_300_000).map(|b| (b % 251) as u8).collect();
+    std::fs::write(&report, &bytes).unwrap();
+    let copy = watching.fetched(report.to_str().unwrap()).await.unwrap();
+    assert_ne!(copy, report, "a copy, not the path on this Mac");
+    assert!(copy.ends_with("report.md"));
+    assert!(std::fs::read(&copy).unwrap() == bytes);
+
+    std::fs::write(host.dir.path().join("loaf.md"), "rye").unwrap();
+    let beside = watching.fetched("loaf.md").await.unwrap();
+    assert_eq!(std::fs::read(&beside).unwrap(), b"rye");
+    for copy in [copy, beside] {
+        std::fs::remove_dir_all(copy.parent().unwrap()).unwrap();
+    }
+
+    let gone = watching.fetched("gone.md").await;
+    assert!(gone.unwrap_err().contains("isn't there"));
+}
+
+#[tokio::test]
+async fn a_file_needs_control() {
+    let net = MemNet::new();
+    let host = Host::start(&net);
+    let (_laptop, conn, _control) = host.peer(&net, VIEW).await;
+    let watching = Watching::start(conn);
+    std::fs::write(host.dir.path().join("loaf.md"), "rye").unwrap();
+    let refused = watching.fetched("loaf.md").await;
+    assert!(refused.unwrap_err().contains("no control"));
+}
+
+/// The link goes while the file is on its way: the wait ends, and says why.
+#[tokio::test]
+async fn a_lost_link_ends_the_wait_for_a_file() {
+    let net = MemNet::new();
+    let host = Host::start(&net);
+    let (_laptop, conn, _control) = host.peer(&net, CONTROL).await;
+    let watching = Watching::start(conn);
+    watching.until("the offer", |r| r.offers_fetch()).await;
+    let large = std::fs::File::create(host.dir.path().join("large.bin")).unwrap();
+    large.set_len(30 * 1024 * 1024).unwrap();
+    watching.remote.fetch("large.bin").unwrap();
+    watching.links.send(None).unwrap();
+    assert!(watching.came().await.unwrap_err().contains("lost"));
+    assert_eq!(watching.remote.fetching(), None);
 }
 
 /// The real viewing side, on a link this test holds.
