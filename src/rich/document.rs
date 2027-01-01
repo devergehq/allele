@@ -92,10 +92,10 @@ pub enum BlockKind {
     /// Injected by the parent when the hook system detects AwaitingInput,
     /// removed when the session transitions out of that state.
     PermissionRequest {
-        tool_name: Option<String>,
+        /// Purpose and risk, assessed once from the tool's input (DEV-34).
+        /// `None` when the tool isn't known.
+        request: Option<PermissionRequest>,
         summary: Option<String>,
-        /// Raw tool input, when known — drives the risk/purpose card (DEV-34).
-        input: Option<serde_json::Value>,
     },
 }
 
@@ -743,18 +743,13 @@ impl RichDocument {
     /// tail of the block list so it's immediately visible.
     pub fn push_permission_request(
         &mut self,
-        tool_name: Option<String>,
+        request: Option<PermissionRequest>,
         summary: Option<String>,
-        input: Option<serde_json::Value>,
     ) -> BlockId {
         self.clear_permission_request();
         let id = self.push_block(Block {
             id: self.next_id,
-            kind: BlockKind::PermissionRequest {
-                tool_name,
-                summary,
-                input,
-            },
+            kind: BlockKind::PermissionRequest { request, summary },
             parent_agent_id: None,
             collapsed: false,
             cached_height: None,
@@ -767,20 +762,12 @@ impl RichDocument {
     /// durable decision log (DEV-34). No-op if there is no active prompt or it
     /// carries no tool name.
     pub fn record_permission_decision(&mut self, action: PermissionAction) {
-        let built = self.permission_block.and_then(|id| {
-            let block = self.block(id)?;
-            if let BlockKind::PermissionRequest {
-                tool_name: Some(name),
-                input,
-                ..
-            } = &block.kind
-            {
-                let value = input.clone().unwrap_or(serde_json::Value::Null);
-                Some((PermissionRequest::from_tool(name, &value), id))
-            } else {
-                None
-            }
-        });
+        let built = self
+            .permission_block
+            .and_then(|id| match &self.block(id)?.kind {
+                BlockKind::PermissionRequest { request, .. } => Some((request.clone()?, id)),
+                _ => None,
+            });
         if let Some((request, id)) = built {
             self.decisions.record(request, action, id);
         }
@@ -1442,9 +1429,11 @@ mod permission_wiring_tests {
     fn permission_decision_recorded_with_assessed_risk() {
         let mut doc = RichDocument::new();
         doc.push_permission_request(
-            Some("Bash".into()),
+            Some(PermissionRequest::from_tool(
+                "Bash",
+                &serde_json::json!({ "command": "rm -rf build" }),
+            )),
             Some("rm -rf build".into()),
-            Some(serde_json::json!({ "command": "rm -rf build" })),
         );
         doc.record_permission_decision(PermissionAction::Allow);
 
@@ -1472,9 +1461,11 @@ mod permission_wiring_tests {
         for action in [PermissionAction::Reject, PermissionAction::OpenTerminal] {
             let mut doc = RichDocument::new();
             doc.push_permission_request(
-                Some("Write".into()),
+                Some(PermissionRequest::from_tool(
+                    "Write",
+                    &serde_json::json!({ "file_path": "/etc/hosts" }),
+                )),
                 Some("/etc/hosts".into()),
-                Some(serde_json::json!({ "file_path": "/etc/hosts" })),
             );
             doc.record_permission_decision(action);
             let log = doc.decision_log();

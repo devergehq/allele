@@ -5,6 +5,7 @@
 //! See ARCHITECTURE.md §2 for the distinction between this module and
 //! src/hooks/mod.rs.
 
+use crate::rich::permissions::PermissionRequest;
 use std::path::PathBuf;
 
 use gpui::*;
@@ -285,15 +286,15 @@ impl AppState {
             let (tool_name, tool_summary, request, menu) = if let Some(name) = inline_tool {
                 let input = event.payload.as_ref().and_then(|p| p.tool_input.as_ref());
                 let summary = summarise_tool_input(&name, input);
-                let request =
-                    input.map(|i| crate::rich::permissions::PermissionRequest::from_tool(&name, i));
+                let request = input.map(|i| PermissionRequest::from_tool(&name, i));
                 let menu = input.and_then(|i| menu(&name, i));
                 (Some(name), summary, request, menu)
             } else if let Some(ctx) = session.last_pre_tool_use.take() {
                 let summary = summarise_tool_input(&ctx.tool_name, ctx.tool_input.as_ref());
-                let request = ctx.tool_input.as_ref().map(|i| {
-                    crate::rich::permissions::PermissionRequest::from_tool(&ctx.tool_name, i)
-                });
+                let request = ctx
+                    .tool_input
+                    .as_ref()
+                    .map(|i| PermissionRequest::from_tool(&ctx.tool_name, i));
                 let input = ctx.tool_input.as_ref();
                 let menu = input.and_then(|i| menu(&ctx.tool_name, i));
                 (Some(ctx.tool_name), summary, request, menu)
@@ -501,17 +502,18 @@ impl AppState {
             .projects
             .get(cursor.project_idx)
             .and_then(|p| p.sessions.get(cursor.session_idx));
-        let prompt = session.and_then(|s| Some((s, s.permission_prompt()?)));
-        // Raw tool input drives the risk/purpose card (DEV-34).
-        let card = prompt.map(|(s, ctx)| {
-            let used = s.last_pre_tool_use.as_ref();
-            let input = used.and_then(|p| p.tool_input.clone());
-            (ctx.tool_name.clone(), ctx.tool_input_summary.clone(), input)
+        let prompt = session.and_then(|s| s.permission_prompt());
+        // The tool's input is gone from the session by now, so the risk is the
+        // one assessed when the prompt came (DEV-2257).
+        let card = prompt.map(|ctx| {
+            let request = ctx.request.clone().or_else(|| {
+                let tool = ctx.tool_name.as_deref()?;
+                Some(PermissionRequest::from_tool(tool, &serde_json::Value::Null))
+            });
+            (request, ctx.tool_input_summary.clone())
         });
         view.update(cx, |rv, cx| match card {
-            Some((tool_name, summary, input)) => {
-                rv.push_permission_request(tool_name, summary, input, cx);
-            }
+            Some((request, summary)) => rv.push_permission_request(request, summary, cx),
             None => rv.clear_permission_request(cx),
         });
     }
@@ -1002,6 +1004,39 @@ mod permission_card_tests {
         assert!(again, "the next prompt has a card of its own");
     }
 
+    #[gpui::test]
+    fn the_card_shows_the_risk_of_the_whole_command(cx: &mut TestAppContext) {
+        let fx = on_screen(cx);
+        let event = |kind: &str, payload| HookEvent {
+            session_id: "a".into(),
+            kind: kind.into(),
+            cwd: None,
+            payload: Some(payload),
+        };
+        let tool = HookPayload {
+            message: None,
+            tool_name: Some("Bash".into()),
+            tool_input: Some(json!({"command": "rm -rf build/", "description": "Tidy up"})),
+            by_subagent: false,
+            context_window: None,
+        };
+        let asks = HookPayload {
+            message: Some(NEEDS.into()),
+            tool_name: None,
+            tool_input: None,
+            by_subagent: false,
+            context_window: None,
+        };
+        fx.update(cx, |state, _w, cx| {
+            state.apply_hook_event(event("pre_tool_use", tool), cx);
+            state.apply_hook_event(event("notification", asks), cx);
+            let view = state.rich_view_at(AT).unwrap();
+            let request = view.read(cx).carded_request().unwrap();
+            assert_eq!(request.risk, crate::rich::permissions::RiskLevel::High);
+            assert_eq!(request.target.as_deref(), Some("rm -rf build/"));
+        });
+    }
+
     /// Claude Code fires no hook after a denial, so nothing later would take
     /// the card away (DEV-2255).
     #[gpui::test]
@@ -1033,7 +1068,7 @@ mod permission_card_tests {
         let fx = on_screen(cx);
         fx.update(cx, |state, _w, cx| {
             let view = state.rich_view_at(AT).unwrap();
-            view.update(cx, |v, cx| v.push_permission_request(None, None, None, cx));
+            view.update(cx, |v, cx| v.push_permission_request(None, None, cx));
             state.projects[0].sessions[0].status = SessionStatus::AwaitingInput;
         });
         let idle = "Claude is waiting for your input";

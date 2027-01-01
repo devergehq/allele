@@ -240,14 +240,10 @@ impl Conversation {
     /// Show the permission `from` was asking for, if any: it comes from the
     /// running session, not from the transcript.
     pub(super) fn take_permission_from(&mut self, from: &mut Conversation) {
-        if let Some(BlockKind::PermissionRequest {
-            tool_name,
-            summary,
-            input,
-        }) = from.document.take_permission_request()
+        if let Some(BlockKind::PermissionRequest { request, summary }) =
+            from.document.take_permission_request()
         {
-            self.document
-                .push_permission_request(tool_name, summary, input);
+            self.document.push_permission_request(request, summary);
         }
     }
 
