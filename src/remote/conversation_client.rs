@@ -22,6 +22,7 @@
 //! Dropping a [`RemoteConversation`] closes the stream. It never touches the
 //! session.
 
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -32,6 +33,7 @@ use tokio::time::{sleep, timeout};
 use super::conversation::{
     AnswerOutcome, ConversationStatus, Feed, PanelAnswer, PanelFacts, ViewerTranscript,
 };
+use super::fetch::{Arriving, Fetched};
 use super::files::Outgoing;
 use super::follow::ScreenLink;
 use super::screen::AbortOnDrop;
@@ -82,6 +84,19 @@ impl Shared {
         }
         self.phase = Some(phase);
     }
+
+    /// The file asked for is here, or won't be.
+    fn end_fetch(&mut self, file: std::result::Result<PathBuf, String>) {
+        if let Some(arriving) = self.arriving.take() {
+            let asked = arriving.asked.clone();
+            self.fetched.push(Fetched { asked, file });
+        }
+    }
+
+    /// Whether `id` is the file asked for last. Another's is out of date.
+    fn awaits(&self, id: &str) -> bool {
+        self.arriving.as_ref().is_some_and(|a| a.id == id)
+    }
 }
 
 /// How much of the transcript has arrived.
@@ -108,6 +123,11 @@ struct Shared {
     panel_offered: bool,
     /// The host takes files with a prompt (DEV-2018).
     files_offered: bool,
+    /// The host sends files that the session names (DEV-2198).
+    fetch_offered: bool,
+    /// The one asked for now, and those that came or didn't, not yet taken.
+    arriving: Option<Arriving>,
+    fetched: Vec<Fetched>,
     /// How many streams there have been.
     streams: u64,
     /// The panel is on screen here.
@@ -220,6 +240,41 @@ impl RemoteConversation {
     /// Whether the host takes files with a prompt.
     pub fn offers_files(&self) -> bool {
         self.lock().files_offered
+    }
+
+    /// Whether the host sends files that the session names.
+    pub fn offers_fetch(&self) -> bool {
+        self.lock().fetch_offered
+    }
+
+    /// Ask for the file the conversation calls `path`, in place of any asked
+    /// for before. It arrives through [`Self::take_fetched`]. `Err` when
+    /// nothing left this Mac.
+    pub fn fetch(&self, path: &str) -> Result<()> {
+        if !self.offers_fetch() {
+            let old = "the other Mac's Allele can't send files yet; update it first";
+            return Err(AlleleError::Remote(old.into()));
+        }
+        fits(path)?;
+        let arriving = Arriving::new(path);
+        let (id, path) = (arriving.id.clone(), path.to_string());
+        // First, so that the answer finds it.
+        self.lock().arriving = Some(arriving);
+        let asked = self.send(Frame::RequestFile { id, path });
+        if asked.is_err() {
+            self.lock().arriving = None;
+        }
+        asked
+    }
+
+    /// The path of the file on its way here.
+    pub fn fetching(&self) -> Option<String> {
+        self.lock().arriving.as_ref().map(|a| a.asked.clone())
+    }
+
+    /// The files that came, and why others didn't, since the last call.
+    pub fn take_fetched(&self) -> Vec<Fetched> {
+        std::mem::take(&mut self.lock().fetched)
     }
 
     /// Which stream this is. A prompt sent on an earlier one gets no answer.
@@ -396,7 +451,10 @@ async fn run(
             continue;
         };
         let ended = watch_once(&link, &session_id, &shared, &ticks, &mut links).await;
-        shared.lock().unwrap_or_else(PoisonError::into_inner).outbox = None;
+        update(&shared, &ticks, |s| {
+            s.outbox = None;
+            s.end_fetch(Err("the link to it was lost".into()));
+        });
         match ended {
             Ended::LinkChanged => {}
             Ended::Host(phase) => {
@@ -534,6 +592,7 @@ fn apply(frame: Frame, shared: &Mutex<Shared>, ticks: &watch::Sender<u64>) -> Op
             panel,
             bytes,
             files,
+            fetch,
         } => update(shared, ticks, |s| {
             let feed = s.transcript.open(&transcript, started_at_ms, fresh);
             s.received.of = bytes;
@@ -544,6 +603,7 @@ fn apply(frame: Frame, shared: &Mutex<Shared>, ticks: &watch::Sender<u64>) -> Op
             s.enter(ConversationPhase::Live);
             s.panel_offered = panel;
             s.files_offered = files;
+            s.fetch_offered = fetch;
             s.streams += 1;
             if !panel {
                 s.panel = None;
@@ -579,6 +639,19 @@ fn apply(frame: Frame, shared: &Mutex<Shared>, ticks: &watch::Sender<u64>) -> Op
         Frame::PanelAnswered { outcome } => {
             update(shared, ticks, |s| s.panel_answers.push(outcome))
         }
+        Frame::FilePiece { piece } => update(shared, ticks, |s| {
+            let arriving = s.arriving.as_mut().filter(|a| a.id == piece.id);
+            match arriving.map(|a| a.take(&piece)) {
+                Some(Ok(Some(path))) => s.end_fetch(Ok(path)),
+                Some(Err(why)) => s.end_fetch(Err(why)),
+                Some(Ok(None)) | None => {}
+            }
+        }),
+        Frame::FileRefused { id, message } => update(shared, ticks, |s| {
+            if s.awaits(&id) {
+                s.end_fetch(Err(message));
+            }
+        }),
         Frame::PromptSent { result } => update(shared, ticks, |s| s.prompts.push(result)),
         Frame::ConversationRefused { message, .. } => {
             return Some(Ended::Host(ConversationPhase::Unavailable(message)))

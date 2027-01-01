@@ -792,6 +792,7 @@ impl Watch {
             panel: true,
             bytes: reader.as_ref().and_then(HostTranscript::bytes),
             files: true,
+            fetch: true,
         };
         write_frame(&mut send, &open).await.ok()?;
         let mut status = look.status;
@@ -829,6 +830,7 @@ impl Watch {
                     Frame::AnswerPermission { .. }
                         | Frame::SendPrompt { .. }
                         | Frame::SendFile { .. }
+                        | Frame::RequestFile { .. }
                         | Frame::WatchPanel { .. }
                         | Frame::AnswerPanel { .. }
                 ) && requests_tx.send(frame).await.is_err()
@@ -842,6 +844,14 @@ impl Watch {
         let (sent_tx, mut sent) = mpsc::channel::<Response>(1);
         let mut prompting: Option<AbortOnDrop> = None;
         let mut inbox = Inbox::new(&self.session_id);
+        // A file the client asked for, by the id it gave, read in a task of
+        // its own. One piece waits here at most.
+        let (pieces_tx, mut pieces) = mpsc::channel::<Frame>(1);
+        let mut fetching: Option<(String, AbortOnDrop)> = None;
+        let no_file = |id| Frame::FileRefused {
+            id,
+            message: "this Mac has no control of its sessions".into(),
+        };
 
         let mut tick = interval(LINE_POLL);
         tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -877,6 +887,15 @@ impl Watch {
                             prompting = Some(self.prompt(message, sent_tx.clone()));
                         }
                     }
+                    Frame::RequestFile { id, path: _ } if !self.permitted(Need::Control) => {
+                        write_frame(&mut send, &no_file(id)).await.ok()?;
+                    }
+                    Frame::RequestFile { id, path } => {
+                        tracing::info!("remote: {} opens {path}", self.peer.short());
+                        let (root, out) = (look.root.clone(), pieces_tx.clone());
+                        let task = super::fetch::answer(id.clone(), path, root, out);
+                        fetching = Some((id, AbortOnDrop(tokio::spawn(task))));
+                    }
                     Frame::WatchPanel { on } => {
                         panel_on = on;
                         // Sent whole when it comes back on screen.
@@ -890,6 +909,13 @@ impl Watch {
                     }
                     _ => {}
                 },
+                Some(piece) = pieces.recv() => {
+                    if self.permitted(Need::Control) {
+                        write_frame(&mut send, &piece).await.ok()?;
+                    } else if let Some((id, _)) = fetching.take() {
+                        write_frame(&mut send, &no_file(id)).await.ok()?;
+                    }
+                }
                 Some(result) = sent.recv() => {
                     write_frame(&mut send, &Frame::PromptSent { result }).await.ok()?;
                     polls = STATUS_EVERY - 1;

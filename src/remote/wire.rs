@@ -64,6 +64,8 @@
 //!     host → client  permission_answered { prompt_id, outcome }
 //!     client → host  send_prompt { text }                     needs control
 //!     host → client  prompt_sent { result: <dispatch Response> }
+//!     client → host  request_file { id, path }   needs control; only if offered
+//!     host → client  file_piece { piece } | file_refused { id, message }
 //!     client → host  watch_panel { on }          only if conversation_open had `panel`
 //!     host → client  conversation_panel { panel }     while watched, on change
 //!     client → host  answer_panel { answer }                  needs control
@@ -297,6 +299,10 @@ pub enum Frame {
         /// This host takes files with a prompt, and understands `send_file`.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         files: bool,
+        /// This host sends files the session names, and understands
+        /// `request_file`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        fetch: bool,
     },
     /// Host → client: what the session is doing and wants, on open and
     /// whenever it changes.
@@ -344,6 +350,14 @@ pub enum Frame {
     /// prompt. Needs `control`, read for every piece. Only to a host that
     /// offered it. Whatever is wrong with it is in the prompt's answer.
     SendFile { piece: super::files::Piece },
+    /// Client → host, on a conversation stream: send the file that the
+    /// conversation calls `path` (DEV-2198). Needs `control`, read for every
+    /// piece. Only to a host that offered it. A new one ends the one before.
+    RequestFile { id: String, path: String },
+    /// Host → client: a piece of that file.
+    FilePiece { piece: super::files::Piece },
+    /// Host → client: why that file, or the rest of it, isn't coming.
+    FileRefused { id: String, message: String },
     /// Host → client: how the prompt went — `prompted` once the session has
     /// visibly started on it or queued it, or an error saying why nothing was sent.
     PromptSent { result: Response },

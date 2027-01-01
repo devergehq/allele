@@ -30,11 +30,12 @@ pub struct SentFile {
     pub number: Option<u32>,
 }
 
-/// A piece of a file on its way to the host.
+/// A piece of a file on its way to the host, or from it (`fetch`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Piece {
     pub id: String,
-    /// What the file is called on the viewing Mac. Only its extension is used.
+    /// What the file is called on the Mac it comes from. A host uses only its
+    /// extension.
     pub name: String,
     /// In base64.
     pub data: String,
@@ -63,38 +64,51 @@ where
     let mut sent = Vec::new();
     for outgoing in files {
         let id = uuid::Uuid::new_v4().to_string();
-        let name = file_name(&outgoing.path);
-        let failed = |e: std::io::Error| Some(format!("could not read {name}: {e}"));
-        let mut file = std::fs::File::open(&outgoing.path).map_err(failed)?;
-        loop {
-            let read = tokio::task::spawn_blocking(move || {
-                let mut piece = Vec::with_capacity(PIECE_BYTES);
-                let read = (&mut file).take(PIECE_BYTES as u64).read_to_end(&mut piece);
-                (file, read.map(|_| piece))
-            });
-            let (rest, piece) = read.await.map_err(|e| Some(e.to_string()))?;
-            file = rest;
-            let piece = piece.map_err(failed)?;
-            let last = piece.len() < PIECE_BYTES;
-            let piece = Piece {
-                id: id.clone(),
-                name: name.clone(),
-                data: STANDARD.encode(piece),
-                last,
-            };
-            if !send(Frame::SendFile { piece }).await {
-                return Err(None);
-            }
-            if last {
-                break;
-            }
-        }
+        send_pieces(&outgoing.path, &id, |piece| send(Frame::SendFile { piece })).await?;
         sent.push(SentFile {
             id,
             number: outgoing.number,
         });
     }
     Ok(sent)
+}
+
+/// Send the file at `path` a piece at a time through `send`, as [`send_all`].
+pub(super) async fn send_pieces<F, Fut>(
+    path: &Path,
+    id: &str,
+    mut send: F,
+) -> Result<(), Option<String>>
+where
+    F: FnMut(Piece) -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    let name = file_name(path);
+    let failed = |e: std::io::Error| Some(format!("could not read {name}: {e}"));
+    let mut file = std::fs::File::open(path).map_err(failed)?;
+    loop {
+        let read = tokio::task::spawn_blocking(move || {
+            let mut piece = Vec::with_capacity(PIECE_BYTES);
+            let read = (&mut file).take(PIECE_BYTES as u64).read_to_end(&mut piece);
+            (file, read.map(|_| piece))
+        });
+        let (rest, piece) = read.await.map_err(|e| Some(e.to_string()))?;
+        file = rest;
+        let piece = piece.map_err(failed)?;
+        let last = piece.len() < PIECE_BYTES;
+        let piece = Piece {
+            id: id.to_string(),
+            name: name.clone(),
+            data: STANDARD.encode(piece),
+            last,
+        };
+        if !send(piece).await {
+            return Err(None);
+        }
+        if last {
+            return Ok(());
+        }
+    }
 }
 
 fn file_name(path: &Path) -> String {

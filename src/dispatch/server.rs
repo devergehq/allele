@@ -148,6 +148,8 @@ pub struct SessionLook {
     /// Claude Code's transcript for it, `<session>.jsonl`. `None` when it
     /// has none to read (no home directory).
     pub transcript: Option<PathBuf>,
+    /// The folder it works in, which paths in the conversation start from.
+    pub root: Option<PathBuf>,
     pub agent: AgentKind,
     pub status: ConversationStatus,
 }

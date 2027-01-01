@@ -159,6 +159,7 @@ impl AppState {
         }
         Some(SessionLook {
             transcript,
+            root: self.session_workspace_root(session_id),
             agent,
             status: ConversationStatus { facts, prompt_id },
         })

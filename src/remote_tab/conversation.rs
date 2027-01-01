@@ -214,6 +214,10 @@ pub struct ConversationPane {
     pub(super) draft: Draft,
     /// A prompt on its way, put back if it does not go.
     sending: Option<Sending>,
+    /// The file a click asked for, and the one on screen.
+    pub(super) wanted: Option<super::file::Wanted>,
+    pub(super) file: Option<super::file::OpenFile>,
+    pub(super) _reading: Task<()>,
     notice: Option<(SharedString, Instant)>,
     _redraw: Task<()>,
     _clock: Task<()>,
@@ -324,6 +328,9 @@ impl ConversationPane {
             panel_widest: 0.0,
             draft: Draft::default(),
             sending: None,
+            wanted: None,
+            file: None,
+            _reading: Task::ready(()),
             notice: None,
             _redraw: redraw,
             _clock: clock,
@@ -356,13 +363,7 @@ impl ConversationPane {
                     }
                     _ => return,
                 };
-                if url.starts_with("https://") || url.starts_with("http://") {
-                    cx.open_url(url);
-                } else {
-                    // The same path here could be another file (DEV-1942).
-                    let text = format!("{url} is on {}, so it can't open here.", this.host_name);
-                    this.show_notice(text, cx);
-                }
+                this.open_link(url, None, cx);
             },
         )
         .detach();
@@ -438,6 +439,7 @@ impl ConversationPane {
                 self.show_notice(format!("{} {complaint}.", self.host_name), cx);
             }
         }
+        self.take_files(cx);
         for result in self.conversation.take_prompt_results() {
             let sent = self.sending.take();
             if let Some(complaint) = prompt_complaint(&self.host_name, &result) {
@@ -872,6 +874,20 @@ impl Render for ConversationPane {
                 .child(loading::rest_message(&self.conversation.received()))
         });
 
+        let fetching = self.conversation.fetching().map(|path| {
+            div()
+                .flex_shrink_0()
+                .px(px(12.0))
+                .py(px(4.0))
+                .text_size(px(12.0))
+                .text_color(theme().text_dim)
+                .child(format!("Getting {path} from {}…", self.host_name))
+        });
+        let shown = match self.render_file(font_size, cx) {
+            Some(file) => file,
+            None => self.rich.clone().into_any_element(),
+        };
+
         let conversation = div()
             .flex_1()
             .min_w_0()
@@ -888,13 +904,7 @@ impl Render for ConversationPane {
                         .child(framed(font_size, top)),
                 )
             })
-            .child(
-                div()
-                    .flex_1()
-                    .min_h(px(0.0))
-                    .overflow_hidden()
-                    .child(self.rich.clone()),
-            )
+            .child(div().flex_1().min_h(px(0.0)).overflow_hidden().child(shown))
             .when(has_bottom, |d| {
                 d.child(
                     div()
@@ -917,6 +927,7 @@ impl Render for ConversationPane {
             .bg(theme().bg_base)
             .children(self.render_banner(cx))
             .children(rest)
+            .children(fetching)
             .children(notice)
             .child(
                 div()

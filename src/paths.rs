@@ -355,6 +355,11 @@ pub fn pictures_dir() -> Option<PathBuf> {
     allele_dir().map(|d| d.join("pictures"))
 }
 
+/// Copies of files that were opened from sessions on other Macs.
+pub fn fetched_dir() -> Option<PathBuf> {
+    allele_dir().map(|d| d.join("from-other-macs"))
+}
+
 pub fn sync_ledger_file() -> Option<PathBuf> {
     allele_dir().map(|d| d.join("sync-ledger.json"))
 }
@@ -436,6 +441,7 @@ mod tests {
             ("debug_dir", debug_dir()),
             ("attachments_dir", attachments_dir()),
             ("pictures_dir", pictures_dir()),
+            ("fetched_dir", fetched_dir()),
             ("sync_ledger_file", sync_ledger_file()),
             ("base_infra_dir", base_infra_dir()),
             ("project_scripts_dir", project_scripts_dir("demo")),
