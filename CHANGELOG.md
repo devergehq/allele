@@ -14,6 +14,10 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 Changes on `master` awaiting the next tagged release.
 
 ### Fixed
+- **Long prompts reach a session on another Mac** (DEV-2263). The message box refused anything
+  over 4,000 characters, a limit meant for agents. It is gone for both: a prompt is now only
+  refused above 200,000 characters, which is what one message between two Macs can carry. The
+  Mac that runs the session needs this version.
 - **A session that already waits for permission shows its card when you open it** (DEV-2258).
   The card only came if the session was on screen when Claude asked.
 - **The permission card goes away when you answer it** (DEV-2255). After Allow or Reject in the

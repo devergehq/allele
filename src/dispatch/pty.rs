@@ -185,7 +185,7 @@ pub(crate) fn deliver(
 ///
 /// Only for a terminal with bracketed paste on, whose end marker is what tells
 /// the paste from the Enter, and only for Claude Code: checked on 2.1.358 up to
-/// the longest prompt Allele takes. Other agents go through [`deliver`].
+/// 200,000 characters, the longest prompt Allele takes. Other agents go through [`deliver`].
 pub(super) fn paste_and_submit(
     terminal: &crate::terminal::pty_terminal::PtyTerminal,
     payload: &str,

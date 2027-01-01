@@ -317,10 +317,8 @@ pub(crate) fn tool_definitions() -> Value {
                     "session_id": { "type": "string", "description": "The allele session id." },
                     "prompt": {
                         "type": "string",
-                        "description": "What to type. 1 to 3,700 characters, no control \
-                                        characters but newline and tab, not starting with \
-                                        /, ! or #. Point at an artifact rather than pasting \
-                                        a long brief.",
+                        "description": "What to type. No control characters but newline \
+                                        and tab, not starting with /, ! or #.",
                     },
                 },
                 "required": ["session_id", "prompt"],
@@ -856,12 +854,6 @@ mod tests {
         let says = tool["description"].as_str().expect("description");
         assert!(says.contains("whoever started it"));
         assert!(!says.contains("not_dispatched"));
-        // The limit an agent reads is the one that is enforced.
-        assert_eq!(PROMPT_MAX_CHARS, 3_700);
-        assert!(tool["inputSchema"]["properties"]["prompt"]["description"]
-            .as_str()
-            .expect("description")
-            .contains("3,700"));
     }
 
     /// Every advertised tool must map to a control-socket op — an MCP client
