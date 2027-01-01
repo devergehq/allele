@@ -210,6 +210,7 @@ impl RemoteConversation {
     /// the session is free to take one; its answer arrives through
     /// [`Self::take_prompt_results`]. `Err` when nothing left this Mac.
     pub fn send_prompt(&self, text: &str) -> Result<()> {
+        fits(text)?;
         self.send(Frame::SendPrompt {
             text: text.to_string(),
             files: Vec::new(),
@@ -228,6 +229,7 @@ impl RemoteConversation {
 
     /// Like [`Self::send_prompt`], with `files`, which go first.
     pub fn send_with_files(&self, text: String, files: Vec<Outgoing>) -> Result<()> {
+        fits(&text)?;
         if !self.lock().files_offered {
             let old = "the other Mac's Allele can't take files yet; update it first";
             return Err(AlleleError::Remote(old.into()));
@@ -346,6 +348,14 @@ impl RemoteConversation {
 
 fn tick(ticks: &watch::Sender<u64>) {
     ticks.send_modify(|n| *n = n.wrapping_add(1));
+}
+
+/// A message too large for the link would end it, so it is refused here.
+fn fits(text: &str) -> Result<()> {
+    match crate::dispatch::manage::too_long(text, allele_contract::PROMPT_MAX_CHARS) {
+        Some(why) => Err(AlleleError::Remote(why)),
+        None => Ok(()),
+    }
 }
 
 fn update(shared: &Mutex<Shared>, ticks: &watch::Sender<u64>, f: impl FnOnce(&mut Shared)) {

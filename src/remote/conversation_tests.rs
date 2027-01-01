@@ -994,6 +994,28 @@ async fn a_prompt_with_control_arrives_once() {
     );
 }
 
+/// DEV-2263: the longest prompt Allele takes fits the link, also when every
+/// character is as large as one gets. One longer never leaves this Mac.
+#[tokio::test]
+async fn the_longest_prompt_arrives_whole() {
+    let net = MemNet::new();
+    let host = Host::start(&net);
+    let (_laptop, conn, _control) = host.peer(&net, CONTROL).await;
+    let watching = Watching::start(conn);
+    watching.until("a status", |r| r.status().is_some()).await;
+
+    let longest = "🍞".repeat(allele_contract::PROMPT_MAX_CHARS);
+    let refused = watching.remote.send_prompt(&format!("{longest}🍞"));
+    assert!(refused.is_err(), "too large for the link");
+    watching.remote.send_prompt(&longest).unwrap();
+    watching
+        .until("its answer", |r| !r.take_prompt_results().is_empty())
+        .await;
+    let asked = host.sessions.prompted.lock().unwrap().clone();
+    assert_eq!(asked.len(), 1);
+    assert!(asked[0].1 == longest, "it arrived whole");
+}
+
 /// The real viewing side sends a file with a prompt, and what is asked of the
 /// session names a copy of it.
 #[tokio::test]

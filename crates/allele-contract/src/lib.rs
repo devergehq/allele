@@ -91,9 +91,12 @@ pub struct SessionsPrompt {
 }
 
 /// The longest `sessions_prompt.prompt` Allele accepts, in characters.
-/// Longer is refused with [`ErrorCode::BadRequest`]: point at an artifact
-/// instead of pasting it.
-pub const PROMPT_MAX_CHARS: usize = 4_000;
+/// Longer is refused with [`ErrorCode::BadRequest`].
+///
+/// Not a view on how long a prompt should be: it is what always fits in one
+/// message between two paired Macs (1 MiB, at most 4 bytes a character), with
+/// room to spare. It was 4,000 until DEV-2263.
+pub const PROMPT_MAX_CHARS: usize = 200_000;
 
 /// `{"op":"hello", ...}`: the first line of an `ext/1` connection.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]

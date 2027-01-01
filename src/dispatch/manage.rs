@@ -190,6 +190,14 @@ pub(crate) fn spawn_prompt(
     .detach();
 }
 
+/// Why a prompt is too long to carry, or `None` when it is not.
+pub(crate) fn too_long(prompt: &str, max_chars: usize) -> Option<String> {
+    let chars = prompt.chars().count();
+    (chars > max_chars).then(|| {
+        format!("prompt is {chars} characters; Allele can carry {max_chars} in one message")
+    })
+}
+
 /// What is wrong with a prompt before any session is looked at.
 ///
 /// Control characters other than newline and tab are refused: inside a
@@ -209,11 +217,8 @@ pub(crate) fn check_prompt(prompt: &str, max_chars: usize) -> Result<(), Respons
     if text.trim_end().is_empty() {
         return refuse("prompt is empty".to_string());
     }
-    let chars = prompt.chars().count();
-    if chars > max_chars {
-        return refuse(format!(
-            "prompt is {chars} characters; the limit is {max_chars}. Point at an artifact instead"
-        ));
+    if let Some(message) = too_long(prompt, max_chars) {
+        return refuse(message);
     }
     if let Some(c) = prompt
         .chars()
@@ -1239,13 +1244,14 @@ mod tests {
         assert_eq!(code(check("")), Some(ErrorCode::BadRequest));
         assert_eq!(code(check(" \n\t")), Some(ErrorCode::BadRequest));
         let max = allele_contract::PROMPT_MAX_CHARS;
-        // Characters, not bytes: 4,000 two-byte characters is within the limit.
+        // Characters, not bytes: two-byte characters count once.
         assert_eq!(code(check(&"é".repeat(max))), None);
         assert_eq!(
             code(check(&"a".repeat(max + 1))),
             Some(ErrorCode::BadRequest)
         );
-        assert_eq!(max, 4_000);
+        // DEV-2263: a person's long prompt was refused at 4,000.
+        assert_eq!(code(check(&"a".repeat(5_844))), None);
     }
 
     /// F4: ESC, arrows, `\r` and Ctrl-C would be keystrokes in a menu.
