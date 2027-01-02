@@ -13,6 +13,8 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+## [0.35.0] - 2027-01-02
+
 ### Changed
 - **A session's message to another session is queued while that one works** (DEV-2335), on
   this Mac and on a paired one, as your own messages are. It used to be refused until the turn
@@ -1241,7 +1243,8 @@ merge batch. Core proof-of-concept complete and runnable.
   browser with merge/delete actions.
 - Per-session drawer terminal panel and auto-naming of sessions from the first prompt.
 
-[Unreleased]: https://github.com/devergehq/allele/compare/v0.34.0...HEAD
+[Unreleased]: https://github.com/devergehq/allele/compare/v0.35.0...HEAD
+[0.35.0]: https://github.com/devergehq/allele/compare/v0.34.0...v0.35.0
 [0.34.0]: https://github.com/devergehq/allele/compare/v0.33.1...v0.34.0
 [0.33.1]: https://github.com/devergehq/allele/compare/v0.33.0...v0.33.1
 [0.33.0]: https://github.com/devergehq/allele/compare/v0.32.0...v0.33.0
