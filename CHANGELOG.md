@@ -13,6 +13,11 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+### Fixed
+- **Sessions get a real name when you paste the first message** (DEV-1783). They were called
+  things like "Pasted Content Bd34 Quick". Questions and dictated notes now get a name too, not
+  only coding tasks.
+
 ## [0.34.0] - 2027-01-01
 
 ### Added
