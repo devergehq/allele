@@ -325,10 +325,10 @@ fn newly_missing_box(state: &AppState, session: &Session, terminal: Terminal) ->
 ///
 /// A person's own draft is told by [`unsent_or_menu`] (DEV-1805).
 ///
-/// `may_queue` is for a person's own message (DEV-2016): Claude Code keeps what
+/// `may_queue` is what [`may_queue`] says of the sender: Claude Code keeps what
 /// is typed while it works and takes it when it can, so there it may go in.
-/// An agent's prompt still waits for the turn to end. Everything else is
-/// checked the same: a permission prompt, a menu or a draft refuses both.
+/// Everything else is checked the same: a permission prompt, a menu or a draft
+/// refuses every sender.
 ///
 /// **`session_busy` means it will clear by itself; `session_awaiting_person`
 /// means it will not.** An unheard session and unsent text are both "busy"
@@ -616,6 +616,20 @@ fn landed(before: Seen, after: Seen) -> bool {
         }
 }
 
+/// Whether a message from `from` may go to a session that is working, for
+/// Claude Code to queue: a person's (DEV-2016), and another session's, on this
+/// Mac or a paired one (DEV-2335).
+///
+/// Programs on the socket, the Floor among them, are promised `session_busy`
+/// by the contract and try again themselves. Allele's own carry-on counts on
+/// the refusal: a session at work needs no telling.
+fn may_queue(from: &Sender) -> bool {
+    match from {
+        Sender::You | Sender::Session(_) => true,
+        Sender::Floor | Sender::Allele | Sender::Program(_) | Sender::ClaudeCode => false,
+    }
+}
+
 pub(crate) async fn prompt_session(
     session_id: String,
     prompt: String,
@@ -642,8 +656,8 @@ pub(crate) async fn prompt_session(
         if let Some(line) = missing_box(session, terminal) {
             tracing::warn!("{line}");
         }
-        let may_queue = from == Sender::You;
-        gate(session, terminal, last_typed, may_queue, SystemTime::now())?;
+        let now = SystemTime::now();
+        gate(session, terminal, last_typed, may_queue(&from), now)?;
         let before = Seen::of(session);
         let name = session.label.clone();
         // Where Claude Code writes that it queued the text.
@@ -769,7 +783,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_persons_own_message_may_join_a_working_session() {
+    fn a_message_that_may_queue_joins_a_working_session() {
         let ask = |s: &Session, terminal, may_queue| {
             code(super::gate(s, terminal, None, may_queue, SystemTime::now()))
         };
@@ -798,6 +812,26 @@ mod tests {
             let waiting = waiting_on(Some(tool), AttentionKind::Permission);
             let answer = ask(&waiting, READY, true);
             assert_eq!(answer, Some(ErrorCode::SessionAwaitingPerson), "{tool}");
+        }
+    }
+
+    #[test]
+    fn people_and_sessions_queue_and_programs_do_not() {
+        for from in [
+            Sender::You,
+            Sender::Session(None),
+            Sender::Session(Some("Lead (Studio)".into())),
+        ] {
+            assert!(super::may_queue(&from), "{from:?}");
+        }
+        for from in [
+            Sender::Floor,
+            Sender::Allele,
+            Sender::ClaudeCode,
+            Sender::Program(None),
+            Sender::Program(Some("desk".into())),
+        ] {
+            assert!(!super::may_queue(&from), "{from:?}");
         }
     }
 
@@ -1548,7 +1582,7 @@ mod prompt_tests {
     /// DEV-2016. Claude Code writes down what it queued, and that is what
     /// counts: the session itself does not move.
     #[gpui::test]
-    fn a_persons_messages_queue_up_while_it_works(cx: &mut TestAppContext) {
+    fn messages_from_a_person_and_a_session_queue_up_while_it_works(cx: &mut TestAppContext) {
         let rig = Rig::new("prompt-queue", cx);
         let home = tempfile::tempdir().expect("a folder");
         crate::transcript::HOME.with(|h| h.replace(Some(home.path().into())));
@@ -1567,14 +1601,15 @@ mod prompt_tests {
         // The same words from before are no proof.
         std::fs::write(&transcript, line("the build is green")).unwrap();
 
-        for sent in 1..=2 {
+        let lead = crate::stream::Sender::Session(Some("Lead".into()));
+        let senders = [crate::stream::Sender::You, lead.clone(), lead];
+        for (sent, from) in (1..).zip(senders) {
             let answer: Rc<RefCell<Option<Response>>> = Rc::default();
             let slot = answer.clone();
             rig.fx.update(cx, |_state, _w, cx| {
                 cx.spawn(async move |this, cx| {
-                    let you = crate::stream::Sender::You;
                     let text = "the build is green".to_string();
-                    let r = prompt_session("by-hand".into(), text, you, &this, cx).await;
+                    let r = prompt_session("by-hand".into(), text, from, &this, cx).await;
                     *slot.borrow_mut() = Some(r);
                 })
                 .detach();
@@ -1596,7 +1631,7 @@ mod prompt_tests {
     }
 
     #[gpui::test]
-    fn an_agents_prompt_still_waits_while_it_works(cx: &mut TestAppContext) {
+    fn a_floor_notice_still_waits_while_it_works(cx: &mut TestAppContext) {
         let rig = Rig::new("prompt-working", cx);
         rig.draw(&with_box(&["❯ "], 2), cx);
         rig.status(SessionStatus::Running, cx);

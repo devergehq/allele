@@ -13,6 +13,12 @@ features and possibly breaking changes, `PATCH` bumps are fixes only.
 
 Changes on `master` awaiting the next tagged release.
 
+### Changed
+- **A session's message to another session is queued while that one works** (DEV-2335), on
+  this Mac and on a paired one, as your own messages are. It used to be refused until the turn
+  ended. A permission prompt, a menu or your unsent text there still refuses it. To queue on
+  another Mac, that Mac needs this version.
+
 ## [0.34.0] - 2027-01-01
 
 ### Added
