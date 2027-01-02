@@ -617,7 +617,8 @@ golden JSON fixtures that must round-trip (DEV-1254). `state.json` and
   one a person started. It is a legacy op as well, gated on ext/1 by `prompt`.
   `dispatch::manage::gate` decides before anything is written, reading the
   catch-up strip's `wants_from_session`. It
-  refuses with `session_busy` only what clears by itself: a running session,
+  refuses with `session_busy` only what clears by itself: a running session
+  (but see the next point),
   one not yet heard from within the boot budget, or one typed into within the
   confirmation window (`decisions.last_sent`, shared with the decision sweep,
   which holds the idle nudge after any send). Every `awaiting_input`, and the
@@ -625,6 +626,12 @@ golden JSON fixtures that must round-trip (DEV-1254). `state.json` and
   process or no bracketed paste is `session_not_live`. Delivery is `pty::deliver` with no Enter
   retries, because a retry that lands after the turn starts could grant the
   permission prompt the turn raised.
+- **A working session queues what a person or another session sends.** Claude
+  Code keeps what is typed while it works, so `gate` lets it in for the senders
+  that `dispatch::manage::may_queue` names: you (DEV-2016), and a session on this
+  Mac or a paired one (DEV-2335). `dispatch::queued` reads in the transcript that
+  it was queued, and that confirms it. The Floor, other programs and Allele's own
+  carry-on still get `session_busy`.
 - **A person's unsent text is read off the screen (DEV-1805).** Keystrokes do
   not show that a draft was deleted, so `terminal::input_box` finds Claude
   Code's box between its two rules: undimmed text or shell mode is a draft
