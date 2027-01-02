@@ -21,6 +21,11 @@ Changes on `master` awaiting the next tagged release.
   ended. A permission prompt, a menu or your unsent text there still refuses it. To queue on
   another Mac, that Mac needs this version.
 
+### Fixed
+- **Sessions get a real name when you paste the first message** (DEV-1783). They were called
+  things like "Pasted Content Bd34 Quick". Questions and dictated notes now get a name too, not
+  only coding tasks.
+
 ## [0.34.0] - 2027-01-01
 
 ### Added

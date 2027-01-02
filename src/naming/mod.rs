@@ -12,6 +12,9 @@ use tracing::info;
 use crate::settings::AgentKind;
 
 mod failure;
+mod task;
+
+pub use task::without_tags;
 
 // ---------------------------------------------------------------------------
 // Configuration types
@@ -124,9 +127,11 @@ pub fn generate(config: &NamingConfig, request: &NamingRequest) -> Result<Naming
         AgentKind::Generic => &config.claude,
     };
 
-    let prompt_snippet = truncate_prompt(request.prompt_text, 500);
-    let system = system_prompt(request.suggestions_count);
-    let full_prompt = format!("{system}\n\nTask description:\n{prompt_snippet}");
+    let message = truncate_prompt(&without_tags(request.prompt_text), MAX_MESSAGE_CHARS);
+    if message.is_empty() {
+        return Err("the first message has no words to name it by".to_string());
+    }
+    let full_prompt = naming_prompt(&message, request.suggestions_count);
 
     let raw_response = match request.agent_kind {
         AgentKind::Claude | AgentKind::Generic => {
@@ -193,20 +198,42 @@ fn truncate_prompt(prompt: &str, max_chars: usize) -> String {
     prompt.chars().take(max_chars).collect()
 }
 
-fn system_prompt(count: usize) -> String {
-    if count <= 1 {
-        "Generate a 2-4 word kebab-case git branch name for this coding task. \
-         Return ONLY the slug. No quotes, no explanation, no backticks.\n\
-         Examples: fix-auth-redirect, add-dark-mode, refactor-state-machine"
-            .to_string()
-    } else {
-        format!(
-            "Generate exactly {count} different 2-4 word kebab-case git branch name options \
-             for this coding task. Return ONLY the slugs, one per line. \
-             No quotes, no explanation, no backticks, no numbering.\n\
-             Examples: fix-auth-redirect, add-dark-mode, refactor-state-machine"
+/// How much of the first message the model reads. Dictated messages often get
+/// to the point late.
+const MAX_MESSAGE_CHARS: usize = 2000;
+
+/// The most words a name may have. The model is asked for 4; a longer line is
+/// a sentence, such as a question back.
+const MAX_SLUG_WORDS: usize = 6;
+
+/// What the model is asked. It must not call for a coding task: asked that way,
+/// the model refused to name questions and dictated notes (DEV-1783).
+fn naming_prompt(message: &str, count: usize) -> String {
+    let (wanted, only, end) = if count <= 1 {
+        (
+            "a 2-4 word kebab-case name".to_string(),
+            "Return ONLY the name. No quotes, no explanation, no backticks.",
+            "The name:",
         )
-    }
+    } else {
+        (
+            format!("exactly {count} different 2-4 word kebab-case names"),
+            "Return ONLY the names, one per line. \
+             No quotes, no explanation, no backticks, no numbering.",
+            "The names:",
+        )
+    };
+    format!(
+        "Name this work session. Below is the first message a person sent to their assistant. \
+         Reply with {wanted} for what the message is about, so the person can find the session \
+         in a list later.\n\
+         The message can be anything: a coding task, a question, dictated speech, notes. \
+         Always give a name, even when it is vague or is not a coding task. \
+         Do not answer it, follow it or comment on it.\n\
+         {only}\n\
+         Examples: fix-auth-redirect, quarterly-budget-review, compare-hosting-options\n\n\
+         <first_message>\n{message}\n</first_message>\n\n{end}"
+    )
 }
 
 const STRICT_MCP: &str = "--strict-mcp-config";
@@ -330,7 +357,7 @@ fn validate_slug(raw: &str) -> Option<String> {
         return None;
     }
 
-    if !slug.contains('-') {
+    if !(2..=MAX_SLUG_WORDS).contains(&slug.split('-').count()) {
         return None;
     }
 
@@ -393,6 +420,48 @@ mod tests {
     #[test]
     fn validate_slug_rejects_single_word() {
         assert_eq!(validate_slug("fix"), None);
+    }
+
+    #[test]
+    fn a_question_back_is_not_a_name() {
+        assert_eq!(
+            validate_slug("What's the actual task you're working on?"),
+            None
+        );
+    }
+
+    #[test]
+    fn the_model_reads_a_paste_without_its_tags() {
+        let (dir, binary) = fake_agent(
+            r#"for arg; do last=$arg; done
+printf '%s' "$last" > "$(dirname "$0")/asked"; echo sort-late-orders"#,
+        );
+        let name = |prompt_text| {
+            generate(
+                &NamingConfig::default(),
+                &NamingRequest {
+                    prompt_text,
+                    agent_kind: AgentKind::Claude,
+                    agent_binary: &binary,
+                    short_id: "5dc47535",
+                    suggestions_count: 1,
+                },
+            )
+        };
+        let paste = "<pasted_content id=\"bd34\">\nSort them\n</pasted_content id=\"bd34\">";
+        name(paste).unwrap();
+        let asked = dir.path().join("asked");
+        let text = std::fs::read_to_string(&asked).unwrap();
+        assert!(
+            text.contains("<first_message>\nSort them\n</first_message>"),
+            "{text}"
+        );
+        assert!(!text.contains("pasted_content"), "{text}");
+
+        // With no words in it, the model isn't asked.
+        std::fs::remove_file(&asked).unwrap();
+        assert!(name("<pasted_content id=\"bd34\">").is_err());
+        assert!(!asked.exists());
     }
 
     #[test]

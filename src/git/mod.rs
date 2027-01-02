@@ -1567,7 +1567,7 @@ pub fn extract_slug_from_prompt(prompt: &str, max_words: usize) -> String {
 
     // Skip metadata-like prefix lines (e.g. "session branch: allele/session/...")
     // before extracting keywords from the actual request.
-    let cleaned: String = prompt
+    let cleaned: String = crate::naming::without_tags(prompt)
         .lines()
         .filter(|line| {
             let trimmed = line.trim().to_lowercase();
@@ -3078,6 +3078,17 @@ mod tests {
         // Final named branch (slug-8hex) — not identified via this function
         // (use short_id_from_branch instead)
         assert_eq!(session_id_from_branch("fix-auth-5dc47535"), None);
+    }
+
+    #[test]
+    fn a_slug_has_no_words_from_a_paste_tag() {
+        let paste =
+            |text| format!("<pasted_content id=\"bd34\">\n{text}\n</pasted_content id=\"bd34\">");
+        assert_eq!(
+            extract_slug_from_prompt(&paste("So a question about late orders"), 4),
+            "question-late-orders"
+        );
+        assert_eq!(extract_slug_from_prompt(&paste(""), 4), "");
     }
 
     #[test]
