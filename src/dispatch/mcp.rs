@@ -301,16 +301,19 @@ pub(crate) fn tool_definitions() -> Value {
         {
             "name": "allele_sessions_prompt",
             "description":
-                "Type a prompt into any allele session that has finished its turn, whoever \
-                 started it, and submit it. Waits until the session starts on it. Allele puts \
+                "Type a prompt into any allele session, whoever started it, and submit it. \
+                 Waits until the session starts on it. If the session is working, Claude Code \
+                 queues the prompt there and takes it when it can: the answer is then \
+                 `prompted` with now_state `running`, so don't send it again. Allele puts \
                  a line above your prompt that names your session and says it is not from the \
                  user, so do not add one. Refuses rather than types when the session is \
-                 working, still starting, was typed into moments ago, holds text its user \
+                 still starting, was typed into moments ago, holds text its user \
                  has not sent yet, or does not show its input box (session_busy: try again later), when only a person can \
                  clear it — awaiting_input of any kind, a menu, a startup dialog, or an \
                  earlier prompt that never started (session_awaiting_person: fall back), or \
-                 when it has no agent process (session_not_live). Allele never queues a \
-                 refused prompt.",
+                 when it has no agent process (session_not_live). A session that runs another \
+                 agent than Claude Code, or is on a Mac with an older Allele, answers \
+                 session_busy while it works. Allele never keeps a refused prompt.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

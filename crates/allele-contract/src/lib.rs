@@ -71,6 +71,9 @@ pub enum Request {
 /// | `awaiting_input` of any kind, a menu, unheard from past start-up, or an earlier prompt that never started | [`ErrorCode::SessionAwaitingPerson`] |
 /// | suspended, done, or no agent input editor to paste into | [`ErrorCode::SessionNotLive`] |
 ///
+/// What another Allele session sends, with the `allele_sessions_prompt` tool, is
+/// the exception: a Claude Code session that is working queues it (DEV-2335).
+///
 /// Allele does not queue a refused prompt. `session_busy` clears without
 /// anyone attending to the refusal: retry. It takes about two minutes at most,
 /// except that a turn runs as long as it runs and a person sends or deletes
